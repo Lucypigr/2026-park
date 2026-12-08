@@ -14,6 +14,15 @@ import type { CameraRig } from '../camera/CameraRig';
  *  - 監聽器只掛在畫布上，因此 UI 上的操作不會傳到場景。
  */
 
+/** 重新套用 viewport 設定，讓行動瀏覽器把頁面縮放恢復為 1 倍 */
+function resetPageZoom(): void {
+  const meta = document.querySelector<HTMLMetaElement>('meta[name="viewport"]');
+  if (!meta) return;
+  // 內容必須實際改變瀏覽器才會重新套用，因此在兩個等價寫法間切換
+  const base = 'width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover';
+  meta.content = meta.content === base ? `${base}, minimum-scale=1` : base;
+}
+
 export interface InputCallbacks {
   onHover(ndc: THREE.Vector2 | null): void;
   onTap(ndc: THREE.Vector2, pointerType: 'mouse' | 'touch'): void;
@@ -93,8 +102,29 @@ export class InputController {
     on(canvas, 'contextmenu', (e: Event) => e.preventDefault());
     // 避免中鍵自動捲動
     on(canvas, 'auxclick', (e: Event) => e.preventDefault());
+    // —— 防止瀏覽器頁面縮放（iOS Safari 會忽略 viewport 的 user-scalable=no） ——
     // iOS Safari 手勢縮放
     for (const t of ['gesturestart', 'gesturechange', 'gestureend']) on(document, t, (e: Event) => e.preventDefault());
+    // 畫布上的觸控一律由遊戲處理：阻止捲動、雙擊放大、捏合放大（Pointer Events 不受影響）
+    const block = (e: TouchEvent) => {
+      if (e.cancelable) e.preventDefault();
+    };
+    on(canvas, 'touchstart', block, { passive: false });
+    on(canvas, 'touchmove', block, { passive: false });
+    on(canvas, 'touchend', block, { passive: false });
+    // 介面上（例如兩指落在面板上）也不允許捏合縮放頁面；單指仍可捲動清單
+    on(
+      document,
+      'touchmove',
+      (e: TouchEvent) => {
+        if (e.touches.length > 1 && e.cancelable) e.preventDefault();
+      },
+      { passive: false },
+    );
+    on(document, 'dblclick', (e: Event) => e.preventDefault());
+    // 萬一頁面仍被放大（例如系統手勢），立即恢復為 1 倍
+    const vv = window.visualViewport;
+    if (vv) on(vv as unknown as Window, 'resize', () => vv.scale > 1.01 && resetPageZoom());
     on(window, 'keydown', (e: KeyboardEvent) => this.onKey(e, true));
     on(window, 'keyup', (e: KeyboardEvent) => this.onKey(e, false));
     on(window, 'blur', () => this.reset());
@@ -189,6 +219,9 @@ export class InputController {
     }
 
     // 觸控／觸控筆
+    // isPrimary：螢幕上沒有其他手指時的第一指。若仍記錄著舊指標（放開事件遺失），
+    // 先清除，避免單指滑動被當成雙指捏合而縮放／旋轉鏡頭。
+    if (e.isPrimary && this.pointers.size > 0) this.reset();
     if (this.pointers.size >= 2) return; // 第三指以上忽略
     this.pointers.set(e.pointerId, p);
     this.capture(e.pointerId);

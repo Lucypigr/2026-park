@@ -405,6 +405,32 @@ for (const [label, device, viewport] of [
   sel = await selected(page);
   check(`[${label}] 觸控取消不選取且重設狀態`, modeAfterCancel === 'idle' && sel?.x === 16 && sel?.z === 16, modeAfterCancel);
 
+  // 放開事件遺失的舊指標：之後的單指滑動仍應只平移，不可縮放或旋轉
+  await T(page, () => {
+    const c = window.__TPT__.game.render.canvas;
+    c.dispatchEvent(new PointerEvent('pointerdown', { pointerId: 999, pointerType: 'touch', isPrimary: true, clientX: 40, clientY: 300, bubbles: true }));
+  });
+  c0 = await cam(page);
+  await touch(cdp, 'touchStart', [[cx, cy]]);
+  await touchPath(cdp, [[cx, cy]], [[cx + 70, cy - 90]]);
+  await touch(cdp, 'touchEnd', []);
+  await sleep(100);
+  c1 = await cam(page);
+  check(`[${label}] 殘留指標時單指滑動不縮放、不旋轉`, Math.abs(c1.zoom - c0.zoom) < 1e-6 && Math.abs(c1.yaw - c0.yaw) < 1e-6 && Math.hypot(c1.targetX - c0.targetX, c1.targetZ - c0.targetZ) > 0.3, `zoom ${c0.zoom.toFixed(3)}→${c1.zoom.toFixed(3)} yaw Δ${(c1.yaw - c0.yaw).toFixed(3)}`);
+  // 畫布上的觸控取消瀏覽器預設行為（頁面捲動／雙擊放大／捏合放大）
+  await T(page, () => {
+    window.__tsPrevented = [];
+    window.addEventListener('touchstart', (e) => window.__tsPrevented.push(e.defaultPrevented), { once: true });
+    window.addEventListener('touchmove', (e) => window.__tsPrevented.push(e.defaultPrevented), { once: true });
+  });
+  await touch(cdp, 'touchStart', [[cx, cy]]);
+  await touchPath(cdp, [[cx, cy]], [[cx - 40, cy + 30]], 3);
+  await touch(cdp, 'touchEnd', []);
+  await sleep(80);
+  const prevented = await T(page, () => window.__tsPrevented);
+  const vvScale = await T(page, () => window.visualViewport?.scale ?? 1);
+  check(`[${label}] 畫布觸控阻止瀏覽器預設縮放／捲動`, prevented.length === 2 && prevented.every(Boolean) && vvScale === 1, `${JSON.stringify(prevented)} scale=${vvScale}`);
+
   // 縮放／旋轉後點選仍準確
   let ok = 0;
   let n = 0;
