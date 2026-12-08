@@ -21,10 +21,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version-file: .nvmrc
           cache: npm
@@ -32,20 +32,16 @@ jobs:
       - name: Install dependencies (lockfile)
         run: npm ci
 
-      - name: Configure GitHub Pages
-        id: pages
-        if: github.event_name != 'pull_request'
-        uses: actions/configure-pages@v5
-
       - name: Type check & build
         run: npm run build
         env:
-          # Repository 子路徑，例如 /2026-park/；PR 檢查時使用預設相對路徑
-          BASE_PATH: ${{ steps.pages.outputs.base_path && format('{0}/', steps.pages.outputs.base_path) || './' }}
+          # GitHub Pages 專案網站位於 Repository 子路徑：https://<owner>.github.io/<repo>/
+          # （若改用 <owner>.github.io 使用者網站或自訂網域，請改為 '/'）
+          BASE_PATH: /${{ github.event.repository.name }}/
 
       - name: Upload Pages artifact
         if: github.event_name != 'pull_request'
-        uses: actions/upload-pages-artifact@v3
+        uses: actions/upload-pages-artifact@v5
         with:
           path: dist
 
@@ -59,4 +55,4 @@ jobs:
     steps:
       - name: Deploy to GitHub Pages
         id: deployment
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@v5

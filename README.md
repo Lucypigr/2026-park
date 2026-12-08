@@ -44,14 +44,14 @@ Workflow：[`.github/workflows/deploy.yml`](./.github/workflows/deploy.yml)
 
 1. GitHub Repository → **Settings → Pages → Build and deployment → Source** 選擇 **GitHub Actions**（只需設定一次）。
 2. 推送到 `main`（或在 Actions 頁面手動執行 *Build & Deploy to GitHub Pages*）。
-3. Workflow 執行 `npm ci` → `npm run build`（型別檢查＋建置）→ 上傳 `dist/` → 部署。
+3. Workflow 執行 `npm ci` → `npm run build`（型別檢查＋建置）→ 上傳 `dist/` → 部署。尚未啟用 Pages 時，建置仍會執行並通過，只有 deploy 工作會失敗；啟用後在 Actions 頁面 *Re-run jobs* 即可。
 4. 完成後網址為 `https://<帳號>.github.io/<repository>/`。
 
 ### Base path
-- CI 透過 `actions/configure-pages` 取得 Repository 子路徑，以 `BASE_PATH=/<repo>/` 建置，所有資源都帶子路徑前綴。
+- CI 以 Repository 名稱設定 `BASE_PATH=/<repo>/` 建置，所有資源都帶子路徑前綴（使用者網站 `<owner>.github.io` 或自訂網域時改為 `/`）。
 - 本機未設定 `BASE_PATH` 時使用相對路徑 `./`，`dist/` 可放在任意子目錄。
 - 若要手動建置特定子路徑：`BASE_PATH=/2026-park/ npm run build`。
-- Pull Request 只執行建置檢查，不部署。
+- Pull Request 只執行建置檢查，不部署（`deploy` 工作僅在 `main` push 或手動執行時進行）。
 
 ## 專案結構
 ```
