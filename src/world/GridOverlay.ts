@@ -57,7 +57,8 @@ export function createGridOverlay(map: GridMap): THREE.Mesh {
   });
   const mesh = new THREE.Mesh(geo, mat);
   mesh.name = 'grid-overlay';
-  mesh.position.y = 0.012;
+  // 高於道路鋪面（y≈0.022），格線在道路上仍可見
+  mesh.position.y = 0.03;
   mesh.renderOrder = 2;
   mesh.frustumCulled = false;
   return mesh;

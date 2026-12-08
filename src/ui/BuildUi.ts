@@ -1,0 +1,327 @@
+import type { BuildController, Preview } from '../build/BuildController';
+import { CATEGORY_LABELS, CATEGORY_ORDER, facilitiesIn, needsPathAccess, type FacilityCategory } from '../build/catalog';
+import { accessTiles } from '../build/footprint';
+import { fmtMoney, type ParkBuildings, type Placement } from '../build/ParkBuildings';
+import type { RoadNetwork } from '../build/RoadNetwork';
+import type { Tile } from '../map/GridMap';
+import { el, type Hud } from './Hud';
+
+const TILE_KIND_LABEL: Record<Tile['kind'], string> = { grass: '草地', entrance: '園區入口' };
+
+const CATEGORY_ICONS: Record<FacilityCategory, string> = {
+  path: `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 20 9 4M21 20 15 4M12 6v2.5M12 11v2.5M12 16v3" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>`,
+  ride: `<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="10" r="7" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M12 3v14M5 10h14M7 5l10 10M17 5 7 15" stroke="currentColor" stroke-width="1"/><path d="M8 21l4-6 4 6" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/></svg>`,
+  food: `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 11a8 5 0 0 1 16 0z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/><path d="M3.5 14h17M5 17.5h14a1.5 1.5 0 0 1-1.5 1.5h-11A1.5 1.5 0 0 1 5 17.5z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>`,
+  service: `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 13h16M5 13v6M19 13v6M5 9h14v4H5z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>`,
+  scenery: `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3c3.5 0 6 2.6 6 5.6 0 3.1-2.7 5.4-6 5.4s-6-2.3-6-5.4C6 5.6 8.5 3 12 3z" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M12 14v7M8.5 21h7" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>`,
+};
+
+const ROTATE_ICON = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19 12a7 7 0 1 1-2.05-4.95" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><path d="M19.5 3.5V8H15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+
+const isCoarse = () => typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches;
+const isCompact = () => typeof matchMedia === 'function' && matchMedia('(max-width: 640px), (max-height: 500px)').matches;
+
+interface Action {
+  id: string;
+  label: string;
+  aria: string;
+  tone?: 'primary' | 'danger' | 'plain';
+  icon?: string;
+  disabled?: boolean;
+  run(): void;
+}
+
+/**
+ * 建造介面：分類列、項目清單、情境列（地格／設施資訊、建造狀態與操作按鈕）、提示訊息。
+ * 由 Game 在狀態改變時呼叫 render()。
+ */
+export class BuildUi {
+  private readonly ctl: BuildController;
+  private readonly buildings: ParkBuildings;
+  private readonly network: RoadNetwork;
+  private readonly money: () => number;
+  private readonly dock: HTMLElement;
+  private readonly tray: HTMLElement;
+  private readonly context: HTMLElement;
+  private readonly ctxTitle: HTMLElement;
+  private readonly ctxMeta: HTMLElement;
+  private readonly ctxStatus: HTMLElement;
+  private readonly ctxActions: HTMLElement;
+  private readonly toast: HTMLElement;
+  private readonly tabs = new Map<FacilityCategory, HTMLButtonElement>();
+  private openCategory: FacilityCategory | null = null;
+  private actionsKey = '';
+  private toastKey = '';
+  private selectedTile: Tile | null = null;
+
+  constructor(hud: Hud, ctl: BuildController, buildings: ParkBuildings, network: RoadNetwork, money: () => number) {
+    this.ctl = ctl;
+    this.buildings = buildings;
+    this.network = network;
+    this.money = money;
+
+    // 情境列（沿用 M01 的 .tile-info 樣式與位置）
+    this.context = el('div', 'tile-info context-bar panel');
+    this.context.setAttribute('aria-live', 'polite');
+    const main = el('div', 'ctx-main');
+    this.ctxTitle = el('span', 'ctx-title');
+    this.ctxMeta = el('span', 'ctx-meta');
+    this.ctxStatus = el('div', 'ctx-status');
+    const head = el('div', 'ctx-head');
+    head.append(this.ctxTitle, this.ctxMeta);
+    main.append(head, this.ctxStatus);
+    this.ctxActions = el('div', 'ctx-actions');
+    this.context.append(main, this.ctxActions);
+
+    // 項目清單
+    this.tray = el('div', 'build-tray panel');
+    this.tray.setAttribute('role', 'listbox');
+    this.tray.setAttribute('aria-label', '建造項目');
+    this.tray.hidden = true;
+
+    // 分類列
+    this.dock = el('nav', 'build-dock panel');
+    this.dock.setAttribute('aria-label', '建造選單');
+    for (const cat of CATEGORY_ORDER) {
+      const b = el('button', 'dock-btn', `${CATEGORY_ICONS[cat]}<span class="dock-label">${CATEGORY_LABELS[cat]}</span>`) as HTMLButtonElement;
+      b.type = 'button';
+      b.dataset.category = cat;
+      b.setAttribute('aria-label', CATEGORY_LABELS[cat]);
+      b.setAttribute('aria-expanded', 'false');
+      b.addEventListener('click', () => this.toggleCategory(cat));
+      this.dock.append(b);
+      this.tabs.set(cat, b);
+    }
+
+    this.toast = el('div', 'build-toast');
+    this.toast.setAttribute('role', 'status');
+    this.toast.hidden = true;
+
+    hud.bottom.prepend(this.context, this.tray);
+    hud.bottomRow.prepend(this.dock);
+    hud.root.append(this.toast);
+    this.render();
+  }
+
+  setSelectedTile(tile: Tile | null): void {
+    this.selectedTile = tile;
+    this.render();
+  }
+
+  /** 關閉項目清單（例如鏡頭操作或按 Esc 時） */
+  closeTray(): void {
+    this.openCategory = null;
+    this.renderTray();
+  }
+
+  private toggleCategory(cat: FacilityCategory): void {
+    this.openCategory = this.openCategory === cat ? null : cat;
+    this.renderTray();
+  }
+
+  private renderTray(): void {
+    for (const [cat, b] of this.tabs) {
+      const open = this.openCategory === cat;
+      b.setAttribute('aria-expanded', String(open));
+      const t = this.ctl.state;
+      const activeCat = t.kind === 'place' || t.kind === 'path' ? t.def.category : null;
+      b.classList.toggle('active', activeCat === cat);
+    }
+    const cat = this.openCategory;
+    this.tray.hidden = cat === null;
+    if (cat === null) return;
+    const t = this.ctl.state;
+    const activeId = t.kind === 'place' || t.kind === 'path' ? t.def.id : null;
+    const money = this.money();
+    this.tray.replaceChildren(
+      el('div', 'tray-title', CATEGORY_LABELS[cat]),
+      ...facilitiesIn(cat).map((def) => {
+        const b = el(
+          'button',
+          `tray-item${def.cost > money ? ' unaffordable' : ''}`,
+          `<span class="item-name">${def.name}</span><span class="item-meta"><span class="item-price">${fmtMoney(def.cost)}${def.isPath ? '／格' : ''}</span><span class="item-size">${def.size.w}×${def.size.d}</span></span>`,
+        ) as HTMLButtonElement;
+        b.type = 'button';
+        b.dataset.facility = def.id;
+        b.setAttribute('role', 'option');
+        b.setAttribute('aria-selected', String(activeId === def.id));
+        b.setAttribute('aria-label', `${def.name}，${fmtMoney(def.cost)}${def.isPath ? '每格' : ''}，占地 ${def.size.w}×${def.size.d}`);
+        b.addEventListener('click', () => {
+          this.ctl.selectFacility(def.id);
+          if (isCompact()) this.closeTray();
+        });
+        return b;
+      }),
+    );
+  }
+
+  render(): void {
+    this.renderTray();
+    this.renderContext();
+    this.renderToast();
+  }
+
+  private renderToast(): void {
+    const n = this.ctl.notice;
+    const key = n ? `${n.tone}:${n.text}` : '';
+    if (key === this.toastKey) return;
+    this.toastKey = key;
+    this.toast.hidden = !n;
+    if (n) {
+      this.toast.textContent = n.text;
+      this.toast.className = `build-toast tone-${n.tone}`;
+    }
+  }
+
+  private setActions(actions: Action[]): void {
+    const key = actions.map((a) => `${a.id}|${a.label}|${a.disabled ? 1 : 0}`).join(',');
+    if (key === this.actionsKey) {
+      // 僅更新回呼（避免重建按鈕造成點擊遺失）
+      actions.forEach((a, i) => ((this.ctxActions.children[i] as HTMLButtonElement & { _run?: () => void })._run = a.run));
+      return;
+    }
+    this.actionsKey = key;
+    this.ctxActions.replaceChildren(
+      ...actions.map((a) => {
+        const b = el('button', `ctx-btn tone-${a.tone ?? 'plain'}`, `${a.icon ?? ''}<span>${a.label}</span>`) as HTMLButtonElement & { _run?: () => void };
+        b.type = 'button';
+        b.dataset.action = a.id;
+        b.setAttribute('aria-label', a.aria);
+        b.disabled = !!a.disabled;
+        b._run = a.run;
+        b.addEventListener('click', () => b._run?.());
+        return b;
+      }),
+    );
+  }
+
+  private status(text: string, tone: 'ok' | 'error' | 'info' | 'warn' = 'info'): void {
+    this.ctxStatus.textContent = text;
+    this.ctxStatus.className = `ctx-status tone-${tone}`;
+    this.ctxStatus.hidden = !text;
+  }
+
+  private meta(parts: string[]): void {
+    this.ctxMeta.replaceChildren(...parts.map((p) => el('span', 'ctx-chip', p)));
+  }
+
+  private renderContext(): void {
+    const t = this.ctl.state;
+    const coarse = isCoarse();
+    this.context.classList.remove('empty');
+    this.context.dataset.mode = t.kind;
+    if (t.kind === 'place' || t.kind === 'move') {
+      const pv = this.ctl.preview();
+      const def = t.kind === 'place' ? t.def : this.buildings.get(t.id)?.def;
+      if (!def) return;
+      const s = t.rot % 2 === 0 ? def.size : { w: def.size.d, d: def.size.w };
+      this.ctxTitle.textContent = t.kind === 'move' ? `移動：${def.name}` : def.name;
+      const facing = needsPathAccess(def) ? [`入口朝${['南', '西', '北', '東'][t.rot]}`] : [];
+      this.meta([t.kind === 'move' ? '移動不收費' : fmtMoney(def.cost), `${s.w}×${s.d}`, ...facing]);
+      this.facilityStatus(pv, coarse, t.kind === 'move');
+      this.setActions([
+        { id: 'rotate', label: '旋轉', aria: '旋轉 90 度', icon: ROTATE_ICON, run: () => this.ctl.rotate() },
+        { id: 'confirm', label: t.kind === 'move' ? '確認移動' : '確認', aria: t.kind === 'move' ? '確認移動' : '確認建造', tone: 'primary', disabled: !(pv?.kind === 'facility' && pv.check.ok), run: () => this.ctl.confirm() },
+        { id: 'cancel', label: '取消', aria: t.kind === 'move' ? '取消移動' : '取消建造', run: () => this.ctl.cancel() },
+      ]);
+      return;
+    }
+    if (t.kind === 'path') {
+      const pv = this.ctl.preview();
+      this.ctxTitle.textContent = t.def.name;
+      this.meta([`${fmtMoney(t.def.cost)}／格`, '1×1']);
+      if (pv?.kind === 'path') {
+        const blocked = pv.plan.cells.filter((c) => c.status === 'blocked').length;
+        const parts = [`新增 ${pv.plan.newCount} 格・${fmtMoney(pv.plan.cost)}`];
+        if (blocked) parts.push(`${blocked} 格無法鋪設`);
+        if (!pv.plan.affordable) this.status(`✗ 資金不足（需要 ${fmtMoney(pv.plan.cost)}）`, 'error');
+        else if (pv.plan.newCount === 0) this.status(blocked ? '✗ 此處無法鋪設道路' : '此處已有道路', blocked ? 'error' : 'info');
+        else this.status(`✓ ${parts.join('，')}${coarse ? '' : '・按住左鍵拖曳可連續鋪設'}`, blocked ? 'warn' : 'ok');
+      } else {
+        this.status(coarse ? '點選起點，再點選終點後按「確認」' : '按住左鍵拖曳連續鋪設（Esc 取消）');
+      }
+      const loose = this.network.disconnectedRoadCount;
+      if (loose && pv?.kind !== 'path') this.status(`⚠ ${loose} 格道路尚未連通園區入口`, 'warn');
+      this.setActions([
+        { id: 'confirm', label: '確認鋪設', aria: '確認鋪設道路', tone: 'primary', disabled: !(pv?.kind === 'path' && pv.plan.newCount > 0 && pv.plan.affordable), run: () => this.ctl.confirm() },
+        { id: 'cancel', label: '完成', aria: '結束鋪設道路', run: () => this.ctl.cancel() },
+      ]);
+      return;
+    }
+    if (t.kind === 'inspect') {
+      const p = this.buildings.get(t.id);
+      if (!p) return;
+      this.renderInspect(p, t.confirmDemolish);
+      return;
+    }
+    // 一般檢視：地格資訊
+    const tile = this.selectedTile;
+    this.setActions([]);
+    if (!tile) {
+      this.context.classList.add('empty');
+      this.ctxTitle.textContent = '';
+      this.meta([]);
+      const bad = this.network.disconnectedFacilities.length;
+      this.status(
+        bad ? `⚠ ${bad} 項設施未連接道路` : coarse ? '點選地格查看座標，或從建造選單選擇項目' : '點選地格查看座標，或從下方建造選單選擇項目',
+        bad ? 'warn' : 'info',
+      );
+      this.ctxStatus.classList.add('tile-hint');
+      return;
+    }
+    this.ctxTitle.innerHTML = `<span class="tile-title">地格</span> <span class="tile-coord" data-x="${tile.x}" data-z="${tile.z}">(${tile.x}, ${tile.z})</span>`;
+    const entrance = tile.kind === 'entrance';
+    this.meta([TILE_KIND_LABEL[tile.kind], tile.buildable ? '可建造' : '不可建造']);
+    this.ctxMeta.lastElementChild?.classList.add(tile.buildable ? 'ok' : 'no');
+    const bad = this.network.disconnectedFacilities.length;
+    if (entrance) this.status('固定遊樂園入口：不可移動或拆除', 'info');
+    else if (this.buildings.isApron(tile.x, tile.z)) this.status('入口通道：僅能鋪設道路', 'info');
+    else if (bad) this.status(`⚠ ${bad} 項設施未連接道路`, 'warn');
+    else this.status('', 'info');
+  }
+
+  private facilityStatus(pv: Preview | null, coarse: boolean, moving: boolean): void {
+    if (!pv || pv.kind !== 'facility') {
+      this.status(coarse ? '點選地面選擇位置' : '移動游標選擇位置');
+      return;
+    }
+    if (!pv.check.ok) {
+      this.status(`✗ ${pv.check.reason}`, 'error');
+      return;
+    }
+    const connected = !needsPathAccess(pv.def) || accessTiles(pv.def, pv.x, pv.z, pv.rot).some((a) => a.kind === 'entrance' && this.network.isConnected(a.tile.x, a.tile.z));
+    const how = coarse ? '按「確認」' : '點擊';
+    const base = moving ? `✓ 可以移動到此處，${how}完成` : `✓ 可以建造，${how}${coarse ? '建造' : '放置（R 旋轉）'}`;
+    if (!connected) this.status(`${base}・入口尚未連接道路（可先建造）`, 'warn');
+    else this.status(base, 'ok');
+  }
+
+  private renderInspect(p: Placement, confirmDemolish: boolean): void {
+    const refund = this.buildings.refundFor(p);
+    const s = p.rot % 2 === 0 ? p.def.size : { w: p.def.size.d, d: p.def.size.w };
+    this.ctxTitle.textContent = p.def.name;
+    this.meta([CATEGORY_LABELS[p.def.category], `${s.w}×${s.d}`, `建造費 ${fmtMoney(p.paid)}`]);
+    if (confirmDemolish) {
+      this.status(`確定拆除？將退還 ${fmtMoney(refund)}（建造費 50%）`, 'warn');
+      this.setActions([
+        { id: 'demolish-confirm', label: `確認拆除 +${fmtMoney(refund)}`, aria: '確認拆除', tone: 'danger', run: () => this.ctl.confirmDemolish() },
+        { id: 'demolish-cancel', label: '取消', aria: '取消拆除', run: () => this.ctl.cancel() },
+      ]);
+      return;
+    }
+    if (p.def.isPath) {
+      const ok = this.network.isConnected(p.x, p.z);
+      this.status(ok ? '✓ 已連通園區入口' : '⚠ 尚未連通園區入口', ok ? 'ok' : 'warn');
+    } else if (!needsPathAccess(p.def)) {
+      this.status('景觀裝飾不需要連接道路', 'info');
+    } else {
+      const ok = this.network.isFacilityConnected(p);
+      this.status(ok ? '✓ 已連接道路' : '⚠ 未連接道路：請在藍色箭頭處鋪設道路並連通園區入口', ok ? 'ok' : 'warn');
+    }
+    this.setActions([
+      ...(p.def.isPath ? [] : [{ id: 'move', label: '移動', aria: '移動設施', run: () => this.ctl.startMove() } as Action]),
+      { id: 'demolish', label: `拆除 +${fmtMoney(refund)}`, aria: '拆除', tone: 'danger', run: () => this.ctl.requestDemolish() },
+      { id: 'close', label: '關閉', aria: '關閉設施資訊', run: () => this.ctl.cancel() },
+    ]);
+  }
+}

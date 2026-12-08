@@ -10,130 +10,13 @@
  * 環境變數：E2E_SKIP_BUILD=1 跳過建置；E2E_HEADED=1 顯示瀏覽器。
  * 注意：此為瀏覽器模擬測試，不等同手機真機測試。
  */
-import { chromium, devices } from 'playwright';
-import { execSync } from 'node:child_process';
-import { createServer } from 'node:http';
-import { readFile, mkdir } from 'node:fs/promises';
-import { existsSync, statSync } from 'node:fs';
-import { extname, join, normalize, resolve } from 'node:path';
+import { devices } from 'playwright';
+import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { setupE2E } from './e2e-lib.mjs';
 
-const ROOT = resolve(import.meta.dirname, '..');
-const OUT = join(ROOT, 'dist-e2e');
-const SUB = '/2026-park/';
-const SHOTS = join(ROOT, 'screenshots');
-const PORT = 4321;
-
-// —— 建置 ——
-if (!process.env.E2E_SKIP_BUILD) {
-  console.log('▶ build with BASE_PATH=' + SUB);
-  execSync(`npx vite build --outDir dist-e2e --emptyOutDir`, {
-    cwd: ROOT,
-    stdio: 'inherit',
-    env: { ...process.env, BASE_PATH: SUB },
-  });
-}
-
-// —— 子路徑靜態伺服器 ——
-const MIME = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.png': 'image/png', '.json': 'application/json' };
-const server = createServer(async (req, res) => {
-  const url = new URL(req.url, 'http://x');
-  if (!url.pathname.startsWith(SUB)) {
-    res.writeHead(404).end('not under subpath');
-    return;
-  }
-  let rel = normalize(decodeURIComponent(url.pathname.slice(SUB.length)));
-  if (rel === '.' || rel === '' || rel.endsWith('/')) rel = join(rel, 'index.html');
-  const file = join(OUT, rel);
-  if (!file.startsWith(OUT) || !existsSync(file) || statSync(file).isDirectory()) {
-    res.writeHead(404).end('not found');
-    return;
-  }
-  res.writeHead(200, { 'content-type': MIME[extname(file)] ?? 'application/octet-stream' });
-  res.end(await readFile(file));
-});
-await new Promise((r) => server.listen(PORT, r));
-const URL_BASE = `http://localhost:${PORT}${SUB}`;
-
-await mkdir(SHOTS, { recursive: true });
-const browser = await chromium.launch({
-  headless: !process.env.E2E_HEADED,
-  args: ['--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist'],
-});
-
-let failures = 0;
-let passes = 0;
-const results = [];
-function check(name, cond, detail = '') {
-  if (cond) passes++;
-  else failures++;
-  results.push(`${cond ? '✔' : '✘'} ${name}${detail ? ` — ${detail}` : ''}`);
-  console.log(results[results.length - 1]);
-}
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-
-async function openPage(contextOpts, label) {
-  const context = await browser.newContext(contextOpts);
-  const page = await context.newPage();
-  const errors = [];
-  const bad = [];
-  page.on('pageerror', (e) => errors.push(e.message));
-  page.on('console', (m) => {
-    if (m.type() === 'error') errors.push(m.text());
-  });
-  page.on('response', (r) => {
-    if (r.status() >= 400) bad.push(`${r.status()} ${r.url()}`);
-  });
-  page.on('requestfailed', (r) => bad.push(`FAILED ${r.url()}`));
-  await page.goto(URL_BASE);
-  await page.waitForFunction(() => window.__TPT__?.ready === true, null, { timeout: 30000 });
-  await sleep(1500);
-  return { context, page, errors, bad, label };
-}
-
-const T = (page, fn, arg) => page.evaluate(fn, arg);
-const cam = (page) => T(page, () => window.__TPT__.camera());
-const selected = (page) => T(page, () => window.__TPT__.selected());
-const tileScreen = (page, x, z) => T(page, ([x, z]) => window.__TPT__.tileToScreen(x, z), [x, z]);
-/** 該點是否落在畫布上（未被 UI 遮擋） */
-const onCanvas = (page, p) =>
-  T(page, (p) => document.elementFromPoint(p.x, p.y)?.classList.contains('game-canvas') ?? false, p);
-
-async function layoutCheck(page, label) {
-  const info = await T(page, () => {
-    const vw = innerWidth;
-    const vh = innerHeight;
-    // 操作說明為置中對話框，允許覆蓋其他面板，只檢查是否超出畫面
-    const all = [...document.querySelectorAll('.hud .panel')];
-    const rects = all
-      .filter((e) => !e.classList.contains('help-card'))
-      .filter((e) => !e.hidden && getComputedStyle(e).display !== 'none')
-      .map((e) => ({ cls: e.className, r: e.getBoundingClientRect().toJSON() }));
-    const modal = all.filter((e) => e.classList.contains('help-card') && !e.hidden).map((e) => ({ cls: e.className, r: e.getBoundingClientRect().toJSON() }));
-    const overflow = [...rects, ...modal].filter(({ r }) => r.left < -0.5 || r.top < -0.5 || r.right > vw + 0.5 || r.bottom > vh + 0.5);
-    const overlaps = [];
-    for (let i = 0; i < rects.length; i++)
-      for (let j = i + 1; j < rects.length; j++) {
-        const a = rects[i].r;
-        const b = rects[j].r;
-        if (a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom) overlaps.push(`${rects[i].cls} × ${rects[j].cls}`);
-      }
-    // 文字溢出（按鈕、統計）
-    const clipped = [...document.querySelectorAll('.hud .stat-value, .hud .tool-btn, .hud .brand-name, .hud .tile-info')]
-      .filter((e) => e.offsetParent && e.scrollWidth > e.clientWidth + 1)
-      .map((e) => e.className);
-    return { overflow, overlaps, clipped, scroll: [scrollX, scrollY], vw, vh };
-  });
-  check(`[${label}] HUD 面板未超出畫面`, info.overflow.length === 0, JSON.stringify(info.overflow));
-  check(`[${label}] HUD 面板互不重疊`, info.overlaps.length === 0, info.overlaps.join(', '));
-  check(`[${label}] HUD 文字未被裁切`, info.clipped.length === 0, info.clipped.join(', '));
-  check(`[${label}] 頁面未捲動`, info.scroll[0] === 0 && info.scroll[1] === 0, String(info.scroll));
-}
-
-async function finish(ctx) {
-  check(`[${ctx.label}] 無未處理的執行錯誤`, ctx.errors.length === 0, ctx.errors.join(' | '));
-  check(`[${ctx.label}] 無 404／載入失敗資源`, ctx.bad.length === 0, ctx.bad.join(' | '));
-  await ctx.context.close();
-}
+const { OUT, SUB, SHOTS, URL_BASE, browser, check, results, sleep, openPage, T, cam, selected, tileScreen, onCanvas, layoutCheck, finish, touch, touchPath, done } =
+  await setupE2E({ build: !process.env.E2E_SKIP_BUILD && !process.argv.includes('--skip-build') });
 
 // ═══════════════ 桌面 ═══════════════
 {
@@ -395,17 +278,6 @@ async function finish(ctx) {
   await finish(ctx);
 }
 
-// ═══════════════ 手機（觸控模擬） ═══════════════
-async function touch(cdp, type, points) {
-  await cdp.send('Input.dispatchTouchEvent', { type, touchPoints: points.map(([x, y], i) => ({ x, y, id: i, radiusX: 2, radiusY: 2, force: 1 })) });
-}
-async function touchPath(cdp, from, to, steps = 8) {
-  for (let s = 1; s <= steps; s++) {
-    const t = s / steps;
-    await touch(cdp, 'touchMove', from.map((f, i) => [f[0] + (to[i][0] - f[0]) * t, f[1] + (to[i][1] - f[1]) * t]));
-    await sleep(16);
-  }
-}
 
 for (const [label, device, viewport] of [
   ['手機直向', devices['iPhone 13'], null],
@@ -622,8 +494,4 @@ for (const [label, device, viewport] of [
 const html = await readFile(join(OUT, 'index.html'), 'utf8');
 check('[部署] index.html 資源路徑使用子路徑', html.includes(`src="${SUB}assets/`) && html.includes(`href="${SUB}favicon.svg"`) && !/(src|href)="\/(?!2026-park\/)/.test(html));
 
-await browser.close();
-server.close();
-console.log('\n' + results.filter((r) => r.startsWith('ℹ')).join('\n'));
-console.log(`\n${passes} passed, ${failures} failed`);
-process.exit(failures ? 1 : 0);
+await done();

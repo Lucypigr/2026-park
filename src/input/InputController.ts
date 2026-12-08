@@ -4,7 +4,7 @@ import type { CameraRig } from '../camera/CameraRig';
 /**
  * 跨平台輸入：Pointer Events 統一處理滑鼠、觸控與觸控筆。
  *
- * PC：左鍵點擊選取（左鍵拖曳亦可平移）、中鍵拖曳平移、右鍵拖曳旋轉、滾輪縮放、WASD/方向鍵平移、Q/E 旋轉。
+ * PC：左鍵點擊選取（左鍵拖曳平移；道路工具時改為拖曳鋪設）、中鍵拖曳平移、右鍵拖曳旋轉、滾輪縮放、WASD/方向鍵平移、Q/E 旋轉。
  * 手機：單指點擊選取、單指拖曳平移、雙指縮放＋旋轉（含雙指平移）。
  *
  * 規則：
@@ -16,7 +16,16 @@ import type { CameraRig } from '../camera/CameraRig';
 
 export interface InputCallbacks {
   onHover(ndc: THREE.Vector2 | null): void;
-  onTap(ndc: THREE.Vector2): void;
+  onTap(ndc: THREE.Vector2, pointerType: 'mouse' | 'touch'): void;
+  /**
+   * 工具拖曳（例如滑鼠拖曳鋪設道路）。滑鼠左鍵拖曳開始時詢問；
+   * 回傳 true 則此次拖曳交給工具處理而非平移鏡頭。觸控不使用工具拖曳。
+   */
+  toolDrag?: {
+    start(ndc: THREE.Vector2): boolean;
+    move(ndc: THREE.Vector2): void;
+    end(cancelled: boolean): void;
+  };
 }
 
 interface TrackedPointer {
@@ -29,7 +38,7 @@ interface TrackedPointer {
   startTime: number;
 }
 
-type Mode = 'idle' | 'pending' | 'pan' | 'rotate' | 'multi';
+type Mode = 'idle' | 'pending' | 'pan' | 'rotate' | 'multi' | 'tool';
 
 const MOUSE_DRAG_THRESHOLD = 5;
 const TOUCH_DRAG_THRESHOLD = 10;
@@ -101,6 +110,7 @@ export class InputController {
 
   /** 取消所有進行中的操作 */
   reset(): void {
+    if (this.mode === 'tool') this.cb.toolDrag?.end(true);
     for (const id of this.pointers.keys()) {
       if (this.canvas.hasPointerCapture?.(id)) this.canvas.releasePointerCapture(id);
     }
@@ -160,7 +170,8 @@ export class InputController {
       y: e.clientY,
       startX: e.clientX,
       startY: e.clientY,
-      startTime: performance.now(),
+      // 以事件本身的時間戳記計時：主執行緒忙碌（長影格）時不會把點擊誤判為長按
+      startTime: e.timeStamp,
     };
 
     if (e.pointerType === 'mouse') {
@@ -169,8 +180,9 @@ export class InputController {
       this.capture(e.pointerId);
       this.mouseButton = e.button;
       this.cb.onHover(null);
-      if (e.button === 0) this.mode = 'pending';
-      else if (e.button === 1) this.startPan(p);
+      if (e.button === 0) {
+        this.mode = this.cb.toolDrag?.start(this.ndc(e.clientX, e.clientY, this.ndcA)) ? 'tool' : 'pending';
+      } else if (e.button === 1) this.startPan(p);
       else if (e.button === 2) this.mode = 'rotate';
       else this.mode = 'pending';
       return;
@@ -223,6 +235,9 @@ export class InputController {
       case 'multi':
         this.updateMulti();
         break;
+      case 'tool':
+        this.cb.toolDrag?.move(this.ndc(p.x, p.y, this.ndcA));
+        break;
       default:
         break;
     }
@@ -236,10 +251,12 @@ export class InputController {
 
     if (p.type === 'mouse') {
       const wasPending = this.mode === 'pending';
+      const wasTool = this.mode === 'tool';
       this.mode = 'idle';
       this.hasGrab = false;
-      if (!cancelled && wasPending && this.mouseButton === 0 && e.button === 0) {
-        this.cb.onTap(this.ndc(p.x, p.y, this.ndcA));
+      if (wasTool) this.cb.toolDrag?.end(cancelled);
+      else if (!cancelled && wasPending && this.mouseButton === 0 && e.button === 0) {
+        this.cb.onTap(this.ndc(p.x, p.y, this.ndcA), 'mouse');
       }
       this.mouseButton = -1;
       if (!cancelled) this.cb.onHover(this.ndc(e.clientX, e.clientY, this.ndcA));
@@ -257,11 +274,11 @@ export class InputController {
 
     if (this.pointers.size === 0) {
       const tap =
-        this.mode === 'pending' && !this.multiTouchUsed && performance.now() - p.startTime < TAP_MAX_MS;
+        this.mode === 'pending' && !this.multiTouchUsed && e.timeStamp - p.startTime < TAP_MAX_MS;
       this.mode = 'idle';
       this.hasGrab = false;
       this.multiTouchUsed = false;
-      if (tap) this.cb.onTap(this.ndc(p.x, p.y, this.ndcA));
+      if (tap) this.cb.onTap(this.ndc(p.x, p.y, this.ndcA), 'touch');
       return;
     }
 

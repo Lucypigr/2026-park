@@ -45,6 +45,29 @@ function boot(): void {
     perf: () => ({ ...game.perfSnapshot }),
     quality: () => ({ quality: game.render.currentQuality, pixelRatio: game.render.pixelRatio, shadow: game.render.lighting.sun.shadow.mapSize.x }),
     inputMode: () => game.input.activeMode,
+    /** 建造系統（測試用） */
+    build: {
+      state: () => {
+        const t = game.build.state;
+        return { kind: t.kind, ...('def' in t ? { def: t.def.id } : {}), ...('id' in t ? { id: t.id } : {}), ...('rot' in t ? { rot: t.rot } : {}) };
+      },
+      preview: () => {
+        const pv = game.build.preview();
+        if (!pv) return null;
+        if (pv.kind === 'path') return { kind: 'path', newCount: pv.plan.newCount, cost: pv.plan.cost, cells: pv.plan.cells };
+        return { kind: 'facility', def: pv.def.id, x: pv.x, z: pv.z, rot: pv.rot, ok: pv.check.ok, reason: pv.check.reason };
+      },
+      placements: () => [...game.buildings.all].map((p) => ({ id: p.id, def: p.def.id, x: p.x, z: p.z, rot: p.rot, paid: p.paid })),
+      occupant: (x: number, z: number) => game.buildings.occupantAt(x, z)?.id ?? null,
+      connected: (id: number) => {
+        const p = game.buildings.get(id);
+        return p ? game.network.isFacilityConnected(p) : null;
+      },
+      roadConnected: (x: number, z: number) => game.network.isConnected(x, z),
+      disconnected: () => game.network.disconnectedFacilities.map((p) => p.id),
+      objectCount: () => game.world.buildings.objectCount,
+      notice: () => game.build.notice?.text ?? null,
+    },
   };
 }
 

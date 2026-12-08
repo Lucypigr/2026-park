@@ -301,3 +301,28 @@ export function createSignTexture(opts: {
   }
   return finishColorTexture(new THREE.CanvasTexture(canvas), false);
 }
+
+/** 帆布條紋（沿 U 方向重複，用於遮雨棚與旋轉木馬頂棚） */
+export function createStripeTexture(a: string, b: string, stripes = 2): THREE.Texture {
+  const w = 128;
+  const h = 32;
+  const [canvas, ctx] = makeCanvas(w, h);
+  const ca = hex(a);
+  const cb = hex(b);
+  const img = ctx.createImageData(w, h);
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const band = Math.floor((x / w) * stripes) % 2;
+      const c = band ? cb : ca;
+      // 布料細紋
+      const k = 0.94 + valueNoise((x / w) * 64, (y / h) * 16, 77, 64) * 0.1;
+      const i = (y * w + x) * 4;
+      img.data[i] = c[0] * k;
+      img.data[i + 1] = c[1] * k;
+      img.data[i + 2] = c[2] * k;
+      img.data[i + 3] = 255;
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+  return finishColorTexture(new THREE.CanvasTexture(canvas));
+}

@@ -55,7 +55,7 @@ function colorize(g: THREE.BufferGeometry, top: number, seed: number): void {
 }
 
 /** 闊葉樹冠：多個葉團組合，底部位於 y=0，總高約 1 */
-function broadleafCanopy(seed: number, detail: number, blobs = 5): THREE.BufferGeometry {
+export function broadleafCanopy(seed: number, detail: number, blobs = 5): THREE.BufferGeometry {
   const rnd = mulberry32(seed * 131 + 7);
   const parts: THREE.BufferGeometry[] = [];
   const count = blobs + Math.floor(rnd() * 2);

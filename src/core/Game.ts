@@ -1,5 +1,8 @@
 import * as THREE from 'three';
 import { CameraRig, deg } from '../camera/CameraRig';
+import { BuildController } from '../build/BuildController';
+import { ParkBuildings } from '../build/ParkBuildings';
+import { RoadNetwork } from '../build/RoadNetwork';
 import { InputController } from '../input/InputController';
 import type { TileCoord } from '../map/GridMap';
 import { createInitialPark, type ParkLayout } from '../map/parkLayout';
@@ -7,6 +10,7 @@ import { PerfMonitor } from '../render/PerfMonitor';
 import { RenderSystem } from '../render/RenderSystem';
 import { GameState } from '../state/GameState';
 import { Settings } from '../state/Settings';
+import { BuildUi } from '../ui/BuildUi';
 import { Hud } from '../ui/Hud';
 import { ParkWorld } from '../world/ParkWorld';
 
@@ -23,6 +27,11 @@ export class Game {
   readonly world: ParkWorld;
   readonly input: InputController;
   readonly hud: Hud;
+  readonly buildings: ParkBuildings;
+  readonly network: RoadNetwork;
+  readonly build: BuildController;
+  readonly buildUi: BuildUi;
+  private readonly raycaster = new THREE.Raycaster();
   private readonly perf = new PerfMonitor();
   private rafId = 0;
   private lastTime = -1;
@@ -56,7 +65,22 @@ export class Game {
     });
 
     this.hud = new Hud(container, this.settings, { resetView: () => this.rig.reset() });
-    this.state.subscribe((s) => this.hud.setStatus(s));
+
+    // —— 建造系統（資料 → 道路網 → 互動 → 視圖／UI） ——
+    this.buildings = new ParkBuildings(map, this.park.entrance, this.state);
+    this.network = new RoadNetwork(map, this.park.entrance, this.buildings);
+    this.build = new BuildController(this.buildings);
+    this.buildUi = new BuildUi(this.hud, this.build, this.buildings, this.network, () => this.state.money);
+    this.buildings.subscribe(() => {
+      this.network.recompute();
+      this.world.buildings.sync(this.buildings, this.network);
+    });
+    this.build.subscribe(() => this.onBuildChanged());
+    this.state.subscribe((s) => {
+      this.hud.setStatus(s);
+      this.build.refresh();
+    });
+    this.bindBuildKeys();
 
     this.settings.subscribe((s, changed) => {
       if (changed === null || changed === 'quality') this.render.setQuality(s.quality);
@@ -72,7 +96,12 @@ export class Game {
         this.hoverNdc = ndc ? ndc.clone() : null;
         this.hoverDirty = true;
       },
-      onTap: (ndc) => this.select(this.pick(ndc)),
+      onTap: (ndc, pointerType) => this.onTap(ndc, pointerType),
+      toolDrag: {
+        start: (ndc) => this.build.pathDragStart(this.pick(ndc)),
+        move: (ndc) => this.build.pathDragMove(this.pick(ndc)),
+        end: (cancelled) => this.build.pathDragEnd(cancelled),
+      },
     });
 
     this.bindViewport();
@@ -106,8 +135,59 @@ export class Game {
 
   select(coord: TileCoord | null): void {
     this.selected = coord;
-    this.world.selection.set(coord);
-    this.hud.setSelectedTile(coord ? this.park.map.get(coord.x, coord.z)! : null);
+    this.world.selection.set(this.build.state.kind === 'none' ? coord : null);
+    this.buildUi.setSelectedTile(coord ? this.park.map.get(coord.x, coord.z)! : null);
+  }
+
+  /** 點擊地圖：建造模式交給 BuildController；一般模式選取設施或地格 */
+  private onTap(ndc: THREE.Vector2, pointerType: 'mouse' | 'touch'): void {
+    // 觸控沒有游標：清除先前滑鼠留下的游標位置，避免舊的 hover 覆蓋觸控選擇的位置（觸控螢幕筆電、平板＋觸控板）
+    if (pointerType === 'touch') this.hoverNdc = null;
+    const tile = this.pick(ndc);
+    if (this.build.tap(tile, pointerType)) return;
+    // 先以射線選取設施模型，再以地格占用判斷（道路、低矮設施）
+    this.raycaster.setFromCamera(ndc, this.rig.camera);
+    const id = this.world.buildings.pick(this.raycaster) ?? (tile ? this.buildings.occupantAt(tile.x, tile.z)?.id : undefined);
+    if (id !== undefined && id !== null) {
+      this.build.inspect(id);
+      this.select(tile);
+      return;
+    }
+    if (this.build.state.kind === 'inspect') this.build.cancel();
+    this.select(tile);
+  }
+
+  private onBuildChanged(): void {
+    const t = this.build.state;
+    this.world.buildings.setPreview(this.build.preview());
+    this.world.buildings.setHidden(t.kind === 'move' ? t.id : null);
+    const inspected = t.kind === 'inspect' ? this.buildings.get(t.id) ?? null : null;
+    this.world.buildings.setSelected(inspected, t.kind === 'inspect');
+    // 建造模式隱藏一般地格選取／預覽高亮
+    this.world.selection.set(t.kind === 'none' ? this.selected : null);
+    if (this.build.isBuilding) this.world.hover.set(null);
+    this.hoverDirty = true;
+    this.buildUi.render();
+  }
+
+  private bindBuildKeys(): void {
+    const onKey = (e: KeyboardEvent) => {
+      const el = e.target as HTMLElement | null;
+      if (el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable)) return;
+      if (e.ctrlKey || e.metaKey || e.altKey || e.repeat) return;
+      if (e.code === 'KeyR') this.build.rotate();
+      else if (e.code === 'Escape') {
+        if (this.build.state.kind !== 'none') this.build.cancel();
+        else this.buildUi.closeTray();
+      } else if (e.code === 'Enter' && this.build.state.kind !== 'none') {
+        // 焦點在按鈕上時讓按鈕自行處理 Enter
+        if (el?.tagName === 'BUTTON') return;
+        e.preventDefault();
+        this.build.confirm();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    this.cleanup.push(() => window.removeEventListener('keydown', onKey));
   }
 
   get selectedTile(): TileCoord | null {
@@ -148,7 +228,14 @@ export class Game {
     if (this.rig.consumeChanged()) this.hoverDirty = true;
     if (this.hoverDirty) {
       this.hoverDirty = false;
-      this.world.hover.set(this.hoverNdc ? this.pick(this.hoverNdc) : null);
+      const tile = this.hoverNdc ? this.pick(this.hoverNdc) : null;
+      if (this.build.isBuilding) {
+        this.world.hover.set(null);
+        // 滑鼠游標即時預覽建造位置（拖曳鋪路時由 toolDrag 更新）
+        if (this.hoverNdc) this.build.hover(tile);
+      } else {
+        this.world.hover.set(tile);
+      }
     }
     this.world.update(this.elapsed);
     this.render.render(this.rig.camera);

@@ -11,7 +11,7 @@ export interface ParkStatus {
 type Listener = (status: ParkStatus) => void;
 
 /**
- * 遊戲狀態容器。M01 只有初始值，經濟、時間與遊客等系統於後續里程碑接入。
+ * 遊戲狀態容器。M02 起支援建造扣款／拆除退款；時間、遊客與營收於後續里程碑接入。
  */
 export class GameState {
   private status: ParkStatus = { money: STARTING_MONEY, day: 1, guests: 0, isOpen: false };
@@ -19,6 +19,27 @@ export class GameState {
 
   get current(): ParkStatus {
     return this.status;
+  }
+
+  get money(): number {
+    return this.status.money;
+  }
+
+  /** 扣款；金額不足或不合法時回傳 false 且不變更資金 */
+  spend(amount: number): boolean {
+    if (!Number.isFinite(amount) || amount < 0 || amount > this.status.money) return false;
+    this.update({ money: this.status.money - amount });
+    return true;
+  }
+
+  credit(amount: number): void {
+    if (!Number.isFinite(amount) || amount <= 0) return;
+    this.update({ money: this.status.money + amount });
+  }
+
+  private update(patch: Partial<ParkStatus>): void {
+    this.status = { ...this.status, ...patch };
+    for (const l of this.listeners) l(this.status);
   }
 
   subscribe(fn: Listener): () => void {

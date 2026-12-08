@@ -1,4 +1,3 @@
-import type { Tile } from '../map/GridMap';
 import type { PerfSnapshot } from '../render/PerfMonitor';
 import type { ParkStatus } from '../state/GameState';
 import type { Quality, Settings } from '../state/Settings';
@@ -12,9 +11,7 @@ const ICONS = {
   quality: `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l2.6 5.6 6 .7-4.5 4.1 1.2 6L12 16.4 6.7 19.4l1.2-6L3.4 9.3l6-.7z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>`,
 };
 
-const TILE_KIND_LABEL: Record<Tile['kind'], string> = { grass: '草地', entrance: '園區入口' };
-
-function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string, html?: string): HTMLElementTagNameMap[K] {
+export function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string, html?: string): HTMLElementTagNameMap[K] {
   const e = document.createElement(tag);
   if (cls) e.className = cls;
   if (html !== undefined) e.innerHTML = html;
@@ -32,7 +29,9 @@ export class Hud {
   private readonly dayEl: HTMLElement;
   private readonly guestsEl: HTMLElement;
   private readonly statusEl: HTMLElement;
-  private readonly tileInfo: HTMLElement;
+  /** 底部區域：情境列、建造清單與工具列（以 flex 排版避免重疊） */
+  readonly bottom: HTMLElement;
+  readonly bottomRow: HTMLElement;
   private readonly perfPanel: HTMLElement;
   private readonly helpCard: HTMLElement;
   private readonly gridBtn: HTMLButtonElement;
@@ -60,11 +59,6 @@ export class Hud {
     this.guestsEl = stat('遊客');
     this.statusEl = stat('狀態', 'stat-status');
     top.append(brand, stats);
-
-    // —— 地格資訊 ——
-    this.tileInfo = el('div', 'tile-info panel');
-    this.tileInfo.setAttribute('aria-live', 'polite');
-    this.setSelectedTile(null);
 
     // —— 工具列 ——
     const bar = el('nav', 'toolbar panel');
@@ -118,20 +112,33 @@ export class Hud {
       `<div class="help-head"><h2>操作說明</h2><button type="button" class="help-close" aria-label="關閉說明">✕</button></div>
        <div class="help-cols">
          <div><h3>電腦</h3><ul>
-           <li><b>左鍵</b> 選取地格</li>
+           <li><b>左鍵</b> 選取地格／設施</li>
            <li><b>中鍵拖曳</b>、<b>左鍵拖曳</b> 或 <b>WASD／方向鍵</b> 平移</li>
            <li><b>右鍵拖曳</b> 旋轉與調整俯角（Q／E 旋轉）</li>
            <li><b>滾輪</b> 縮放</li></ul></div>
          <div><h3>手機／平板</h3><ul>
-           <li><b>單指點擊</b> 選取地格</li>
+           <li><b>單指點擊</b> 選取地格／設施</li>
            <li><b>單指拖曳</b> 平移</li>
            <li><b>雙指捏合</b> 縮放、<b>雙指轉動</b> 旋轉</li></ul></div>
-       </div>`,
+         <div><h3>建造（電腦）</h3><ul>
+           <li>從下方 <b>建造選單</b> 選擇項目，游標預覽、<b>左鍵</b> 放置</li>
+           <li><b>R</b> 旋轉、<b>Enter</b> 確認、<b>Esc</b> 取消</li>
+           <li>道路：<b>按住左鍵拖曳</b> 連續鋪設</li></ul></div>
+         <div><h3>建造（手機）</h3><ul>
+           <li>選擇項目後 <b>點選地面</b> 移動預覽，按 <b>確認</b> 建造</li>
+           <li>道路：點選 <b>起點</b> 與 <b>終點</b> 後確認</li>
+           <li>點選已建造的設施可 <b>移動</b> 或 <b>拆除</b>（拆除需再次確認）</li></ul></div>
+       </div>
+       <p class="help-note">綠色預覽＝可建造、紅色＝不可建造；藍色箭頭為設施入口，需以道路連接到園區入口。拆除退還 50% 建造費。</p>`,
     );
     this.helpCard.hidden = true;
     this.helpCard.querySelector('.help-close')!.addEventListener('click', () => this.toggleHelp(false));
 
-    this.root.append(top, this.perfPanel, this.tileInfo, bar, this.helpCard);
+    this.bottom = el('div', 'hud-bottom');
+    this.bottomRow = el('div', 'bottom-row');
+    this.bottomRow.append(bar);
+    this.bottom.append(this.bottomRow);
+    this.root.append(top, this.perfPanel, this.bottom, this.helpCard);
     container.append(this.root);
 
     settings.subscribe((s) => {
@@ -153,20 +160,6 @@ export class Hud {
     this.dayEl.textContent = `Day ${s.day}`;
     this.guestsEl.textContent = `${s.guests.toLocaleString('en-US')} 人`;
     this.statusEl.innerHTML = `<span class="status-dot ${s.isOpen ? 'open' : 'closed'}"></span>${s.isOpen ? '營業中' : '閉園'}`;
-  }
-
-  setSelectedTile(tile: Tile | null): void {
-    if (!tile) {
-      this.tileInfo.classList.add('empty');
-      this.tileInfo.innerHTML = `<span class="tile-hint">點選地格查看座標</span>`;
-      return;
-    }
-    this.tileInfo.classList.remove('empty');
-    this.tileInfo.innerHTML =
-      `<span class="tile-title">地格</span>` +
-      `<span class="tile-coord" data-x="${tile.x}" data-z="${tile.z}">(${tile.x}, ${tile.z})</span>` +
-      `<span class="tile-kind">${TILE_KIND_LABEL[tile.kind]}</span>` +
-      `<span class="tile-build ${tile.buildable ? 'ok' : 'no'}">${tile.buildable ? '可建造' : '不可建造'}</span>`;
   }
 
   setPerf(p: PerfSnapshot, quality: Quality): void {

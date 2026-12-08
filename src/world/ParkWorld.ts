@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { createMaterialLibrary, type MaterialLibrary } from '../art/materials';
 import type { ParkLayout } from '../map/parkLayout';
 import { buildBoundary } from './Boundary';
+import { BuildingsView } from './BuildingsView';
 import { buildEntrance, entranceBushSpots, GATE_GAP_HALF } from './Entrance';
 import { createGridOverlay } from './GridOverlay';
 import { buildScenery } from './Scenery';
@@ -19,6 +20,8 @@ export class ParkWorld {
   readonly hover: TileHighlight;
   readonly selection: TileHighlight;
   readonly scenery: SceneryLayout;
+  /** 玩家建造的設施與道路 */
+  readonly buildings: BuildingsView;
   private readonly materials: MaterialLibrary;
 
   constructor(park: ParkLayout) {
@@ -31,10 +34,13 @@ export class ParkWorld {
     this.root.add(buildEntrance(this.materials, map, entrance, this.scenery));
     this.root.add(buildScenery(this.materials, this.scenery, entranceBushSpots(map.maxZ)));
 
+    this.buildings = new BuildingsView(map, this.materials);
+    this.root.add(this.buildings.root);
+
     this.grid = createGridOverlay(map);
     this.root.add(this.grid);
-    this.hover = new TileHighlight(map, { color: '#fffaf0', fill: 0.16, edge: 0.07, y: 0.016, name: 'hover-highlight' });
-    this.selection = new TileHighlight(map, { color: '#f2c14e', fill: 0.24, edge: 0.1, y: 0.018, name: 'selection-highlight' });
+    this.hover = new TileHighlight(map, { color: '#fffaf0', fill: 0.16, edge: 0.07, y: 0.034, name: 'hover-highlight' });
+    this.selection = new TileHighlight(map, { color: '#f2c14e', fill: 0.24, edge: 0.1, y: 0.036, name: 'selection-highlight' });
     this.root.add(this.hover.mesh, this.selection.mesh);
   }
 
@@ -54,6 +60,7 @@ export class ParkWorld {
         if (o.material instanceof THREE.ShaderMaterial) o.material.dispose();
       }
     });
+    this.buildings.dispose();
     this.materials.dispose();
   }
 }

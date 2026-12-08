@@ -32,6 +32,9 @@ jobs:
       - name: Install dependencies (lockfile)
         run: npm ci
 
+      - name: Unit tests (build data, money, road connectivity)
+        run: npm run test:unit
+
       - name: Type check & build
         run: npm run build
         env:

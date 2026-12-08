@@ -1,0 +1,414 @@
+import * as THREE from 'three';
+import type { MaterialLibrary } from '../art/materials';
+import type { Preview } from '../build/BuildController';
+import { needsPathAccess } from '../build/catalog';
+import { accessTiles, DIR_VECTORS, rotatedSize, type Rotation } from '../build/footprint';
+import type { ParkBuildings, Placement } from '../build/ParkBuildings';
+import type { RoadNetwork } from '../build/RoadNetwork';
+import type { GridMap, TileCoord } from '../map/GridMap';
+import { FacilityModelLibrary } from './facilities/FacilityModels';
+import { createFacilityMaterials, type FacilityMaterials } from './facilities/facilityMaterials';
+import { StaticBatcher, worldPlane } from './StaticBatcher';
+
+const PATH_Y = 0.022;
+const COLOR_OK = new THREE.Color('#4caf6a');
+const COLOR_BAD = new THREE.Color('#d2493a');
+const COLOR_NEUTRAL = new THREE.Color('#9aa3a8');
+const COLOR_SELECT = new THREE.Color('#f2c14e');
+
+/** 矩形占地標示（以世界單位計算邊框寬度，任何尺寸邊框一致） */
+class FootprintRect {
+  readonly mesh: THREE.Mesh;
+  private readonly mat: THREE.ShaderMaterial;
+  constructor(y: number, name: string) {
+    const geo = new THREE.PlaneGeometry(1, 1);
+    geo.rotateX(-Math.PI / 2);
+    this.mat = new THREE.ShaderMaterial({
+      transparent: true,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -6,
+      polygonOffsetUnits: -6,
+      uniforms: { uColor: { value: new THREE.Color() }, uSize: { value: new THREE.Vector2(1, 1) }, uFill: { value: 0.25 } },
+      vertexShader: `varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }`,
+      fragmentShader: `
+        varying vec2 vUv; uniform vec3 uColor; uniform vec2 uSize; uniform float uFill;
+        void main(){
+          vec2 d = min(vUv, 1.0 - vUv) * uSize;      // 至邊緣距離（世界單位）
+          float e = min(d.x, d.y);
+          float fw = fwidth(e);
+          float edge = 1.0 - smoothstep(0.06, 0.06 + fw * 1.5, e);
+          float a = max(edge * 0.95, uFill);
+          gl_FragColor = vec4(uColor, a);
+        }`,
+    });
+    this.mesh = new THREE.Mesh(geo, this.mat);
+    this.mesh.name = name;
+    this.mesh.position.y = y;
+    this.mesh.renderOrder = 4;
+    this.mesh.visible = false;
+  }
+  show(map: GridMap, x: number, z: number, w: number, d: number, color: THREE.Color, fill: number): void {
+    this.mesh.position.x = map.minX + x + w / 2;
+    this.mesh.position.z = map.minZ + z + d / 2;
+    this.mesh.scale.set(w, 1, d);
+    this.mat.uniforms.uSize.value.set(w, d);
+    this.mat.uniforms.uColor.value.copy(color);
+    this.mat.uniforms.uFill.value = fill;
+    this.mesh.visible = true;
+  }
+  hide(): void {
+    this.mesh.visible = false;
+  }
+}
+
+function arrowTexture(color: string): THREE.Texture {
+  const c = document.createElement('canvas');
+  c.width = c.height = 64;
+  const ctx = c.getContext('2d')!;
+  ctx.fillStyle = color;
+  ctx.globalAlpha = 0.92;
+  ctx.beginPath();
+  ctx.moveTo(32, 8);
+  ctx.lineTo(54, 34);
+  ctx.lineTo(41, 34);
+  ctx.lineTo(41, 56);
+  ctx.lineTo(23, 56);
+  ctx.lineTo(23, 34);
+  ctx.lineTo(10, 34);
+  ctx.closePath();
+  ctx.fill();
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  return t;
+}
+
+function warningTexture(): THREE.Texture {
+  const c = document.createElement('canvas');
+  c.width = c.height = 128;
+  const ctx = c.getContext('2d')!;
+  ctx.shadowColor = 'rgba(0,0,0,0.35)';
+  ctx.shadowBlur = 8;
+  ctx.fillStyle = '#e2a63b';
+  ctx.beginPath();
+  ctx.moveTo(64, 10);
+  ctx.lineTo(120, 112);
+  ctx.lineTo(8, 112);
+  ctx.closePath();
+  ctx.fill();
+  ctx.shadowBlur = 0;
+  ctx.lineWidth = 6;
+  ctx.strokeStyle = '#fff6e0';
+  ctx.stroke();
+  ctx.fillStyle = '#2a2116';
+  ctx.font = 'bold 64px Georgia, serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText('!', 64, 76);
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  return t;
+}
+
+/**
+ * 建築物視圖：依 ParkBuildings 資料同步 3D 模型、道路網格、預覽與提示。
+ * 只讀取建造資料，不修改任何遊戲狀態。
+ */
+export class BuildingsView {
+  readonly root = new THREE.Group();
+  private readonly map: GridMap;
+  private readonly lib: MaterialLibrary;
+  private readonly fm: FacilityMaterials;
+  private readonly models: FacilityModelLibrary;
+  private readonly objects = new Map<number, { obj: THREE.Object3D; key: string }>();
+  private readonly warnings = new Map<number, THREE.Sprite>();
+  private readonly warningMat: THREE.SpriteMaterial;
+  private pathMesh: THREE.Group | null = null;
+  private syncedRevision = -1;
+  // 預覽
+  private readonly ghosts = new Map<string, THREE.Object3D>();
+  private activeGhost: THREE.Object3D | null = null;
+  private readonly ghostOk: THREE.MeshStandardMaterial;
+  private readonly ghostBad: THREE.MeshStandardMaterial;
+  private readonly footprint = new FootprintRect(0.04, 'preview-footprint');
+  private readonly selection = new FootprintRect(0.042, 'selection-footprint');
+  private readonly cells: THREE.InstancedMesh;
+  private readonly arrows: THREE.Mesh[] = [];
+  private hiddenId: number | null = null;
+
+  constructor(map: GridMap, lib: MaterialLibrary) {
+    this.map = map;
+    this.lib = lib;
+    this.fm = createFacilityMaterials();
+    this.models = new FacilityModelLibrary(lib, this.fm);
+    this.root.name = 'buildings';
+    this.warningMat = new THREE.SpriteMaterial({ map: warningTexture(), depthTest: false, transparent: true });
+    const ghost = (color: THREE.Color) =>
+      new THREE.MeshStandardMaterial({ color, emissive: color, emissiveIntensity: 0.35, transparent: true, opacity: 0.55, depthWrite: false, roughness: 0.6 });
+    this.ghostOk = ghost(COLOR_OK);
+    this.ghostBad = ghost(COLOR_BAD);
+    const cellGeo = new THREE.PlaneGeometry(0.92, 0.92);
+    cellGeo.rotateX(-Math.PI / 2);
+    this.cells = new THREE.InstancedMesh(
+      cellGeo,
+      new THREE.MeshBasicMaterial({ transparent: true, opacity: 0.55, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -6, polygonOffsetUnits: -6 }),
+      map.width + map.depth,
+    );
+    this.cells.name = 'preview-cells';
+    this.cells.count = 0;
+    this.cells.renderOrder = 4;
+    this.cells.frustumCulled = false;
+    this.cells.position.y = 0.045;
+    const arrowGeo = new THREE.PlaneGeometry(0.7, 0.7);
+    arrowGeo.rotateX(-Math.PI / 2);
+    const entranceArrow = new THREE.MeshBasicMaterial({ map: arrowTexture('#2f6db5'), transparent: true, depthWrite: false });
+    const exitArrow = new THREE.MeshBasicMaterial({ map: arrowTexture('#7b7f83'), transparent: true, depthWrite: false });
+    for (const m of [entranceArrow, exitArrow]) {
+      const mesh = new THREE.Mesh(arrowGeo, m);
+      mesh.renderOrder = 5;
+      mesh.visible = false;
+      mesh.position.y = 0.05;
+      this.arrows.push(mesh);
+    }
+    this.root.add(this.footprint.mesh, this.selection.mesh, this.cells, ...this.arrows);
+  }
+
+  // —— 同步建築資料 ——
+
+  sync(buildings: ParkBuildings, network: RoadNetwork): void {
+    if (buildings.revision === this.syncedRevision) return;
+    this.syncedRevision = buildings.revision;
+    const seen = new Set<number>();
+    for (const p of buildings.all) {
+      if (p.def.isPath) continue;
+      seen.add(p.id);
+      const key = `${p.x},${p.z},${p.rot}`;
+      let entry = this.objects.get(p.id);
+      if (!entry) {
+        const obj = this.models.get(p.def.model).object.clone();
+        obj.userData.placementId = p.id;
+        obj.name = `facility-${p.def.id}-${p.id}`;
+        this.root.add(obj);
+        entry = { obj, key: '' };
+        this.objects.set(p.id, entry);
+      }
+      if (entry.key !== key) {
+        this.placeObject(entry.obj, p.def, p.x, p.z, p.rot);
+        entry.key = key;
+      }
+    }
+    for (const [id, entry] of this.objects) {
+      if (!seen.has(id)) {
+        this.root.remove(entry.obj);
+        this.objects.delete(id);
+      }
+    }
+    this.rebuildPaths(buildings, network);
+    this.syncWarnings(buildings, network);
+    if (this.hiddenId !== null) this.setHidden(this.hiddenId);
+  }
+
+  private placeObject(obj: THREE.Object3D, def: Placement['def'], x: number, z: number, rot: Rotation): void {
+    const s = rotatedSize(def, rot);
+    obj.position.set(this.map.minX + x + s.w / 2, 0, this.map.minZ + z + s.d / 2);
+    obj.rotation.set(0, (-rot * Math.PI) / 2, 0);
+    obj.updateMatrixWorld(true);
+  }
+
+  private syncWarnings(buildings: ParkBuildings, network: RoadNetwork): void {
+    const bad = new Set(network.disconnectedFacilities.map((p) => p.id));
+    for (const [id, s] of this.warnings) {
+      if (!bad.has(id)) {
+        this.root.remove(s);
+        this.warnings.delete(id);
+      }
+    }
+    for (const id of bad) {
+      const p = buildings.get(id)!;
+      let s = this.warnings.get(id);
+      if (!s) {
+        s = new THREE.Sprite(this.warningMat);
+        s.name = `warning-${id}`;
+        s.renderOrder = 10;
+        s.scale.set(0.75, 0.75, 1);
+        this.warnings.set(id, s);
+        this.root.add(s);
+      }
+      const size = rotatedSize(p.def, p.rot);
+      const h = this.models.get(p.def.model).height;
+      s.position.set(this.map.minX + p.x + size.w / 2, h + 0.5, this.map.minZ + p.z + size.d / 2);
+    }
+  }
+
+  /** 重建道路網格：鋪面（世界座標 UV）＋未連接側的路緣石，合併為 2 次 Draw Call */
+  private rebuildPaths(buildings: ParkBuildings, network: RoadNetwork): void {
+    if (this.pathMesh) {
+      this.root.remove(this.pathMesh);
+      this.pathMesh.traverse((o) => o instanceof THREE.Mesh && o.geometry.dispose());
+      this.pathMesh = null;
+    }
+    const b = new StaticBatcher();
+    const edge = new THREE.BoxGeometry(1, 0.035, 0.07);
+    let any = false;
+    const { map } = this;
+    for (const p of buildings.all) {
+      if (!p.def.isPath) continue;
+      any = true;
+      const x0 = map.minX + p.x;
+      const z0 = map.minZ + p.z;
+      b.add(worldPlane(x0, z0, x0 + 1, z0 + 1, PATH_Y), this.lib.paving);
+      DIR_VECTORS.forEach((v, dir) => {
+        if (network.isWalkable(p.x + v.x, p.z + v.z)) return;
+        const cx = x0 + 0.5 + v.x * 0.465;
+        const cz = z0 + 0.5 + v.z * 0.465;
+        b.addAt(edge, this.lib.curbStone, cx, PATH_Y + 0.006, cz, dir % 2 === 0 ? 0 : Math.PI / 2);
+      });
+    }
+    edge.dispose();
+    if (!any) return;
+    this.pathMesh = b.build('paths', { castShadow: false, receiveShadow: true });
+    this.root.add(this.pathMesh);
+  }
+
+  /** 移動中隱藏原模型 */
+  setHidden(id: number | null): void {
+    if (this.hiddenId !== null && this.hiddenId !== id) {
+      const prev = this.objects.get(this.hiddenId);
+      if (prev) prev.obj.visible = true;
+      const w = this.warnings.get(this.hiddenId);
+      if (w) w.visible = true;
+    }
+    this.hiddenId = id;
+    if (id === null) return;
+    const e = this.objects.get(id);
+    if (e) e.obj.visible = false;
+    const w = this.warnings.get(id);
+    if (w) w.visible = false;
+  }
+
+  // —— 預覽 ——
+
+  private ghostFor(model: string): THREE.Object3D {
+    let g = this.ghosts.get(model);
+    if (!g) {
+      g = this.models.get(model).object.clone();
+      g.name = `ghost-${model}`;
+      g.traverse((o) => {
+        if (o instanceof THREE.Mesh) {
+          o.material = this.ghostOk;
+          o.castShadow = false;
+          o.receiveShadow = false;
+          o.renderOrder = 6;
+        }
+      });
+      this.ghosts.set(model, g);
+    }
+    return g;
+  }
+
+  private setGhost(obj: THREE.Object3D | null, ok: boolean): void {
+    if (this.activeGhost && this.activeGhost !== obj) this.root.remove(this.activeGhost);
+    this.activeGhost = obj;
+    if (!obj) return;
+    if (!obj.parent) this.root.add(obj);
+    const mat = ok ? this.ghostOk : this.ghostBad;
+    obj.traverse((o) => {
+      if (o instanceof THREE.Mesh) o.material = mat;
+    });
+  }
+
+  private setCells(list: { c: TileCoord; color: THREE.Color }[]): void {
+    const m = new THREE.Matrix4();
+    const n = Math.min(list.length, this.cells.instanceMatrix.count);
+    for (let i = 0; i < n; i++) {
+      const { c, color } = list[i];
+      m.makeTranslation(this.map.minX + c.x + 0.5, 0, this.map.minZ + c.z + 0.5);
+      this.cells.setMatrixAt(i, m);
+      this.cells.setColorAt(i, color);
+    }
+    this.cells.count = n;
+    this.cells.instanceMatrix.needsUpdate = true;
+    if (this.cells.instanceColor) this.cells.instanceColor.needsUpdate = true;
+  }
+
+  private showAccess(def: Placement['def'] | null, x = 0, z = 0, rot: Rotation = 0): void {
+    for (const a of this.arrows) a.visible = false;
+    if (!def || !needsPathAccess(def)) return;
+    const tiles = accessTiles(def, x, z, rot);
+    tiles.forEach((t, i) => {
+      const arrow = this.arrows[t.kind === 'entrance' ? 0 : 1];
+      if (!arrow || (i > 0 && arrow.visible)) return;
+      arrow.position.x = this.map.minX + t.tile.x + 0.5;
+      arrow.position.z = this.map.minZ + t.tile.z + 0.5;
+      // 箭頭指向設施內部（與朝外方向相反）
+      const inward = (t.dir + 2) % 4;
+      arrow.rotation.y = (-inward * Math.PI) / 2;
+      arrow.visible = this.map.inBounds(t.tile.x, t.tile.z);
+    });
+  }
+
+  setPreview(pv: Preview | null): void {
+    if (!pv) {
+      this.setGhost(null, true);
+      this.footprint.hide();
+      this.setCells([]);
+      this.showAccess(null);
+      return;
+    }
+    if (pv.kind === 'path') {
+      this.setGhost(null, true);
+      this.footprint.hide();
+      this.showAccess(null);
+      this.setCells(
+        pv.plan.cells.map((c) => ({
+          c,
+          color: c.status === 'blocked' ? COLOR_BAD : c.status === 'existing' ? COLOR_NEUTRAL : pv.plan.affordable ? COLOR_OK : COLOR_BAD,
+        })),
+      );
+      return;
+    }
+    const ok = pv.check.ok;
+    const ghost = this.ghostFor(pv.def.model);
+    this.placeObject(ghost, pv.def, pv.x, pv.z, pv.rot);
+    this.setGhost(ghost, ok);
+    const s = rotatedSize(pv.def, pv.rot);
+    this.footprint.show(this.map, pv.x, pv.z, s.w, s.d, ok ? COLOR_OK : COLOR_BAD, 0.22);
+    this.setCells(pv.check.blocked.filter((c) => this.map.inBounds(c.x, c.z)).map((c) => ({ c, color: COLOR_BAD })));
+    this.showAccess(pv.def, pv.x, pv.z, pv.rot);
+  }
+
+  /** 選取中的設施：金色外框與出入口箭頭 */
+  setSelected(p: Placement | null, showAccess: boolean): void {
+    if (!p) {
+      this.selection.hide();
+      if (showAccess) this.showAccess(null);
+      return;
+    }
+    const s = rotatedSize(p.def, p.rot);
+    this.selection.show(this.map, p.x, p.z, s.w, s.d, COLOR_SELECT, 0.12);
+    if (showAccess) this.showAccess(p.def, p.x, p.z, p.rot);
+  }
+
+  /** 射線選取設施模型（高大的設施點擊模型本身也可選取） */
+  pick(raycaster: THREE.Raycaster): number | null {
+    const targets = [...this.objects.values()].filter((e) => e.obj.visible).map((e) => e.obj);
+    const hit = raycaster.intersectObjects(targets, true)[0];
+    let o: THREE.Object3D | null = hit?.object ?? null;
+    while (o && o.userData.placementId === undefined) o = o.parent;
+    return o ? (o.userData.placementId as number) : null;
+  }
+
+  /** 統計：目前場景中的設施模型數 */
+  get objectCount(): number {
+    return this.objects.size;
+  }
+
+  dispose(): void {
+    this.models.dispose();
+    this.fm.dispose();
+    this.warningMat.map?.dispose();
+    this.warningMat.dispose();
+    this.ghostOk.dispose();
+    this.ghostBad.dispose();
+  }
+}
