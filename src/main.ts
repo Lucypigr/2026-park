@@ -70,8 +70,8 @@ function boot(): void {
     },
     /** 遊客系統（測試用） */
     guests: {
-      testMode: () => game.guests.testMode,
-      setTestMode: (on: boolean) => game.setGuestTestMode(on),
+      /** 是否生成遊客（營業中） */
+      spawning: () => game.guests.spawning,
       canSpawn: () => game.guests.canSpawn(),
       count: () => game.guests.count,
       drawn: () => game.world.guests.count,
@@ -94,6 +94,9 @@ function boot(): void {
           ridesTaken: g.ridesTaken,
           rideId: g.rideId,
           seat: g.seat,
+          tolerance: g.tolerance,
+          ticketPaid: g.ticketPaid,
+          queuePrice: g.queuePrice,
         })),
       /** 設定遊客金額（測試金錢不足情境用） */
       setMoney: (id: number, money: number) => {
@@ -101,8 +104,8 @@ function boot(): void {
         if (g) g.money = money;
         return !!g;
       },
-      /** 直接推進模擬（固定步長），不受渲染 FPS 影響 */
-      simulate: (seconds: number) => game.guests.simulate(seconds),
+      /** 直接推進模擬（經由營運時鐘、固定步長），不受渲染 FPS 影響 */
+      simulate: (seconds: number) => game.ops.simulate(seconds),
       spawnNow: () => game.guests.spawnNow(),
       selected: () => game.selectedGuestId,
       select: (id: number | null) => game.selectGuest(id),
@@ -123,7 +126,11 @@ function boot(): void {
           queueMax: r.spec.queueMax,
           riders: rs.riders(r),
           capacity: r.spec.capacity,
-          price: r.spec.price,
+          price: r.price,
+          reference: r.spec.price,
+          runCost: r.spec.runCost,
+          runs: r.runs,
+          cost: r.cost,
           remaining: rs.remaining(r),
           served: r.served,
           revenue: r.revenue,
@@ -132,9 +139,34 @@ function boot(): void {
         }));
       },
       setOpen: (id: number, open: boolean) => game.guests.setRideOpen(id, open),
+      setPrice: (id: number, price: number) => game.ops.setRidePrice(id, price),
+      today: (id: number) => game.ops.rideToday(id),
       lockReason: (id: number) => game.guests.lockReason(id),
-      ledger: () => ({ total: game.guests.rides.ledger.total, count: game.guests.rides.ledger.count }),
+      ledger: () => ({ total: game.finance.totalOf('ride-fare'), count: game.finance.countOf('ride-fare'), cost: game.finance.totalOf('ride-cost'), runs: game.finance.countOf('ride-cost') }),
       money: () => game.state.money,
+    },
+    /** 每日營運與財務（測試用） */
+    ops: {
+      state: () => ({ day: game.ops.day, minute: game.ops.minute, phase: game.ops.phase, speed: game.ops.speed, ticket: game.ops.ticketPrice, money: game.state.money, guests: game.guests.count, ...game.ops.todayGuests, today: game.ops.today }),
+      open: () => game.ops.open(),
+      setSpeed: (s: number) => game.ops.setSpeed(s),
+      setTicket: (p: number) => game.ops.setTicketPrice(p),
+      nextDay: () => game.ops.nextDay(),
+      /** 營業中設定時鐘（測試用：跳到 18:00 或延長營業時間） */
+      setClock: (minute: number) => game.ops.debugSetMinute(minute),
+      /** 推進模擬秒數（忽略速度倍率） */
+      simulate: (seconds: number) => game.ops.simulate(seconds),
+      /** 推進到指定階段（例如 'closing'、'settlement'），回傳模擬秒數 */
+      simulateUntil: (phase: 'preparing' | 'open' | 'closing' | 'settlement', max = 600) => game.ops.simulateUntil(phase, max),
+      reports: () => game.ops.history,
+      finance: () => ({
+        net: game.finance.net,
+        count: game.finance.count,
+        totals: Object.fromEntries((['ticket', 'ride-fare', 'ride-cost', 'maintenance', 'build', 'refund'] as const).map((k) => [k, game.finance.totalOf(k)])),
+        counts: Object.fromEntries((['ticket', 'ride-fare', 'ride-cost', 'maintenance', 'build', 'refund'] as const).map((k) => [k, game.finance.countOf(k)])),
+        recent: game.finance.entries.slice(-20),
+      }),
+      panel: () => ({ open: game.opsPanel.isOpen, tab: game.opsPanel.activeTab }),
     },
   };
 }

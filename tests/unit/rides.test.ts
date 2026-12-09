@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createInitialPark } from '../../src/map/parkLayout.ts';
 import { GameState } from '../../src/state/GameState.ts';
+import { Finance } from '../../src/economy/Finance.ts';
 import { getFacility } from '../../src/build/catalog.ts';
 import type { Rotation } from '../../src/build/footprint.ts';
 import { ParkBuildings, type Placement } from '../../src/build/ParkBuildings.ts';
@@ -26,7 +27,9 @@ function park(rides: RideId[], cfg: Partial<GuestConfig> = {}, rules: Partial<Ri
   const layout = createInitialPark();
   const state = new GameState();
   state.credit(500_000);
-  const b = new ParkBuildings(layout.map, layout.entrance, state);
+  // 統一財務（M05）：所有資金變動都記帳
+  const fin = new Finance(state, { ledgerDay: 1, minute: 540 });
+  const b = new ParkBuildings(layout.map, layout.entrance, fin);
   const net = new RoadNetwork(layout.map, layout.entrance, b);
   const m = new GuestManager(b, net, layout.entrance, { ...DEFAULT_GUEST_CONFIG, ...cfg }, seed, { ...DEFAULT_RIDE_RULES, ...rules });
   b.subscribe(() => {
@@ -61,7 +64,7 @@ function park(rides: RideId[], cfg: Partial<GuestConfig> = {}, rules: Partial<Ri
   if (rides.includes('pirate-ship')) placed['pirate-ship'] = put('pirate-ship', 20, 15);
   const ride = (id: RideId): Ride => m.rides.get(placed[id]!.id)!;
   flow.build = 0;
-  return { b, net, m, state, events, road, unroad, put, placed, ride, flow, money0: state.money };
+  return { b, net, m, state, fin, events, road, unroad, put, placed, ride, flow, money0: state.money };
 }
 
 /** 設施與遊客資料的一致性（每個模擬步檢查） */
@@ -122,18 +125,20 @@ function runUntil(m: GuestManager, cond: () => boolean, maxSeconds = 120, each?:
   return cond();
 }
 
-/** 交易一致性：園區資金增加 = 遊客付款總額 = 交易紀錄 = 各設施收入 */
+/** 交易一致性：園區資金變化 = 遊客付款總額 − 營運成本；收入紀錄 = 各設施收入；營運成本 = 運轉次數 × 每輪成本 */
 function assertLedger(w: ReturnType<typeof park>, spentByGone = 0) {
-  const { m, state, money0, events, flow } = w;
+  const { m, state, money0, events, flow, fin } = w;
   const fares = events.filter((e) => e.type === 'fare').reduce((s, e) => s + (e.type === 'fare' ? e.amount : 0), 0);
   const revenue = [...m.rides.all].reduce((s, r) => s + r.revenue, 0);
   const served = [...m.rides.all].reduce((s, r) => s + r.served, 0);
   const spent = [...m.all].reduce((s, g) => s + g.spent, 0) + spentByGone;
-  assert.equal(state.money - money0 - flow.build, fares, 'wallet delta == fares');
-  assert.equal(m.rides.ledger.total, fares, 'ledger total');
+  const costs = [...m.rides.all].reduce((s, r) => s + r.runs * r.spec.runCost, 0);
+  assert.equal(fin.totalOf('ride-cost'), costs, 'run costs = runs × cost');
+  assert.equal(state.money - money0 - flow.build, fares - costs, 'wallet delta == fares − run costs');
+  assert.equal(fin.totalOf('ride-fare'), fares, 'ledger total');
   assert.equal(revenue, fares, 'ride revenue');
   assert.equal(spent, fares, 'guest payments');
-  assert.equal(m.rides.ledger.count, served, 'one transaction per served guest');
+  assert.equal(fin.countOf('ride-fare'), served, 'one transaction per served guest');
   return fares;
 }
 
@@ -141,10 +146,10 @@ const spentGone = (events: GuestEvent[]) => events.reduce((s, e) => s + (e.type 
 
 // ═══════════ 設施營運 ═══════════
 
-test('營運資料：三種設施的容量、時間、排隊上限、價格集中設定', () => {
-  assert.deepEqual(RIDE_SPECS.carousel, { capacity: 12, duration: 15, queueMax: 24, price: 15 });
-  assert.deepEqual(RIDE_SPECS['ferris-wheel'], { capacity: 16, duration: 25, queueMax: 32, price: 25 });
-  assert.deepEqual(RIDE_SPECS['pirate-ship'], { capacity: 12, duration: 20, queueMax: 24, price: 20 });
+test('營運資料：三種設施的容量、時間、排隊上限、價格、每輪營運成本集中設定', () => {
+  assert.deepEqual(RIDE_SPECS.carousel, { capacity: 12, duration: 15, queueMax: 24, price: 15, runCost: 12 });
+  assert.deepEqual(RIDE_SPECS['ferris-wheel'], { capacity: 16, duration: 25, queueMax: 32, price: 25, runCost: 20 });
+  assert.deepEqual(RIDE_SPECS['pirate-ship'], { capacity: 12, duration: 20, queueMax: 24, price: 20, runCost: 15 });
   const w = park(['carousel', 'ferris-wheel', 'pirate-ship']);
   assert.equal([...w.m.rides.all].length, 3, 'only rides get operation records');
   w.put('burger-shop', 12, 19, 2);
@@ -172,10 +177,10 @@ test('沒有遊客時不空轉；每座設施獨立', () => {
 test('未滿員仍開始營運：第一位登乘後最多等 5 秒，運轉完成後下乘並回到等待', () => {
   const w = park(['carousel']);
   const r = w.ride('carousel');
-  w.m.setTestMode(true);
+  w.m.setSpawning(true);
   assert.ok(w.m.spawnNow());
-  w.m.setTestMode(false);
-  w.m.setTestMode(true); // 重設生成計時器，但不讓第二位遊客在 5 秒內出現
+  w.m.setSpawning(false);
+  w.m.setSpawning(true); // 重設生成計時器，但不讓第二位遊客在 5 秒內出現
   const g = [...w.m.all][0];
   let boardAt = -1;
   let closedAt = -1;
@@ -208,7 +213,7 @@ test('未滿員仍開始營運：第一位登乘後最多等 5 秒，運轉完�
 test('滿員提前開始；超過容量者繼續排隊，等下一輪（營運期間不新增搭乘者）', () => {
   const w = park(['carousel'], { spawnInterval: 1000 });
   const r = w.ride('carousel');
-  w.m.setTestMode(true);
+  w.m.setSpawning(true);
   for (let i = 0; i < 20; i++) {
     assert.ok(w.m.spawnNow());
     run(w.m, 0.25);
@@ -240,7 +245,7 @@ test('滿員提前開始；超過容量者繼續排隊，等下一輪（營運�
 
 test('排隊先到先搭乘（FIFO）；同一遊客不重複加入、不同時加入兩座設施', () => {
   const w = park(['carousel', 'pirate-ship'], { spawnInterval: 0.4 });
-  w.m.setTestMode(true);
+  w.m.setSpawning(true);
   // 每次加入隊伍的序號（同一位遊客離開後再加入會取得新序號）
   let seq = 0;
   const joinSeq = new Map<Guest, number>();
@@ -269,16 +274,16 @@ test('排隊先到先搭乘（FIFO）；同一遊客不重複加入、不同時�
 test('金錢不足：不能選擇該設施、不收費；排隊中金錢不足則取消登乘並重新選擇', () => {
   // 所有遊客只有 $5–10：負擔不起任何設施
   const w = park(['carousel', 'ferris-wheel'], {}, { guestMoneyMin: 5, guestMoneyMax: 10 });
-  w.m.setTestMode(true);
+  w.m.setSpawning(true);
   run(w.m, 40);
   assert.ok(w.m.stats.spawned > 5);
-  assert.equal(w.m.rides.ledger.count, 0);
+  assert.equal(w.fin.countOf('ride-fare'), 0);
   assert.ok(!w.events.some((e) => e.type === 'arrive' && w.m.rides.isRide(e.placement)), 'never joins a queue');
   assert.equal(w.state.money, w.money0);
 
   // 加入隊伍後金錢變得不足（模擬資料錯誤）：登乘確認時拒絕且不扣款
   const v = park(['carousel']);
-  v.m.setTestMode(true);
+  v.m.setSpawning(true);
   v.m.subscribe((e) => {
     if (e.type === 'arrive' && v.m.rides.isRide(e.placement)) e.guest.money = 3;
   });
@@ -289,14 +294,14 @@ test('金錢不足：不能選擇該設施、不收費；排隊中金錢不足�
     assert.equal(e.guest.spent, 0);
     assert.equal(e.guest.money, 3);
   }
-  assert.equal(v.m.rides.ledger.count, 0);
+  assert.equal(v.fin.countOf('ride-fare'), 0);
   assert.equal(v.state.money, v.money0);
 });
 
 test('排隊超時：離開隊伍、移除排隊紀錄、不收費，並暫時不再選擇該設施', () => {
   const w = park(['ferris-wheel'], { spawnInterval: 0.5 }, { queueTimeout: 6 });
   const r = w.ride('ferris-wheel');
-  w.m.setTestMode(true);
+  w.m.setSpawning(true);
   run(w.m, 60);
   const timeouts = w.events.filter((e) => e.type === 'leave-ride' && e.reason === 'timeout');
   assert.ok(timeouts.length > 0);
@@ -311,7 +316,7 @@ test('排隊超時：離開隊伍、移除排隊紀錄、不收費，並暫時�
 
 test('三種設施同時營運；動畫只在運轉中（摩天輪登乘／下乘轉格除外）', () => {
   const w = park(['carousel', 'ferris-wheel', 'pirate-ship'], { spawnInterval: 0.5 });
-  w.m.setTestMode(true);
+  w.m.setSpawning(true);
   let together = false;
   const last = new Map<number, number>();
   const lastPhase = new Map<number, string>();
@@ -340,7 +345,7 @@ test('三種設施同時營運；動畫只在運轉中（摩天輪登乘／下�
 test('摩天輪逐廂登乘：每位乘客坐進轉到登乘口的空車廂，下乘時逐廂下車', () => {
   const w = park(['ferris-wheel'], { spawnInterval: 0.6 });
   const r = w.ride('ferris-wheel');
-  w.m.setTestMode(true);
+  w.m.setSpawning(true);
   const seatedAt = new Map<Guest, number>();
   run(w.m, 80, () => {
     for (let i = 0; i < r.seats.length; i++) {
@@ -360,9 +365,9 @@ test('摩天輪逐廂登乘：每位乘客坐進轉到登乘口的空車廂，�
 
 test('每次成功搭乘只收費一次；園區資金增加額 = 遊客付款總額 = 交易紀錄', () => {
   const w = park(['carousel', 'ferris-wheel', 'pirate-ship'], { spawnInterval: 0.8 });
-  w.m.setTestMode(true);
+  w.m.setSpawning(true);
   run(w.m, 200);
-  w.m.setTestMode(false);
+  w.m.setSpawning(false);
   assert.ok(runUntil(w.m, () => w.m.count === 0, 300), 'all leave');
   const total = assertLedger(w, spentGone(w.events));
   assert.ok(total > 0);
@@ -378,9 +383,9 @@ test('每次成功搭乘只收費一次；園區資金增加額 = 遊客付款�
     assert.ok(g.money >= 0);
   }
   // 交易紀錄格式（供 M05 沿用）
-  const tx = w.m.rides.ledger.entries[0];
+  const tx = w.fin.entries.find((e) => e.kind === 'ride-fare')!;
   assert.equal(tx.kind, 'ride-fare');
-  assert.ok(tx.amount > 0 && tx.guestId > 0 && tx.facilityId > 0);
+  assert.ok(tx.amount > 0 && tx.guestId! > 0 && tx.facilityId! > 0 && tx.day === 1);
 });
 
 // ═══════════ 例外情況 ═══════════
@@ -388,7 +393,7 @@ test('每次成功搭乘只收費一次；園區資金增加額 = 遊客付款�
 test('營運期間停止設施：本輪完成後安全下乘；排隊者退出（不收費）；之後不再接受遊客', () => {
   const w = park(['carousel'], { spawnInterval: 0.4 });
   const r = w.ride('carousel');
-  w.m.setTestMode(true);
+  w.m.setSpawning(true);
   assert.ok(runUntil(w.m, () => r.phase === 'running' && r.queue.length > 0, 60));
   const riders = r.seats.filter(Boolean) as Guest[];
   const queued = [...r.queue];
@@ -413,7 +418,7 @@ test('營運期間停止設施：本輪完成後安全下乘；排隊者退出�
 test('排隊期間拆除入口道路：停止接收、未登乘者退出隊伍改走出口道路；已搭乘者完成本輪', () => {
   const w = park(['carousel'], { spawnInterval: 0.4 });
   const r = w.ride('carousel');
-  w.m.setTestMode(true);
+  w.m.setSpawning(true);
   assert.ok(runUntil(w.m, () => r.phase === 'running' && r.queue.length > 2, 60));
   const queued = [...r.queue];
   const riders = r.seats.filter(Boolean) as Guest[];
@@ -439,7 +444,7 @@ test('排隊期間拆除入口道路：停止接收、未登乘者退出隊伍�
 test('設施出入口道路都被拆除：下乘遊客停在設施邊緣等待（不穿越草地）；修復後恢復', () => {
   const w = park(['carousel'], { spawnInterval: 0.5 });
   const r = w.ride('carousel');
-  w.m.setTestMode(true);
+  w.m.setSpawning(true);
   assert.ok(runUntil(w.m, () => r.phase === 'running', 60));
   const riders = r.seats.filter(Boolean) as Guest[];
   w.unroad(17, 18);
@@ -468,7 +473,7 @@ test('設施出入口道路都被拆除：下乘遊客停在設施邊緣等待�
 test('有遊客排隊或搭乘時禁止移動與拆除（顯示原因、不退款）；停止營運並清空後可拆除', () => {
   const w = park(['carousel'], { spawnInterval: 0.5 });
   const r = w.ride('carousel');
-  w.m.setTestMode(true);
+  w.m.setSpawning(true);
   assert.ok(runUntil(w.m, () => r.phase === 'running', 60));
   const money = w.state.money;
   const rm = w.b.remove(r.id);
@@ -487,31 +492,31 @@ test('有遊客排隊或搭乘時禁止移動與拆除（顯示原因、不退�
   assert.ok(ok.ok);
   assert.equal(w.m.rides.get(r.id), undefined);
   // 拆除後收入紀錄保留於交易紀錄
-  assert.ok(w.m.rides.ledger.total > 0);
+  assert.ok(w.fin.totalOf('ride-fare') > 0);
 });
 
 test('關閉遊客測試模式：排隊者離園、搭乘者完成本輪後離園，保留已取得的收入', () => {
   const w = park(['carousel', 'pirate-ship'], { spawnInterval: 0.5 });
-  w.m.setTestMode(true);
+  w.m.setSpawning(true);
   assert.ok(runUntil(w.m, () => [...w.m.rides.all].some((r) => r.phase === 'running' && r.queue.length > 0), 80));
   const riding = [...w.m.all].filter((g) => g.state === 'riding');
   const queued = [...w.m.all].filter((g) => g.state === 'queuing');
-  const revenue = w.m.rides.ledger.total;
-  w.m.setTestMode(false);
+  const revenue = w.fin.totalOf('ride-fare');
+  w.m.setSpawning(false);
   for (const g of queued) assert.equal(g.state, 'exiting-ride');
   for (const g of riding) assert.equal(g.state, 'riding');
   assert.ok(runUntil(w.m, () => w.m.count === 0, 200));
   for (const g of riding) assert.ok(g.ridesTaken >= 1, 'riders finished their ride');
   for (const g of queued) assert.ok(g.spent <= revenue);
-  assert.ok(w.m.rides.ledger.total >= revenue, 'revenue kept');
-  assert.equal(w.state.money - w.money0 - w.flow.build, w.m.rides.ledger.total);
+  assert.ok(w.fin.totalOf('ride-fare') >= revenue, 'revenue kept');
+  assert.equal(w.state.money - w.money0 - w.flow.build, w.fin.totalOf('ride-fare') - w.fin.totalOf('ride-cost'));
   assertLedger(w, spentGone(w.events));
 });
 
 test('頁面隱藏後恢復：不補算營運與收入（單次大 dt 只推進有限步數）', () => {
   const w = park(['carousel'], { spawnInterval: 0.5 });
   const r = w.ride('carousel');
-  w.m.setTestMode(true);
+  w.m.setSpawning(true);
   assert.ok(runUntil(w.m, () => r.phase === 'running', 60));
   const t = r.timer;
   const money = w.state.money;
@@ -525,7 +530,7 @@ test('頁面隱藏後恢復：不補算營運與收入（單次大 dt 只推進�
 test('超時清理同時清除設施紀錄；搭乘中的遊客不受受困超時影響', () => {
   const w = park(['ferris-wheel'], { spawnInterval: 0.5, waitTimeout: 5 });
   const r = w.ride('ferris-wheel');
-  w.m.setTestMode(true);
+  w.m.setSpawning(true);
   assert.ok(runUntil(w.m, () => r.phase === 'running', 60));
   const riders = r.seats.filter(Boolean) as Guest[];
   // 拆除出入口道路：排隊者退到邊緣受困並在 5 秒後清除；乘客繼續搭乘 25 秒

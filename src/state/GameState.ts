@@ -5,16 +5,16 @@ export interface ParkStatus {
   readonly money: number;
   readonly day: number;
   readonly guests: number;
-  readonly isOpen: boolean;
 }
 
 type Listener = (status: ParkStatus) => void;
 
 /**
- * 遊戲狀態容器。M02 起支援建造扣款／拆除退款；M03 起顯示園內遊客數；時間與營收於後續里程碑接入。
+ * 遊戲狀態容器：唯一的資金餘額、營業日與園內遊客數。
+ * M05 起所有正式營運的資金變動都經由 economy/Finance（記帳）呼叫這裡；時間與開閉園由 economy/ParkOps 管理。
  */
 export class GameState {
-  private status: ParkStatus = { money: STARTING_MONEY, day: 1, guests: 0, isOpen: false };
+  private status: ParkStatus = { money: STARTING_MONEY, day: 1, guests: 0 };
   private readonly listeners = new Set<Listener>();
 
   get current(): ParkStatus {
@@ -36,6 +36,16 @@ export class GameState {
   setGuests(count: number): void {
     if (count === this.status.guests || !Number.isInteger(count) || count < 0) return;
     this.update({ guests: count });
+  }
+
+  /** 營運支出（設施營運成本、維護費）：一定扣除，資金可以變成負數 */
+  charge(amount: number): void {
+    if (!Number.isFinite(amount) || amount <= 0) return;
+    this.update({ money: this.status.money - amount });
+  }
+
+  setDay(day: number): void {
+    if (day !== this.status.day) this.update({ day });
   }
 
   credit(amount: number): void {

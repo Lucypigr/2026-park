@@ -16,6 +16,11 @@ import { Settings } from '../state/Settings';
 import { fmtMoney } from '../build/ParkBuildings';
 import { RIDE_STATUS_LABELS } from '../rides/rideConfig';
 import { BuildUi, type GuestInfo, type RideInfo } from '../ui/BuildUi';
+import { ECONOMY, type Speed } from '../economy/economyConfig';
+import { Finance } from '../economy/Finance';
+import { GameClock, ParkOps } from '../economy/ParkOps';
+import { acceptShare } from '../economy/pricing';
+import { OpsPanel, type OpsSource } from '../ui/OpsPanel';
 
 /** 搭乘中遊客顯示的設施階段 */
 const GUEST_RIDE_PHASE: Partial<Record<string, string>> = { boarding: '等待開動', running: '運轉中', unloading: '下乘中' };
@@ -42,6 +47,11 @@ export class Game {
   readonly buildUi: BuildUi;
   /** 遊客模擬（與渲染分離，固定步長） */
   readonly guests: GuestManager;
+  /** M05：遊戲時鐘、統一財務、每日營運循環 */
+  readonly clock = new GameClock();
+  readonly finance: Finance;
+  readonly ops: ParkOps;
+  readonly opsPanel: OpsPanel;
   private readonly ridePoses: RidePoses;
   private selectedGuest: number | null = null;
   private guestInfoTimer = 0;
@@ -80,24 +90,30 @@ export class Game {
 
     this.hud = new Hud(container, this.settings, {
       resetView: () => this.rig.reset(),
-      toggleGuestTest: () => this.setGuestTestMode(!this.guests.testMode),
+      openOps: () => (this.opsPanel.isOpen && this.opsPanel.activeTab === 'ops' ? this.opsPanel.close() : this.opsPanel.show('ops')),
+      startDay: () => this.startDay(),
+      setSpeed: (sp) => this.setSpeed(sp),
+      showReport: () => this.opsPanel.show('report', this.ops.lastReport?.day ?? null),
     });
 
-    // —— 建造系統（資料 → 道路網 → 互動 → 視圖／UI） ——
-    this.buildings = new ParkBuildings(map, this.park.entrance, this.state);
+    // —— 建造系統（資料 → 道路網 → 互動 → 視圖／UI）；所有資金變動經由 Finance 記帳 ——
+    this.finance = new Finance(this.state, this.clock);
+    this.buildings = new ParkBuildings(map, this.park.entrance, this.finance);
     this.network = new RoadNetwork(map, this.park.entrance, this.buildings);
     this.build = new BuildController(this.buildings);
     this.buildUi = new BuildUi(this.hud, this.build, this.buildings, this.network, () => this.state.money);
     // —— 遊客（沿用同一份道路資料尋路） ——
     this.guests = new GuestManager(this.buildings, this.network, this.park.entrance, DEFAULT_GUEST_CONFIG, (Date.now() & 0x7fffffff) || 1);
     this.ridePoses = new RidePoses(map, this.guests.rides);
+    this.ops = new ParkOps(this.clock, this.state, this.finance, this.guests);
+    this.opsPanel = new OpsPanel(this.hud.root, this.opsSource());
+    this.ops.subscribe(() => this.onOpsChanged());
     this.guests.onCountChange((n) => this.state.setGuests(n));
     this.guests.subscribe((e) => {
       if (e.type === 'despawn' && e.guest.id === this.selectedGuest) this.selectGuest(null);
     });
     this.buildUi.setGuestSource({
-      testMode: () => this.guests.testMode,
-      canSpawn: () => this.guests.canSpawn(),
+      parkHint: () => this.parkHint(),
       selected: () => this.guestInfo(),
       clearSelection: () => this.selectGuest(null),
     });
@@ -108,6 +124,14 @@ export class Game {
         const name = this.buildings.get(id)?.def.name ?? '設施';
         this.build.announce(open ? `${name}已開放營運` : `${name}已停止營運：不接受新遊客，搭乘中遊客完成本輪後離開`, open ? 'ok' : 'info');
         this.buildUi.refreshContext();
+      },
+      setPrice: (id, price) => {
+        const p = this.ops.setRidePrice(id, price);
+        if (p !== null) {
+          const name = this.buildings.get(id)?.def.name ?? '設施';
+          this.build.announce(`${name}票價 ${fmtMoney(p)}（之後排隊的遊客適用）`, 'ok');
+        }
+        return p;
       },
     });
 
@@ -211,6 +235,8 @@ export class Game {
     }
     if (this.build.state.kind === 'inspect') this.build.cancel();
     this.select(tile);
+    // 點選園區入口：開啟營運面板設定門票
+    if (tile && this.park.map.get(tile.x, tile.z)?.kind === 'entrance') this.opsPanel.show('ops');
   }
 
   /** 選取／取消選取遊客；選取遊客時清除地格與設施選取 */
@@ -238,7 +264,11 @@ export class Game {
       open: r.open,
       status: RIDE_STATUS_LABELS[st],
       statusKey: st,
-      price: r.spec.price,
+      price: r.price,
+      reference: r.spec.price,
+      runCost: r.spec.runCost,
+      share: acceptShare(r.price, r.spec.price, ECONOMY.toleranceMin, ECONOMY.toleranceMax),
+      today: this.ops.rideToday(id) ?? { riders: 0, runs: 0, revenue: 0, cost: 0, net: 0, load: null },
       queue: r.queue.length,
       queueMax: r.spec.queueMax,
       riders: rs.riders(r),
@@ -263,19 +293,119 @@ export class Game {
       if (g.state === 'queuing') {
         const k = r.queue.indexOf(g);
         ride = `${name}・排隊第 ${k + 1} 位（共 ${r.queue.length} 人），已等候 ${Math.floor(g.queueTime)} 秒`;
-      } else if (g.state === 'boarding') ride = `${name}・已付款 ${fmtMoney(r.spec.price)}，前往座位`;
+      } else if (g.state === 'boarding') ride = `${name}・已付款，前往座位`;
       else if (g.state === 'riding') ride = `${name}・搭乘中（${GUEST_RIDE_PHASE[this.guests.rides.status(r)] ?? '等待開動'}）`;
       else if (g.state === 'exiting-ride') ride = `${name}・離開設施`;
     }
     return { id: g.id, state: GUEST_STATE_LABELS[g.state], target, visited: g.visited.length, goal: g.visitGoal, note, money: g.money, ridesTaken: g.ridesTaken, ride };
   }
 
-  setGuestTestMode(on: boolean): void {
-    this.guests.setTestMode(on);
-    this.hud.setGuestTest(on);
-    if (on) this.build.announce(this.guests.canSpawn() ? '已開啟遊客測試模式：遊客將由入口進園' : '已開啟遊客測試模式：請以道路連接入口與設施', this.guests.canSpawn() ? 'ok' : 'info');
-    else this.build.announce('已關閉遊客測試模式：停止生成，園內遊客陸續離園', 'info');
+  // —— M05：每日營運 ——
+
+  /** 開始營業 */
+  startDay(): void {
+    if (!this.ops.open()) return;
+    const warn = this.noRideWarning();
+    if (warn) this.build.announce(`開始營業・${warn}`, 'info');
+    else this.build.announce(`Day ${this.ops.day} 開始營業：遊客付門票 ${fmtMoney(this.ops.ticketPrice)} 入園`, 'ok');
+  }
+
+  setSpeed(sp: Speed): void {
+    this.ops.setSpeed(sp);
+  }
+
+  /** 沒有開放且連通道路的遊樂設施時的提醒 */
+  private noRideWarning(): string | null {
+    const rides = [...this.guests.rides.all];
+    if (rides.length === 0) return '尚未建造遊樂設施，遊客不會入園';
+    if (!rides.some((r) => this.guests.rides.accepting(r))) return '沒有開放且連接道路的遊樂設施，遊客不會入園';
+    return null;
+  }
+
+  private parkHint(): { text: string; tone: 'ok' | 'info' | 'warn' } | null {
+    const o = this.ops;
+    if (this.state.money < 0) return { text: '⚠ 資金為負數：無法建造，可繼續營運（請調整價格或減少營運成本）', tone: 'warn' };
+    if (o.phase === 'preparing') return { text: `Day ${o.day} 準備中：建造設施、設定價格，按「開始營業」開園`, tone: 'info' };
+    if (o.phase === 'open') {
+      const warn = this.noRideWarning();
+      if (warn) return { text: `⚠ ${warn}`, tone: 'warn' };
+      return { text: o.speed === 0 ? '已暫停：可建造與調整價格' : '營業中・點選遊客或設施查看資訊', tone: 'ok' };
+    }
+    if (o.phase === 'closing') return { text: '18:00 閉園清場：停止入園與新的搭乘，遊客陸續離園', tone: 'info' };
+    return { text: `Day ${o.day} 已結算：查看報表後按「下一日」`, tone: 'info' };
+  }
+
+  private lastPhase = this.clock.phase;
+
+  private onOpsChanged(): void {
+    const phase = this.ops.phase;
+    if (phase !== this.lastPhase) {
+      const prev = this.lastPhase;
+      this.lastPhase = phase;
+      if (phase === 'closing') this.build.announce('18:00 閉園：停止入園，遊客完成搭乘後離園', 'info');
+      else if (phase === 'settlement') {
+        const r = this.ops.lastReport;
+        if (r) this.build.announce(`Day ${r.day} 結算完成：營業利潤 ${r.operatingProfit < 0 ? '−' : '+'}${fmtMoney(Math.abs(r.operatingProfit))}`, r.operatingProfit < 0 ? 'info' : 'ok');
+        this.opsPanel.show('report', r?.day ?? null);
+      } else if (phase === 'preparing' && prev === 'settlement') {
+        this.opsPanel.close();
+        this.build.announce(`Day ${this.ops.day} 準備中：可建造與調整價格`, 'info');
+      }
+    }
+    this.updateClock();
+    this.opsPanel.refresh();
     this.buildUi.refreshContext();
+  }
+
+  private updateClock(): void {
+    const o = this.ops;
+    this.hud.setClock({ day: o.day, minute: o.minute, phase: o.phase, speed: o.speed, profit: o.today.operatingProfit });
+  }
+
+  private opsSource(): OpsSource {
+    const game = this;
+    const ops = () => this.ops;
+    return {
+      get phase() {
+        return ops().phase;
+      },
+      get day() {
+        return ops().day;
+      },
+      get minute() {
+        return ops().minute;
+      },
+      get money() {
+        return game.state.money;
+      },
+      get guestsInPark() {
+        return game.guests.count;
+      },
+      get ticketPrice() {
+        return ops().ticketPrice;
+      },
+      ticketReference: ECONOMY.ticketPrice,
+      priceMin: ECONOMY.priceMin,
+      priceMax: ECONOMY.priceMax,
+      maintenance: ECONOMY.dailyMaintenance,
+      acceptShare: (p) => acceptShare(p, ECONOMY.ticketPrice, ECONOMY.toleranceMin, ECONOMY.toleranceMax),
+      today: () => ops().today,
+      todayGuests: () => ops().todayGuests,
+      warning: () => (ops().phase === 'settlement' ? null : this.noRideWarning()),
+      records: () => this.finance.entries,
+      facilityName: (id) => {
+        const p = this.buildings.get(id);
+        return `${p?.def.name ?? '已拆除設施'} #${id}`;
+      },
+      history: () => ops().history,
+      open: () => this.startDay(),
+      setTicket: (p) => {
+        const v = ops().setTicketPrice(p);
+        this.build.announce(`門票 ${fmtMoney(v)}（之後入園的遊客適用）`, 'ok');
+        return v;
+      },
+      nextDay: () => this.ops.nextDay(),
+    };
   }
 
   private onBuildChanged(): void {
@@ -347,18 +477,23 @@ export class Game {
 
     this.input.update(dt);
     this.rig.update(dt);
-    // 遊客模擬（固定步長）→ 畫面插值
-    this.guests.advance(dt);
-    this.world.buildings.animateRides(this.guests.rides.all, this.guests.alpha);
-    this.world.guests.update(this.guests.all, this.guests.alpha, dt, this.selectedGuest, this.ridePoses);
-    // 情境列即時更新：選取中的遊客、測試模式提示、選取中的遊樂設施營運資料
+    // 營運時鐘與遊客／設施模擬（固定步長 × 速度倍率，與 FPS 無關）→ 畫面插值
+    this.ops.advance(rawDt);
+    const simDt = dt * this.ops.speed;
+    const alpha = this.ops.alpha;
+    this.world.buildings.animateRides(this.guests.rides.all, alpha);
+    this.world.guests.update(this.guests.all, alpha, simDt, this.selectedGuest, this.ridePoses);
+    this.updateClock();
+    // 情境列與營運面板即時更新：選取中的遊客、營業中提示、選取中的遊樂設施營運資料
     const bt = this.build.state;
     const rideOpen = bt.kind === 'inspect' && !bt.confirmDemolish && this.guests.rides.get(bt.id) !== undefined;
-    if (this.selectedGuest !== null || this.guests.testMode || rideOpen) {
+    const running = this.ops.phase === 'open' || this.ops.phase === 'closing';
+    if (this.selectedGuest !== null || running || rideOpen || this.opsPanel.isOpen) {
       this.guestInfoTimer += dt;
-      if (this.guestInfoTimer > 0.16) {
+      if (this.guestInfoTimer > 0.2) {
         this.guestInfoTimer = 0;
         if (bt.kind === 'none' || rideOpen) this.buildUi.refreshContext();
+        this.opsPanel.refresh();
       }
     }
     // 鏡頭移動後，游標下方的地格可能改變

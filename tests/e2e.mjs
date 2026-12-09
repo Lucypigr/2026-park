@@ -23,7 +23,7 @@ const { OUT, SUB, SHOTS, URL_BASE, browser, check, results, sleep, openPage, T, 
   const ctx = await openPage({ viewport: { width: 1280, height: 800 }, deviceScaleFactor: 2 }, '桌面');
   const { page } = ctx;
   const hudText = await page.locator('.hud-top').innerText();
-  check('[桌面] 狀態列顯示名稱/資金/日期/遊客/閉園', ['Tiny Park Tycoon', '$50,000', 'Day 1', '0 人', '閉園'].every((s) => hudText.includes(s)), hudText.replace(/\n/g, ' '));
+  check('[桌面] 狀態列顯示名稱/資金/日期/時間/遊客/準備中/開始營業', ['Tiny Park Tycoon', '$50,000', 'Day 1', '09:00', '0 人', '今日損益', '準備中', '開始營業'].every((s) => hudText.includes(s)), hudText.replace(/\n/g, ' '));
   const mapInfo = await T(page, () => {
     const g = window.__TPT__.game;
     const m = g.park.map;
@@ -52,6 +52,9 @@ const { OUT, SUB, SHOTS, URL_BASE, browser, check, results, sleep, openPage, T, 
   await page.mouse.click(p.x, p.y);
   const info2 = await page.locator('.tile-info').innerText();
   check('[桌面] 入口地格顯示「園區入口／不可建造」', info2.includes('園區入口') && info2.includes('不可建造'), info2.replace(/\n/g, ' '));
+  // M05：點選園區入口同時開啟營運面板（門票設定）；關閉後繼續
+  check('[桌面] 點選園區入口開啟營運面板', await page.locator('.ops-card').isVisible());
+  await page.getByRole('button', { name: '關閉營運面板' }).click();
 
   // 地圖外不可選取
   const outside = await T(page, () => {

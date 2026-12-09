@@ -8,6 +8,20 @@ import { RideSystem, type ReleaseReason, type Ride } from '../rides/RideSystem';
 import { RIDE_STATES, type Guest, type GuestState, type WaitReason, type Waypoint } from './Guest';
 import { createRng, DEFAULT_GUEST_CONFIG, type GuestConfig } from './guestConfig';
 import { Pathfinder, type WalkGraph } from './Pathfinder';
+import { clampPrice } from '../economy/economyConfig';
+import { willingToPay } from '../economy/pricing';
+
+/** 入園規則（M05 正式營運）。未設定時為獨立測試場景：不收門票、不檢查價格。 */
+export interface AdmissionRules {
+  /** 參考門票（價格接受程度的基準） */
+  readonly ticketReference: number;
+  /** 價格接受程度範圍（每位遊客入園時以固定種子亂數抽一次） */
+  readonly toleranceMin: number;
+  readonly toleranceMax: number;
+}
+
+/** 拒絕入園的原因 */
+export type RejectReason = 'no-ride' | 'no-money' | 'ticket-price' | 'ride-price';
 
 /** 遊客事件 */
 export type GuestEvent =
@@ -17,7 +31,12 @@ export type GuestEvent =
   | { type: 'fare'; guest: Guest; placement: Placement; amount: number }
   | { type: 'ride-end'; guest: Guest; placement: Placement }
   | { type: 'leave-ride'; guest: Guest; placement: Placement; reason: ReleaseReason }
-  | { type: 'despawn'; guest: Guest; reason: 'left' | 'timeout' | 'blocked' };
+  | { type: 'despawn'; guest: Guest; reason: DespawnReason }
+  | { type: 'admit'; guest: Guest; ticket: number }
+  | { type: 'reject'; reason: RejectReason }
+  | { type: 'ride-run'; placement: Placement; riders: number; capacity: number; cost: number };
+
+export type DespawnReason = 'left' | 'timeout' | 'blocked' | 'evacuated';
 
 /** 入口閘道三條通道的中心 x（相對入口中心，與入口模型的驗票閘道欄杆對齊） */
 const GATE_LANES = [-1.15, -0.15, 0.85];
@@ -42,7 +61,9 @@ export class GuestManager {
   private simTime = 0;
   private acc = 0;
   private spawnTimer = 0;
-  private test = false;
+  private spawningOn = false;
+  private admission: AdmissionRules | null = null;
+  private ticket = 0;
   private readonly recheck: number[] = [];
   private readonly queued = new Set<number>();
   private spawnableRev = -1;
@@ -50,7 +71,7 @@ export class GuestManager {
   private readonly listeners = new Set<(e: GuestEvent) => void>();
   private readonly countListeners = new Set<(count: number) => void>();
   private lastCount = 0;
-  readonly stats = { spawned: 0, left: 0, timedOut: 0, blocked: 0, rechecks: 0, replans: 0 };
+  readonly stats = { spawned: 0, left: 0, timedOut: 0, blocked: 0, evacuated: 0, rejected: 0, rechecks: 0, replans: 0 };
   /** 遊樂設施營運（排隊、登乘、運轉、下乘、收費） */
   readonly rides: RideSystem;
 
@@ -80,6 +101,7 @@ export class GuestManager {
         isConnected: (p) => this.facilityReachable(p),
         released: (g, r, reason, tile) => this.onRideRelease(g, r, reason, tile),
         paid: (g, r, amount) => this.emit({ type: 'fare', guest: g, placement: r.placement, amount }),
+        runStarted: (r, riders, cost) => this.emit({ type: 'ride-run', placement: r.placement, riders, capacity: r.spec.capacity, cost }),
       },
       buildings.wallet,
       rideRules,
@@ -116,8 +138,18 @@ export class GuestManager {
 
   // —— 查詢 ——
 
-  get testMode(): boolean {
-    return this.test;
+  /** 是否持續生成新遊客（營業中；或獨立測試場景） */
+  get spawning(): boolean {
+    return this.spawningOn;
+  }
+
+  /** 目前門票（0＝免費或未啟用入園規則） */
+  get ticketPrice(): number {
+    return this.ticket;
+  }
+
+  get admissionRules(): AdmissionRules | null {
+    return this.admission;
   }
 
   get count(): number {
@@ -167,10 +199,25 @@ export class GuestManager {
 
   // —— 控制 ——
 
-  /** 遊客測試模式：開啟才生成遊客；關閉後停止生成，園內遊客陸續離園 */
-  setTestMode(on: boolean): void {
-    if (this.test === on) return;
-    this.test = on;
+  /** 啟用入園規則（門票與價格接受程度）；null＝獨立測試場景 */
+  setAdmission(rules: AdmissionRules | null, ticketPrice = rules?.ticketReference ?? 0): void {
+    this.admission = rules;
+    this.ticket = rules ? clampPrice(ticketPrice) : 0;
+  }
+
+  /** 設定門票（只影響之後入園的遊客）；回傳實際套用的價格 */
+  setTicketPrice(price: number): number {
+    if (this.admission) this.ticket = clampPrice(price);
+    return this.ticket;
+  }
+
+  /**
+   * 是否生成遊客：開啟才生成；關閉後停止生成，園內遊客陸續離園
+   * （尚未登乘者退出隊伍，已付款的搭乘者完成本輪後離開）。M05 由 ParkOps 在開園／閉園時呼叫。
+   */
+  setSpawning(on: boolean): void {
+    if (this.spawningOn === on) return;
+    this.spawningOn = on;
     this.spawnTimer = 0;
     if (!on) {
       for (const g of this.guests.values()) {
@@ -231,7 +278,7 @@ export class GuestManager {
         budget--;
       }
     }
-    if (this.test) {
+    if (this.spawningOn) {
       this.spawnTimer += dt;
       if (this.spawnTimer >= this.config.spawnInterval) {
         this.spawnTimer = 0;
@@ -256,6 +303,23 @@ export class GuestManager {
   private trySpawn(): boolean {
     if (this.guests.size >= this.config.maxGuests || !this.canSpawn()) return false;
     const c = this.config;
+    const rr = this.rides.rules;
+    let money = 0;
+    let tolerance = Infinity;
+    let ticket = 0;
+    const adm = this.admission;
+    if (adm) {
+      // 入園檢查（依序）：有可抵達且開放的設施 → 錢夠且願意付門票 → 付門票後仍有負擔得起且願意搭乘的設施
+      const open = [...this.rides.all].filter((r) => this.rides.accepting(r));
+      if (open.length === 0) return this.reject('no-ride');
+      money = rr.guestMoneyMin + Math.floor(this.rng() * (rr.guestMoneyMax - rr.guestMoneyMin + 1));
+      tolerance = adm.toleranceMin + this.rng() * (adm.toleranceMax - adm.toleranceMin);
+      ticket = this.ticket;
+      if (money < ticket) return this.reject('no-money');
+      if (!willingToPay(ticket, adm.ticketReference, tolerance)) return this.reject('ticket-price');
+      const left = money - ticket;
+      if (!open.some((r) => left >= r.price && willingToPay(r.price, r.spec.price, tolerance))) return this.reject('ride-price');
+    }
     const lane = this.laneX(Math.floor(this.rng() * GATE_LANES.length));
     const outZ = this.entrance.z1 + 1 + GATE_OUTSIDE;
     const g: Guest = {
@@ -296,13 +360,37 @@ export class GuestManager {
       ticket: null,
       exitFrom: null,
       avoid: new Map(),
+      tolerance,
+      ticketPaid: 0,
+      queuePrice: -1,
     };
-    const rr = this.rides.rules;
-    g.money = rr.guestMoneyMin + Math.floor(this.rng() * (rr.guestMoneyMax - rr.guestMoneyMin + 1));
+    if (adm) {
+      // 入園交易：扣除遊客金錢 → 增加園區資金並記錄門票收入（免費門票不產生紀錄）
+      g.money = money - ticket;
+      g.spent = ticket;
+      g.ticketPaid = ticket;
+      this.buildings.wallet.credit(ticket, { kind: 'ticket', guestId: g.id });
+    } else {
+      g.money = rr.guestMoneyMin + Math.floor(this.rng() * (rr.guestMoneyMax - rr.guestMoneyMin + 1));
+    }
     this.guests.set(g.id, g);
     this.stats.spawned++;
     this.emit({ type: 'spawn', guest: g });
+    if (adm) this.emit({ type: 'admit', guest: g, ticket });
     return true;
+  }
+
+  private reject(reason: RejectReason): false {
+    this.stats.rejected++;
+    this.emit({ type: 'reject', reason });
+    return false;
+  }
+
+  /** 閉園清場逾時：清除仍留在園內的遊客（例如道路斷開受困），避免無法結算 */
+  evacuate(): number {
+    const all = [...this.guests.values()];
+    for (const g of all) this.despawn(g, 'evacuated');
+    return all.length;
   }
 
   /** 測試用：立即嘗試生成一位遊客（仍須符合上限與道路條件） */
@@ -414,7 +502,7 @@ export class GuestManager {
 
   /** 選擇下一個設施；沒有新的可抵達設施時離園 */
   private choose(g: Guest): void {
-    if (!this.test || g.visited.length >= g.visitGoal) {
+    if (!this.spawningOn || g.visited.length >= g.visitGoal) {
       this.leave(g);
       return;
     }
@@ -495,7 +583,7 @@ export class GuestManager {
     }
     g.targetId = null;
     g.targetTile = null;
-    if (!this.test || g.visited.length >= g.visitGoal) this.leave(g);
+    if (!this.spawningOn || g.visited.length >= g.visitGoal) this.leave(g);
     else this.think(g);
   }
 
@@ -518,7 +606,7 @@ export class GuestManager {
     g.tile = outTile >= 0 ? outTile : -1;
     g.waitTime = 0;
     g.waitReason = null;
-    const done = !this.test || reason === 'leave' || g.visited.length >= g.visitGoal;
+    const done = !this.spawningOn || reason === 'leave' || g.visited.length >= g.visitGoal;
     if (outTile < 0) {
       // 設施出入口的道路都不通：停在設施邊緣等待道路修復（M03 受困機制）
       this.wait(g, 'stranded', done ? 'leave' : 'visit');
@@ -592,7 +680,7 @@ export class GuestManager {
     g.nextTile = -1;
   }
 
-  private despawn(g: Guest, reason: 'left' | 'timeout' | 'blocked'): void {
+  private despawn(g: Guest, reason: DespawnReason): void {
     if (!this.guests.delete(g.id)) return;
     this.queued.delete(g.id);
     // 同步清除排隊、座位等設施紀錄
@@ -600,6 +688,7 @@ export class GuestManager {
     g.exitFrom = null;
     if (reason === 'left') this.stats.left++;
     else if (reason === 'timeout') this.stats.timedOut++;
+    else if (reason === 'evacuated') this.stats.evacuated++;
     else this.stats.blocked++;
     this.emit({ type: 'despawn', guest: g, reason });
   }
@@ -652,7 +741,7 @@ export class GuestManager {
           else g.waitRevision = this.graph.revision;
           break;
         }
-        if (g.waitPurpose === 'leave' || !this.test) this.leave(g);
+        if (g.waitPurpose === 'leave' || !this.spawningOn) this.leave(g);
         else this.choose(g);
         break;
       default:

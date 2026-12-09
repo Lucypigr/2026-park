@@ -1,5 +1,7 @@
 import type { PerfSnapshot } from '../render/PerfMonitor';
 import type { ParkStatus } from '../state/GameState';
+import { fmtClock, type Speed } from '../economy/economyConfig';
+import { PHASE_LABELS, type ParkPhase } from '../economy/ParkOps';
 import type { Quality, Settings } from '../state/Settings';
 
 const ICONS = {
@@ -8,6 +10,8 @@ const ICONS = {
   reset: `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4.5 12a7.5 7.5 0 1 0 2.2-5.3" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><path d="M4 4v4.5h4.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/><circle cx="12" cy="12" r="2" fill="currentColor"/></svg>`,
   perf: `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 20h18M6 16v-4M10.5 16V8M15 16v-6M19.5 16V5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>`,
   help: `<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M9.5 9.5a2.5 2.5 0 1 1 3.4 2.3c-.6.3-.9.8-.9 1.5v.4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/><circle cx="12" cy="16.8" r="1" fill="currentColor"/></svg>`,
+  ops: `<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="5" width="17" height="14" rx="2" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M7 15l3-3.5 2.5 2 4.5-5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>`,
+  pause: `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.5v13M16 5.5v13" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"/></svg>`,
   guests: `<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="6.5" r="2.6" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M4.5 20v-5.2a4.5 4.5 0 0 1 9 0V20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/><circle cx="16.8" cy="8.5" r="2.1" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M15.6 13.2a3.7 3.7 0 0 1 4.9 3.5V20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>`,
   quality: `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l2.6 5.6 6 .7-4.5 4.1 1.2 6L12 16.4 6.7 19.4l1.2-6L3.4 9.3l6-.7z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>`,
 };
@@ -21,15 +25,43 @@ export function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string, 
 
 export interface HudActions {
   resetView(): void;
-  /** 切換遊客測試模式（M03；正式營運於 M05 實作） */
-  toggleGuestTest(): void;
+  /** 開啟營運面板（門票、今日收支、財務紀錄、報表） */
+  openOps(): void;
+  /** 開始營業 */
+  startDay(): void;
+  /** 時間倍率（0＝暫停） */
+  setSpeed(speed: Speed): void;
+  /** 查看結算報表 */
+  showReport(): void;
 }
+
+/** 頂部狀態列的時間資訊 */
+export interface ClockView {
+  readonly day: number;
+  readonly minute: number;
+  readonly phase: ParkPhase;
+  readonly speed: Speed;
+  /** 今日營業利潤 */
+  readonly profit: number;
+}
+
+const SHORT_PHASE: Record<ParkPhase, string> = { preparing: '準備', open: '營業', closing: '清場', settlement: '結算' };
+
+export const fmtSigned = (n: number) => `${n < 0 ? '−' : n > 0 ? '+' : ''}$${Math.abs(n).toLocaleString('en-US')}`;
 
 /** 繁體中文 HUD：狀態列、地格資訊、工具列、效能面板與操作說明 */
 export class Hud {
   readonly root: HTMLElement;
   private readonly moneyEl: HTMLElement;
+  private readonly dayLabel: HTMLElement;
   private readonly dayEl: HTMLElement;
+  private readonly profitEl: HTMLElement;
+  private readonly timeCtl: HTMLElement;
+  private readonly startBtn: HTMLButtonElement;
+  private readonly reportBtn: HTMLButtonElement;
+  private readonly speedGroup: HTMLElement;
+  private readonly speedBtns = new Map<Speed, HTMLButtonElement>();
+  private clockKey = '';
   private readonly guestsEl: HTMLElement;
   private readonly statusEl: HTMLElement;
   /** 底部區域：情境列、建造清單與工具列（以 flex 排版避免重疊） */
@@ -40,7 +72,7 @@ export class Hud {
   private readonly gridBtn: HTMLButtonElement;
   private readonly perfBtn: HTMLButtonElement;
   private readonly helpBtn: HTMLButtonElement;
-  private readonly guestBtn: HTMLButtonElement;
+  private readonly opsBtn: HTMLButtonElement;
   private readonly qualityBtns: Record<Quality, HTMLButtonElement>;
 
   constructor(container: HTMLElement, settings: Settings, actions: HudActions) {
@@ -59,10 +91,39 @@ export class Hud {
       return v;
     };
     this.moneyEl = stat('資金', 'stat-money');
-    this.dayEl = stat('日期');
+    this.dayEl = stat('Day 1', 'stat-day');
+    this.dayLabel = this.dayEl.previousElementSibling as HTMLElement;
     this.guestsEl = stat('遊客');
+    this.profitEl = stat('今日損益', 'stat-profit');
     this.statusEl = stat('狀態', 'stat-status');
-    top.append(brand, stats);
+
+    // —— 時間控制：準備中顯示「開始營業」；營業／清場顯示暫停與倍速；結算顯示「查看結算」 ——
+    this.timeCtl = el('div', 'time-ctl');
+    this.timeCtl.setAttribute('role', 'group');
+    this.timeCtl.setAttribute('aria-label', '營業與時間控制');
+    this.startBtn = el('button', 'time-main', '開始營業') as HTMLButtonElement;
+    this.startBtn.type = 'button';
+    this.startBtn.dataset.action = 'start-day';
+    this.startBtn.setAttribute('aria-label', '開始營業');
+    this.startBtn.addEventListener('click', () => actions.startDay());
+    this.reportBtn = el('button', 'time-main', '查看結算') as HTMLButtonElement;
+    this.reportBtn.type = 'button';
+    this.reportBtn.dataset.action = 'show-report';
+    this.reportBtn.setAttribute('aria-label', '查看今日結算報表');
+    this.reportBtn.addEventListener('click', () => actions.showReport());
+    this.speedGroup = el('div', 'segmented speed-group');
+    for (const sp of [0, 1, 2, 4] as Speed[]) {
+      const b = el('button', 'seg-btn speed-btn', sp === 0 ? ICONS.pause : `${sp}×`) as HTMLButtonElement;
+      b.type = 'button';
+      b.dataset.speed = String(sp);
+      b.setAttribute('aria-label', sp === 0 ? '暫停' : `${sp} 倍速`);
+      b.title = sp === 0 ? '暫停（仍可建造與調整價格）' : `${sp} 倍速`;
+      b.addEventListener('click', () => actions.setSpeed(sp));
+      this.speedBtns.set(sp, b);
+      this.speedGroup.append(b);
+    }
+    this.timeCtl.append(this.startBtn, this.speedGroup, this.reportBtn);
+    top.append(brand, stats, this.timeCtl);
 
     // —— 工具列 ——
     const bar = el('nav', 'toolbar panel');
@@ -78,8 +139,8 @@ export class Hud {
     };
     this.gridBtn = btn(ICONS.grid, '格線', '顯示／隱藏建造格線', settings.value.showGrid);
     const resetBtn = btn(ICONS.reset, '重置視角', '回到預設視角');
-    this.guestBtn = btn(ICONS.guests, '遊客測試', '遊客測試模式：自動生成遊客（不產生收入，正式營運於後續版本）', false);
-    this.guestBtn.classList.add('guest-test-btn');
+    this.opsBtn = btn(ICONS.ops, '營運', '營運面板：門票、今日收支、財務紀錄與每日報表');
+    this.opsBtn.classList.add('ops-btn');
     const qualityGroup = el('div', 'quality-group');
     qualityGroup.setAttribute('role', 'group');
     qualityGroup.setAttribute('aria-label', '畫質');
@@ -104,7 +165,7 @@ export class Hud {
     this.gridBtn.addEventListener('click', () => settings.set('showGrid', !settings.value.showGrid));
     this.perfBtn.addEventListener('click', () => settings.set('showPerf', !settings.value.showPerf));
     resetBtn.addEventListener('click', () => actions.resetView());
-    this.guestBtn.addEventListener('click', () => actions.toggleGuestTest());
+    this.opsBtn.addEventListener('click', () => actions.openOps());
     this.helpBtn.addEventListener('click', () => this.toggleHelp());
 
     // —— 效能面板 ——
@@ -135,10 +196,15 @@ export class Hud {
            <li>選擇項目後 <b>點選地面</b> 移動預覽，按 <b>確認</b> 建造</li>
            <li>道路：點選 <b>起點</b> 與 <b>終點</b> 後確認</li>
            <li>點選已建造的設施可 <b>移動</b> 或 <b>拆除</b>（拆除需再次確認）</li></ul></div>
-         <div><h3>遊客（測試模式）</h3><ul>
-           <li>按工具列的 <b>遊客測試</b> 開始自動生成遊客（需以道路連接入口與設施）</li>
-           <li><b>點選遊客</b> 查看編號、行為、目標與已參觀數量</li>
-           <li>關閉後停止生成，園內遊客會陸續離園；不產生任何收入</li></ul></div>
+         <div><h3>每日營運</h3><ul>
+           <li>準備中可建造與定價，按上方 <b>開始營業</b> 開園（09:00–18:00，1 倍速約 6 分鐘）</li>
+           <li><b>暫停／1×／2×／4×</b> 調整時間；暫停時仍可建造與調整價格</li>
+           <li>18:00 閉園清場，遊客全部離園後結算，按 <b>下一日</b> 繼續</li>
+           <li>點選 <b>園區入口</b> 或工具列 <b>營運</b> 設定門票、查看收支與報表</li></ul></div>
+         <div><h3>遊客與設施</h3><ul>
+           <li>遊客入園時付門票，登乘遊樂設施時付票價；價格過高時遊客不入園或改選其他設施</li>
+           <li>點選設施可設定票價、開放／停止營運，查看今日收支與載客率</li>
+           <li><b>點選遊客</b> 查看行為、目標與剩餘金錢</li></ul></div>
        </div>
        <p class="help-note">綠色預覽＝可建造、紅色＝不可建造；藍色箭頭為設施入口，需以道路連接到園區入口。拆除退還 50% 建造費。</p>`,
     );
@@ -160,8 +226,25 @@ export class Hud {
     });
   }
 
-  setGuestTest(on: boolean): void {
-    this.guestBtn.setAttribute('aria-pressed', String(on));
+  /** 更新日期、時間、階段、速度與今日損益（內容不變時不更新 DOM） */
+  setClock(c: ClockView): void {
+    const key = `${c.day}|${fmtClock(c.minute)}|${c.phase}|${c.speed}|${c.profit}`;
+    if (key === this.clockKey) return;
+    this.clockKey = key;
+    this.dayLabel.textContent = `Day ${c.day}`;
+    this.dayEl.textContent = fmtClock(c.minute);
+    this.profitEl.textContent = fmtSigned(c.profit);
+    this.profitEl.parentElement!.classList.toggle('neg', c.profit < 0);
+    this.profitEl.parentElement!.classList.toggle('pos', c.profit > 0);
+    const dot = c.phase === 'open' ? 'open' : c.phase === 'closing' ? 'closing' : 'closed';
+    this.statusEl.innerHTML = `<span class="status-dot ${dot}"></span><span class="phase-long">${PHASE_LABELS[c.phase]}</span><span class="phase-short">${SHORT_PHASE[c.phase]}</span>`;
+    this.statusEl.dataset.phase = c.phase;
+    this.startBtn.hidden = c.phase !== 'preparing';
+    this.reportBtn.hidden = c.phase !== 'settlement';
+    this.speedGroup.hidden = c.phase !== 'open' && c.phase !== 'closing';
+    for (const [sp, b] of this.speedBtns) b.setAttribute('aria-pressed', String(sp === c.speed));
+    this.root.dataset.phase = c.phase;
+    this.root.classList.toggle('paused', c.speed === 0 && (c.phase === 'open' || c.phase === 'closing'));
   }
 
   toggleHelp(force?: boolean): void {
@@ -171,10 +254,11 @@ export class Hud {
   }
 
   setStatus(s: ParkStatus): void {
-    this.moneyEl.textContent = `$${s.money.toLocaleString('en-US')}`;
-    this.dayEl.textContent = `Day ${s.day}`;
+    this.moneyEl.textContent = `${s.money < 0 ? '−' : ''}$${Math.abs(s.money).toLocaleString('en-US')}`;
+    const neg = s.money < 0;
+    this.moneyEl.parentElement!.classList.toggle('neg', neg);
+    this.moneyEl.parentElement!.title = neg ? '資金為負數：無法建造，請提高收入或減少營運成本' : '';
     this.guestsEl.textContent = `${s.guests.toLocaleString('en-US')} 人`;
-    this.statusEl.innerHTML = `<span class="status-dot ${s.isOpen ? 'open' : 'closed'}"></span>${s.isOpen ? '營業中' : '閉園'}`;
   }
 
   setPerf(p: PerfSnapshot, quality: Quality): void {

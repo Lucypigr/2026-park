@@ -97,13 +97,14 @@ export async function setupE2E({ build = true, port = 4321 } = {}) {
     const info = await T(page, () => {
       const vw = innerWidth;
       const vh = innerHeight;
-      // 操作說明為置中對話框，允許覆蓋其他面板，只檢查是否超出畫面
+      // 操作說明與營運面板為置中對話框，允許覆蓋其他面板，只檢查是否超出畫面
       const all = [...document.querySelectorAll('.hud .panel')];
+      const isModal = (e) => e.classList.contains('help-card') || e.classList.contains('ops-card');
       const rects = all
-        .filter((e) => !e.classList.contains('help-card'))
+        .filter((e) => !isModal(e))
         .filter((e) => !e.hidden && getComputedStyle(e).display !== 'none')
         .map((e) => ({ cls: e.className, r: e.getBoundingClientRect().toJSON() }));
-      const modal = all.filter((e) => e.classList.contains('help-card') && !e.hidden).map((e) => ({ cls: e.className, r: e.getBoundingClientRect().toJSON() }));
+      const modal = all.filter((e) => isModal(e) && !e.hidden).map((e) => ({ cls: e.className, r: e.getBoundingClientRect().toJSON() }));
       const overflow = [...rects, ...modal].filter(({ r }) => r.left < -0.5 || r.top < -0.5 || r.right > vw + 0.5 || r.bottom > vh + 0.5);
       const overlaps = [];
       for (let i = 0; i < rects.length; i++)
@@ -113,7 +114,7 @@ export async function setupE2E({ build = true, port = 4321 } = {}) {
           if (a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom) overlaps.push(`${rects[i].cls} × ${rects[j].cls}`);
         }
       // 文字溢出（按鈕、統計）
-      const clipped = [...document.querySelectorAll('.hud .stat-value, .hud .tool-btn, .hud .brand-name, .hud .tile-info, .hud .ctx-btn, .hud .tray-item, .hud .dock-btn')]
+      const clipped = [...document.querySelectorAll('.hud .stat-value, .hud .stat-label, .hud .tool-btn, .hud .brand-name, .hud .tile-info, .hud .ctx-btn, .hud .tray-item, .hud .dock-btn, .hud .time-main, .hud .speed-btn, .hud .ops-tab, .hud .ps-label')]
         .filter((e) => e.offsetParent && e.scrollWidth > e.clientWidth + 1)
         .map((e) => e.className);
       return { overflow, overlaps, clipped, scroll: [scrollX, scrollY], vw, vh };

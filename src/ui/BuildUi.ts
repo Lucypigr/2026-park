@@ -4,7 +4,8 @@ import { accessTiles } from '../build/footprint';
 import { fmtMoney, type ParkBuildings, type Placement } from '../build/ParkBuildings';
 import type { RoadNetwork } from '../build/RoadNetwork';
 import type { Tile } from '../map/GridMap';
-import { el, type Hud } from './Hud';
+import { el, fmtSigned, type Hud } from './Hud';
+import { PriceStepper } from './PriceStepper';
 
 const TILE_KIND_LABEL: Record<Tile['kind'], string> = { grass: '草地', entrance: '園區入口' };
 
@@ -42,7 +43,15 @@ export interface RideInfo {
   readonly open: boolean;
   readonly status: string;
   readonly statusKey: string;
+  /** 目前票價與參考價格（預設票價） */
   readonly price: number;
+  readonly reference: number;
+  /** 每輪營運成本 */
+  readonly runCost: number;
+  /** 目前票價下願意搭乘的遊客比例估計（0–1） */
+  readonly share: number;
+  /** 今日營運：搭乘人次、運轉次數、收入、成本、淨額、平均載客率（無運轉時 null） */
+  readonly today: { riders: number; runs: number; revenue: number; cost: number; net: number; load: number | null };
   readonly queue: number;
   readonly queueMax: number;
   readonly riders: number;
@@ -60,12 +69,14 @@ export interface RideInfo {
 export interface RideUiSource {
   info(id: number): RideInfo | null;
   setOpen(id: number, open: boolean): void;
+  /** 設定票價，回傳實際套用的價格 */
+  setPrice(id: number, price: number): number | null;
 }
 
-/** 遊客系統提供給介面的資料（由 Game 實作） */
+/** 遊客／營運提供給介面的資料（由 Game 實作） */
 export interface GuestUiSource {
-  testMode(): boolean;
-  canSpawn(): boolean;
+  /** 沒有選取時的園區提示（營運階段、警告）；null＝一般提示 */
+  parkHint(): { text: string; tone: 'ok' | 'info' | 'warn' } | null;
   selected(): GuestInfo | null;
   clearSelection(): void;
 }
@@ -102,10 +113,13 @@ export class BuildUi {
   private openCategory: FacilityCategory | null = null;
   private actionsKey = '';
   private toastKey = '';
+  private trayKey = '';
   private selectedTile: Tile | null = null;
   private guestSrc: GuestUiSource | null = null;
   private rideSrc: RideUiSource | null = null;
   private detailKey = '';
+  private readonly ridePrice: PriceStepper;
+  private priceRideId: number | null = null;
 
   constructor(hud: Hud, ctl: BuildController, buildings: ParkBuildings, network: RoadNetwork, money: () => number) {
     this.ctl = ctl;
@@ -123,7 +137,21 @@ export class BuildUi {
     this.ctxDetail = el('dl', 'ctx-detail');
     this.ctxDetail.hidden = true;
     const head = el('div', 'ctx-head');
-    head.append(this.ctxTitle, this.ctxMeta);
+    // 遊樂設施票價（只在檢視遊樂設施時顯示）
+    this.ridePrice = new PriceStepper({
+      label: '票價',
+      aria: '設施票價',
+      min: 0,
+      max: 100,
+      onChange: (v) => {
+        if (this.priceRideId === null || !this.rideSrc) return null;
+        const p = this.rideSrc.setPrice(this.priceRideId, v);
+        this.refreshContext();
+        return p;
+      },
+    });
+    this.ridePrice.root.hidden = true;
+    head.append(this.ctxTitle, this.ctxMeta, this.ridePrice.root);
     main.append(head, this.ctxDetail, this.ctxStatus);
     this.ctxActions = el('div', 'ctx-actions');
     this.context.append(main, this.ctxActions);
@@ -200,10 +228,17 @@ export class BuildUi {
     }
     const cat = this.openCategory;
     this.tray.hidden = cat === null;
-    if (cat === null) return;
+    if (cat === null) {
+      this.trayKey = '';
+      return;
+    }
     const t = this.ctl.state;
     const activeId = t.kind === 'place' || t.kind === 'path' ? t.def.id : null;
     const money = this.money();
+    // 內容不變時不重建（建造狀態常因營運更新而通知；重建會讓正在點擊的按鈕被替換）
+    const key = `${cat}|${activeId}|${facilitiesIn(cat).map((d) => (d.cost > money ? 0 : 1)).join('')}`;
+    if (key === this.trayKey) return;
+    this.trayKey = key;
     this.tray.replaceChildren(
       el('div', 'tray-title', CATEGORY_LABELS[cat]),
       ...facilitiesIn(cat).map((def) => {
@@ -297,6 +332,7 @@ export class BuildUi {
     this.context.classList.remove('empty');
     this.context.dataset.mode = t.kind;
     if (t.kind !== 'inspect') this.detail([]);
+    this.ridePrice.root.hidden = true;
     if (t.kind === 'place' || t.kind === 'move') {
       const pv = this.ctl.preview();
       const def = t.kind === 'place' ? t.def : this.buildings.get(t.id)?.def;
@@ -355,10 +391,10 @@ export class BuildUi {
       this.ctxTitle.textContent = '';
       this.meta([]);
       const bad = this.network.disconnectedFacilities.length;
-      const test = this.guestSrc?.testMode() ?? false;
-      if (test && !this.guestSrc!.canSpawn()) this.status('⚠ 遊客測試模式：以道路連接入口與至少一個設施後才會生成遊客', 'warn');
+      const hint = this.guestSrc?.parkHint() ?? null;
+      if (hint && hint.tone === 'warn') this.status(hint.text, 'warn');
       else if (bad) this.status(`⚠ ${bad} 項設施未連接道路`, 'warn');
-      else if (test) this.status('遊客測試模式開啟中・點選遊客可查看資訊', 'info');
+      else if (hint) this.status(hint.text, hint.tone);
       else this.status(coarse ? '點選地格查看座標，或從建造選單選擇項目' : '點選地格查看座標，或從下方建造選單選擇項目', 'info');
       this.ctxStatus.classList.add('tile-hint');
       return;
@@ -368,7 +404,7 @@ export class BuildUi {
     this.meta([TILE_KIND_LABEL[tile.kind], tile.buildable ? '可建造' : '不可建造']);
     this.ctxMeta.lastElementChild?.classList.add(tile.buildable ? 'ok' : 'no');
     const bad = this.network.disconnectedFacilities.length;
-    if (entrance) this.status('固定遊樂園入口：不可移動或拆除', 'info');
+    if (entrance) this.status('園區入口：可在營運面板設定門票（不可移動或拆除）', 'info');
     else if (this.buildings.isApron(tile.x, tile.z)) this.status('入口通道：僅能鋪設道路', 'info');
     else if (bad) this.status(`⚠ ${bad} 項設施未連接道路`, 'warn');
     else this.status('', 'info');
@@ -399,24 +435,35 @@ export class BuildUi {
     else this.status(base, 'ok');
   }
 
-  /** 遊樂設施營運面板：狀態、票價、排隊、搭乘、剩餘時間、累計接待與收入、道路連接，以及開放／停止營運 */
+  /** 遊樂設施營運面板：狀態、票價設定、排隊、搭乘、剩餘時間、今日收支與載客率、累計接待與收入、道路連接，以及開放／停止營運 */
   private renderRide(p: Placement, r: RideInfo, refund: number): void {
     this.context.dataset.mode = 'ride';
-    this.meta([r.status, `${fmtMoney(r.price)}／人`]);
+    this.meta([r.status]);
     const chip = this.ctxMeta.firstElementChild;
     chip?.classList.add('ride-status', `st-${r.statusKey}`);
+    this.priceRideId = p.id;
+    this.ridePrice.root.hidden = false;
+    this.ridePrice.set(r.price);
+    this.ridePrice.root.title = `參考價 ${fmtMoney(r.reference)}；每輪營運成本 ${fmtMoney(r.runCost)}；調價只影響之後排隊的遊客`;
+    const t = r.today;
     this.detail([
       ['排隊', `${r.queue}／${r.queueMax}`, r.queue >= r.queueMax ? 'warn' : undefined],
       ['搭乘', `${r.riders}／${r.capacity}`],
       ['剩餘', r.remaining === null ? '—' : `${Math.ceil(r.remaining)} 秒`],
       ['道路', r.connected ? '已連接' : '未連接', r.connected ? 'ok' : 'warn'],
-      ['接待', `${r.served} 人`],
-      ['收入', fmtMoney(r.revenue)],
+      ['今日', `${t.riders} 人・${t.runs} 輪`],
+      ['收入', fmtMoney(t.revenue)],
+      ['成本', fmtMoney(t.cost)],
+      ['淨額', fmtSigned(t.net), t.net < 0 ? 'warn' : t.net > 0 ? 'ok' : undefined],
+      ['載客率', t.load === null ? '無資料' : `${Math.round(t.load * 100)}%`],
+      ['累計', `${r.served} 人・${fmtMoney(r.revenue)}`],
     ]);
     if (r.lock) this.status('⚠ 設施內有遊客，暫不可移動或拆除（請先停止營運，等待遊客離開）', 'warn');
     else if (!r.connected) this.status('⚠ 未連接道路：遊客無法前往，請在藍色箭頭處鋪設道路並連通園區入口', 'warn');
     else if (!r.open) this.status('已停止營運：不接受新遊客', 'info');
-    else this.status('營運中：遊客排隊並於登乘時付款', 'ok');
+    else if (r.share <= 0) this.status(`票價遠高於參考價 ${fmtMoney(r.reference)}：沒有遊客願意搭乘`, 'warn');
+    else if (r.share < 0.6) this.status(`票價偏高：約 ${Math.round(r.share * 100)}% 遊客願意搭乘（參考價 ${fmtMoney(r.reference)}）`, 'warn');
+    else this.status(`營運中：排隊時鎖定票價、登乘時付款；每輪成本 ${fmtMoney(r.runCost)}`, 'ok');
     this.setActions([
       r.open
         ? { id: 'ride-close', label: '停止營運', aria: '停止營運此設施', run: () => this.rideSrc?.setOpen(p.id, false) }

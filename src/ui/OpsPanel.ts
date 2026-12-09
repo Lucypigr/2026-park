@@ -1,0 +1,388 @@
+import { fmtClock } from '../economy/economyConfig';
+import { FINANCE_KINDS, FINANCE_LABELS, type FinanceKind, type FinanceRecord, type KindTotals } from '../economy/Finance';
+import { PHASE_LABELS, type DayReport, type ParkPhase, type RideReport } from '../economy/ParkOps';
+import { el, fmtSigned } from './Hud';
+import { PriceStepper } from './PriceStepper';
+
+/** 營運面板需要的資料與操作（由 Game 實作） */
+export interface OpsSource {
+  readonly phase: ParkPhase;
+  readonly day: number;
+  readonly minute: number;
+  readonly money: number;
+  readonly guestsInPark: number;
+  readonly ticketPrice: number;
+  readonly ticketReference: number;
+  readonly priceMin: number;
+  readonly priceMax: number;
+  readonly maintenance: number;
+  /** 目前門票下願意入園的遊客比例（0–1，估計值） */
+  acceptShare(price: number): number;
+  today(): { totals: Readonly<KindTotals>; operatingRevenue: number; operatingCost: number; operatingProfit: number; netChange: number; startMoney: number };
+  todayGuests(): { admissions: number; rejected: number; ridesCompleted: number };
+  /** 沒有可遊玩設施等提醒（無則 null） */
+  warning(): string | null;
+  records(): readonly FinanceRecord[];
+  facilityName(id: number): string;
+  history(): readonly DayReport[];
+  open(): void;
+  setTicket(price: number): number;
+  nextDay(): void;
+}
+
+export type OpsTab = 'ops' | 'records' | 'report';
+
+const TABS: [OpsTab, string][] = [
+  ['ops', '營運'],
+  ['records', '財務紀錄'],
+  ['report', '每日報表'],
+];
+
+const money = (n: number) => `${n < 0 ? '−' : ''}$${Math.abs(n).toLocaleString('en-US')}`;
+const pct = (v: number | null) => (v === null ? '無資料' : `${Math.round(v * 100)}%`);
+const esc = (s: string) => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]!);
+
+/**
+ * 營運面板（置中對話框）：營業與門票、今日收支、財務紀錄、每日結算報表（近 7 日趨勢、設施排行、與前一日比較、下一日）。
+ * 資料只讀自 OpsSource；開啟時由 Game 定期呼叫 refresh()。
+ */
+export class OpsPanel {
+  readonly root: HTMLElement;
+  private readonly src: OpsSource;
+  private readonly tabBtns = new Map<OpsTab, HTMLButtonElement>();
+  private readonly body: HTMLElement;
+  private readonly opsView: HTMLElement;
+  private readonly opsDynamic: HTMLElement;
+  private readonly openBtn: HTMLButtonElement;
+  private readonly ticket: PriceStepper;
+  private readonly ticketHint: HTMLElement;
+  private readonly recordsView: HTMLElement;
+  private readonly recordsList: HTMLElement;
+  private readonly recordsFilter: HTMLSelectElement;
+  private readonly reportView: HTMLElement;
+  private tab: OpsTab = 'ops';
+  private reportDay: number | null = null;
+  private reportKey = '';
+  private dynKey = '';
+  private recKey = '';
+  private readonly onClose: () => void;
+
+  constructor(parent: HTMLElement, src: OpsSource, onClose: () => void = () => {}) {
+    this.src = src;
+    this.onClose = onClose;
+    this.root = el('section', 'ops-card panel');
+    this.root.setAttribute('role', 'dialog');
+    this.root.setAttribute('aria-label', '營運面板');
+    this.root.hidden = true;
+    const head = el('div', 'ops-head');
+    head.append(el('h2', 'ops-title', '園區營運'));
+    const tabs = el('div', 'ops-tabs');
+    tabs.setAttribute('role', 'tablist');
+    for (const [id, label] of TABS) {
+      const b = el('button', 'ops-tab', label) as HTMLButtonElement;
+      b.type = 'button';
+      b.dataset.tab = id;
+      b.setAttribute('role', 'tab');
+      b.setAttribute('aria-label', label);
+      b.addEventListener('click', () => this.show(id));
+      this.tabBtns.set(id, b);
+      tabs.append(b);
+    }
+    const close = el('button', 'help-close ops-close', '✕') as HTMLButtonElement;
+    close.type = 'button';
+    close.setAttribute('aria-label', '關閉營運面板');
+    close.addEventListener('click', () => this.close());
+    head.append(tabs, close);
+
+    // —— 營運：開始營業、門票、今日收支 ——
+    this.opsView = el('div', 'ops-view');
+    const ticketRow = el('div', 'ops-ticket');
+    this.ticket = new PriceStepper({
+      label: '入園門票',
+      aria: '入園門票',
+      min: src.priceMin,
+      max: src.priceMax,
+      onChange: (v) => {
+        const p = src.setTicket(v);
+        this.refresh(true);
+        return p;
+      },
+    });
+    this.ticketHint = el('div', 'ops-hint');
+    ticketRow.append(this.ticket.root, this.ticketHint);
+    this.openBtn = el('button', 'ctx-btn tone-primary ops-open', '開始營業') as HTMLButtonElement;
+    this.openBtn.type = 'button';
+    this.openBtn.dataset.action = 'ops-open';
+    this.openBtn.setAttribute('aria-label', '開始營業');
+    this.openBtn.addEventListener('click', () => src.open());
+    this.opsDynamic = el('div', 'ops-dynamic');
+    this.opsView.append(ticketRow, this.openBtn, this.opsDynamic);
+
+    this.recordsView = el('div', 'ops-view ops-records');
+    // 類型篩選：票價紀錄數量多，篩選後仍可查到門票、成本、建造等紀錄
+    const filterRow = el('label', 'rec-filter');
+    filterRow.append(el('span', '', '類型'));
+    this.recordsFilter = document.createElement('select');
+    this.recordsFilter.setAttribute('aria-label', '篩選財務紀錄類型');
+    this.recordsFilter.append(new Option('全部', ''), ...FINANCE_KINDS.map((k) => new Option(FINANCE_LABELS[k], k)));
+    this.recordsFilter.addEventListener('change', () => this.refresh(true));
+    this.recordsFilter.addEventListener('keydown', (e) => e.stopPropagation());
+    filterRow.append(this.recordsFilter);
+    this.recordsList = el('div', 'rec-list');
+    this.recordsView.append(filterRow, this.recordsList);
+    this.reportView = el('div', 'ops-view ops-report');
+    this.body = el('div', 'ops-body');
+    this.body.append(this.opsView, this.recordsView, this.reportView);
+    this.root.append(head, this.body);
+    // 報表內的按鈕（事件委派，報表內容會重建）
+    this.reportView.addEventListener('click', (e) => {
+      const t = (e.target as HTMLElement).closest('button');
+      if (!t) return;
+      if (t.dataset.day) {
+        this.reportDay = Number(t.dataset.day);
+        this.refresh(true);
+      } else if (t.dataset.action === 'next-day') {
+        src.nextDay();
+      } else if (t.dataset.action === 'report-close') this.close();
+    });
+    parent.append(this.root);
+  }
+
+  get isOpen(): boolean {
+    return !this.root.hidden;
+  }
+
+  get activeTab(): OpsTab {
+    return this.tab;
+  }
+
+  show(tab: OpsTab = this.tab, day: number | null = null): void {
+    this.tab = tab;
+    if (day !== null) this.reportDay = day;
+    this.root.hidden = false;
+    for (const [id, b] of this.tabBtns) {
+      b.setAttribute('aria-selected', String(id === tab));
+    }
+    this.opsView.hidden = tab !== 'ops';
+    this.recordsView.hidden = tab !== 'records';
+    this.reportView.hidden = tab !== 'report';
+    this.root.dataset.tab = tab;
+    this.refresh(true);
+  }
+
+  close(): void {
+    if (this.root.hidden) return;
+    this.root.hidden = true;
+    this.onClose();
+  }
+
+  /** 重新整理目前分頁（內容不變時不重建 DOM） */
+  refresh(force = false): void {
+    if (this.root.hidden) return;
+    if (force) {
+      this.dynKey = '';
+      this.recKey = '';
+      this.reportKey = '';
+    }
+    if (this.tab === 'ops') this.renderOps();
+    else if (this.tab === 'records') this.renderRecords();
+    else this.renderReport();
+  }
+
+  private renderOps(): void {
+    const s = this.src;
+    this.ticket.set(s.ticketPrice);
+    const share = s.acceptShare(s.ticketPrice);
+    this.ticketHint.textContent = `參考價 ${money(s.ticketReference)}・預估約 ${Math.round(share * 100)}% 遊客願意付費入園；調整只影響之後入園的遊客`;
+    this.openBtn.hidden = s.phase !== 'preparing';
+    const t = s.today();
+    const g = s.todayGuests();
+    const warn = s.warning();
+    const key = JSON.stringify([s.phase, s.day, fmtClock(s.minute), s.money, s.guestsInPark, t, g, warn]);
+    if (key === this.dynKey) return;
+    this.dynKey = key;
+    const row = (k: string, v: string, cls = '') => `<tr class="${cls}"><th scope="row">${k}</th><td>${v}</td></tr>`;
+    const settled = s.phase === 'settlement';
+    this.opsDynamic.innerHTML =
+      `<p class="ops-state"><b>Day ${s.day}</b>・${fmtClock(s.minute)}・<span class="phase-chip ph-${s.phase}">${PHASE_LABELS[s.phase]}</span>・園內 ${s.guestsInPark} 人</p>` +
+      (warn ? `<p class="ops-warn" role="alert">⚠ ${esc(warn)}</p>` : '') +
+      `<h3>${settled ? '本日（已結算）' : '今日'}收支</h3>` +
+      `<table class="ops-table"><tbody>` +
+      row('入園人數', `${g.admissions} 人${g.rejected ? `（未入園 ${g.rejected} 人）` : ''}`) +
+      row('完成搭乘', `${g.ridesCompleted} 次`) +
+      row('門票收入', money(t.totals.ticket), 'inc') +
+      row('設施收入', money(t.totals['ride-fare']), 'inc') +
+      row('設施營運成本', money(-t.totals['ride-cost']), 'exp') +
+      row('園區維護費', t.totals.maintenance ? money(-t.totals.maintenance) : `結算時扣除 ${money(s.maintenance)}`, 'exp') +
+      row('營業利潤', fmtSigned(t.operatingProfit), `sum ${t.operatingProfit < 0 ? 'neg' : 'pos'}`) +
+      row('建造支出', money(-t.totals.build), 'exp') +
+      row('拆除退款', money(t.totals.refund), 'inc') +
+      row('淨現金變化', fmtSigned(t.netChange), `sum ${t.netChange < 0 ? 'neg' : 'pos'}`) +
+      row('期初資金', money(t.startMoney)) +
+      row(settled ? '期末資金' : '目前資金', money(settled ? t.startMoney + t.netChange : s.money), s.money < 0 ? 'neg' : '') +
+      `</tbody></table>` +
+      (s.money < 0 ? `<p class="ops-warn">⚠ 資金為負數：無法建造新設施（可繼續營運，沒有貸款或破產）</p>` : '');
+  }
+
+  private renderRecords(): void {
+    const all = this.src.records();
+    const last = all[all.length - 1];
+    const kind = this.recordsFilter.value as FinanceKind | '';
+    const key = `${all.length}|${last?.id ?? 0}|${kind}`;
+    if (key === this.recKey) return;
+    this.recKey = key;
+    const recs = kind ? all.filter((r) => r.kind === kind) : all;
+    const shown = recs.slice(-60).reverse();
+    const who = (r: FinanceRecord) =>
+      r.guestId !== undefined && r.facilityId !== undefined
+        ? `遊客 #${r.guestId}・${esc(this.src.facilityName(r.facilityId))}`
+        : r.guestId !== undefined
+          ? `遊客 #${r.guestId}`
+          : r.facilityId !== undefined
+            ? esc(this.src.facilityName(r.facilityId))
+            : '園區';
+    this.recordsList.innerHTML =
+      `<p class="ops-note">${kind ? `${FINANCE_LABELS[kind]}：` : ''}最近 ${shown.length} 筆（共 ${last?.id ?? 0} 筆，保留最近 ${all.length} 筆）；正數＝資金增加，負數＝資金減少</p>` +
+      (shown.length === 0
+        ? `<p class="ops-empty">${kind ? '沒有此類型的紀錄' : '尚無財務紀錄'}</p>`
+        : `<table class="ops-table rec-table"><thead><tr><th>#</th><th>時間</th><th>類型</th><th>對象</th><th>金額</th></tr></thead><tbody>` +
+          shown
+            .map(
+              (r) =>
+                `<tr class="${r.amount < 0 ? 'exp' : 'inc'}"><td>${r.id}</td><td>D${r.day} ${fmtClock(r.minute)}</td><td>${FINANCE_LABELS[r.kind]}</td><td class="who">${who(r)}</td><td>${fmtSigned(r.amount)}</td></tr>`,
+            )
+            .join('') +
+          `</tbody></table>`);
+  }
+
+  private renderReport(): void {
+    const s = this.src;
+    const hist = s.history();
+    if (hist.length === 0) {
+      const key = 'empty';
+      if (this.reportKey === key) return;
+      this.reportKey = key;
+      this.reportView.innerHTML = `<p class="ops-empty">尚未完成任何營業日。開始營業，18:00 閉園清場後會產生結算報表。</p>`;
+      return;
+    }
+    const latest = hist[hist.length - 1];
+    let r = hist.find((h) => h.day === this.reportDay) ?? latest;
+    if (this.reportDay === null) r = latest;
+    const settlement = s.phase === 'settlement';
+    const key = `${hist.length}|${latest.day}|${r.day}|${settlement}`;
+    if (key === this.reportKey) return;
+    this.reportKey = key;
+    const prev = hist.find((h) => h.day === r.day - 1) ?? null;
+    const profitCls = r.operatingProfit < 0 ? 'neg' : 'pos';
+    const delta = (cur: number, old: number | undefined, fmt: (n: number) => string) => {
+      if (old === undefined) return '<span class="delta">—</span>';
+      const d = cur - old;
+      return `<span class="delta ${d > 0 ? 'up' : d < 0 ? 'down' : ''}">${d > 0 ? '▲' : d < 0 ? '▼' : '＝'} ${fmt(Math.abs(d))}</span>`;
+    };
+    const plain = (n: number) => n.toLocaleString('en-US');
+    const m = (n: number) => `$${n.toLocaleString('en-US')}`;
+    const ranked = [...r.rides].sort((a, b) => b.net - a.net || b.riders - a.riders);
+    const line = (k: string, v: string, cls = '') => `<tr class="${cls}"><th scope="row">${k}</th><td>${v}</td></tr>`;
+    this.reportView.innerHTML =
+      `<div class="rep-days" role="group" aria-label="選擇報表日期">${hist
+        .map((h) => `<button type="button" class="rep-day" data-day="${h.day}" aria-pressed="${h.day === r.day}" aria-label="Day ${h.day} 報表">D${h.day}</button>`)
+        .join('')}</div>` +
+      `<div class="rep-head"><h3>Day ${r.day} 結算</h3><span class="rep-badge ${profitCls}">${r.operatingProfit < 0 ? '虧損' : '盈餘'} ${fmtSigned(r.operatingProfit)}</span></div>` +
+      `<div class="rep-grid">` +
+      `<table class="ops-table"><tbody>` +
+      line('入園人數', `${r.admissions} 人${r.rejected ? `（未入園 ${r.rejected}）` : ''}`) +
+      line('完成搭乘', `${r.ridesCompleted} 次`) +
+      line('門票收入', money(r.ticketRevenue), 'inc') +
+      line('設施收入', money(r.rideRevenue), 'inc') +
+      line('營業收入', money(r.operatingRevenue), 'sum') +
+      line('設施營運成本', money(-r.rideCosts), 'exp') +
+      line('園區維護費', money(-r.maintenance), 'exp') +
+      line('營業成本', money(-r.operatingCost), 'sum') +
+      line('營業利潤', fmtSigned(r.operatingProfit), `sum ${profitCls}`) +
+      `</tbody></table>` +
+      `<table class="ops-table"><tbody>` +
+      line('建造支出', money(-r.buildSpend), 'exp') +
+      line('拆除退款', money(r.refunds), 'inc') +
+      line('淨現金變化', fmtSigned(r.netChange), `sum ${r.netChange < 0 ? 'neg' : 'pos'}`) +
+      line('期初資金', money(r.startMoney)) +
+      line('期末資金', money(r.endMoney), r.endMoney < 0 ? 'neg' : '') +
+      `</tbody></table>` +
+      `<table class="ops-table cmp-table"><caption>與前一日比較</caption><tbody>` +
+      (prev
+        ? line('入園人數', delta(r.admissions, prev.admissions, plain)) +
+          line('營業收入', delta(r.operatingRevenue, prev.operatingRevenue, m)) +
+          line('營業利潤', delta(r.operatingProfit, prev.operatingProfit, m)) +
+          line('完成搭乘', delta(r.ridesCompleted, prev.ridesCompleted, plain))
+        : `<tr><td colspan="2" class="ops-note">${hist[0].day === r.day && r.day > 1 ? '前一日資料已超出保留範圍' : '首日，沒有前一日資料'}</td></tr>`) +
+      `</tbody></table>` +
+      `</div>` +
+      `<h3>設施表現與排行 <small>（依淨額排序）</small></h3>` +
+      (ranked.length === 0
+        ? `<p class="ops-empty">沒有遊樂設施</p>`
+        : `<div class="table-scroll"><table class="ops-table ride-table"><thead><tr><th>#</th><th>設施</th><th>搭乘</th><th>運轉</th><th>收入</th><th>成本</th><th>淨額</th><th>載客率</th></tr></thead><tbody>` +
+          ranked.map((x, i) => rideRow(x, i + 1)).join('') +
+          `</tbody></table></div>`) +
+      `<h3>近 ${hist.length} 日趨勢</h3>` +
+      trendChart(hist, r.day) +
+      `<div class="rep-actions">` +
+      (settlement && r.day === latest.day ? `<button type="button" class="ctx-btn tone-primary" data-action="next-day" aria-label="進入下一日">下一日 → Day ${latest.day + 1}</button>` : '') +
+      `<button type="button" class="ctx-btn" data-action="report-close" aria-label="關閉報表">關閉</button>` +
+      `</div>`;
+  }
+}
+
+function rideRow(x: RideReport, rank: number): string {
+  return `<tr class="${x.net < 0 ? 'neg' : ''}"><td>${rank}</td><td class="who">${esc(x.name)} <small>#${x.id}</small></td><td>${x.riders}</td><td>${x.runs}</td><td>${money(x.revenue)}</td><td>${money(-x.cost)}</td><td>${fmtSigned(x.net)}</td><td>${pct(x.load)}</td></tr>`;
+}
+
+/** 近 7 日營業收入（長條）與營業利潤（折線）；同一金額軸，含 0 基準線 */
+function trendChart(hist: readonly DayReport[], selected: number): string {
+  const W = 520;
+  const H = 170;
+  const padL = 52;
+  const padR = 10;
+  const padT = 12;
+  const padB = 24;
+  const vals = hist.flatMap((h) => [h.operatingRevenue, h.operatingProfit]);
+  let hi = Math.max(0, ...vals);
+  let lo = Math.min(0, ...vals);
+  if (hi === lo) hi = lo + 100;
+  const pad = (hi - lo) * 0.08;
+  hi += pad;
+  if (lo < 0) lo -= pad;
+  const y = (v: number) => padT + ((hi - v) / (hi - lo)) * (H - padT - padB);
+  const slot = (W - padL - padR) / Math.max(hist.length, 1);
+  const cx = (i: number) => padL + slot * (i + 0.5);
+  const bw = Math.min(34, slot * 0.5);
+  const fmt = (n: number) => `${n < 0 ? '−' : ''}$${Math.abs(Math.round(n)).toLocaleString('en-US')}`;
+  const ticks = [hi - pad, 0, ...(lo < 0 ? [lo + pad] : [])].filter((v, i, a) => a.indexOf(v) === i);
+  let svg = `<svg class="trend" viewBox="0 0 ${W} ${H}" role="img" aria-label="近 ${hist.length} 日營業收入與營業利潤：${hist
+    .map((h) => `Day ${h.day} 收入 ${fmt(h.operatingRevenue)}、利潤 ${fmt(h.operatingProfit)}`)
+    .join('；')}">`;
+  for (const t of ticks) {
+    svg += `<line class="grid${t === 0 ? ' zero' : ''}" x1="${padL}" x2="${W - padR}" y1="${y(t).toFixed(1)}" y2="${y(t).toFixed(1)}"/>`;
+    svg += `<text class="ax" x="${padL - 6}" y="${(y(t) + 4).toFixed(1)}" text-anchor="end">${fmt(t)}</text>`;
+  }
+  const y0 = y(0);
+  hist.forEach((h, i) => {
+    const top = y(Math.max(0, h.operatingRevenue));
+    const hgt = Math.max(0, y0 - top);
+    const x = cx(i) - bw / 2;
+    // 長條：上方 4px 圓角、貼齊 0 基準線
+    const r = Math.min(4, hgt, bw / 2);
+    const d = hgt <= 0 ? '' : `M${x},${y0} V${top + r} Q${x},${top} ${x + r},${top} H${x + bw - r} Q${x + bw},${top} ${x + bw},${top + r} V${y0} Z`;
+    svg += `<g class="bar-g${h.day === selected ? ' sel' : ''}"><title>Day ${h.day}：營業收入 ${fmt(h.operatingRevenue)}，營業利潤 ${fmt(h.operatingProfit)}</title>`;
+    svg += `<rect class="hit" x="${(cx(i) - slot / 2).toFixed(1)}" y="${padT}" width="${slot.toFixed(1)}" height="${H - padT - padB}"/>`;
+    if (d) svg += `<path class="bar" d="${d}"/>`;
+    svg += `</g>`;
+    svg += `<text class="ax${h.day === selected ? ' sel' : ''}" x="${cx(i).toFixed(1)}" y="${H - 7}" text-anchor="middle">D${h.day}</text>`;
+  });
+  const pts = hist.map((h, i) => `${cx(i).toFixed(1)},${y(h.operatingProfit).toFixed(1)}`);
+  if (hist.length > 1) svg += `<polyline class="pline" points="${pts.join(' ')}"/>`;
+  hist.forEach((h, i) => {
+    svg += `<circle class="pdot" cx="${cx(i).toFixed(1)}" cy="${y(h.operatingProfit).toFixed(1)}" r="4.5"><title>Day ${h.day}：營業利潤 ${fmt(h.operatingProfit)}</title></circle>`;
+  });
+  svg += `</svg>`;
+  const legend = `<div class="trend-legend"><span><i class="lg-bar"></i>營業收入</span><span><i class="lg-line"></i>營業利潤</span></div>`;
+  return `<div class="trend-wrap">${legend}${svg}</div>`;
+}

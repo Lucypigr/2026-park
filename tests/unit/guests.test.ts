@@ -182,7 +182,7 @@ test('設施出入口：目標為設施入口所連接的道路格，遊客抵�
   m.subscribe((e) => {
     if (e.type === 'arrive') arrivals.push({ at: { x: Math.floor(e.guest.x), z: Math.floor(e.guest.z) }, target: m.targetOf(e.placement)!.tile });
   });
-  m.setTestMode(true);
+  m.setSpawning(true);
   run(m, 30);
   assert.ok(arrivals.length > 0 && events.length > 0);
   for (const a of arrivals) assert.deepEqual(a.at, a.target);
@@ -192,7 +192,7 @@ test('設施出入口：目標為設施入口所連接的道路格，遊客抵�
 
 test('空園區、未連通設施：不生成遊客', () => {
   const w = world();
-  w.m.setTestMode(true);
+  w.m.setSpawning(true);
   run(w.m, 20);
   assert.equal(w.m.count, 0);
   w.road({ x: 15, z: 29 }, { x: 15, z: 20 });
@@ -209,16 +209,16 @@ test('測試模式關閉時不生成；開啟後每 2 秒生成一位', () => {
   const { m } = standardPark({ visitMin: 100, visitMax: 100 });
   run(m, 10);
   assert.equal(m.count, 0);
-  m.setTestMode(true);
+  m.setSpawning(true);
   run(m, 10.01);
   assert.equal(m.stats.spawned, 5);
 });
 
 test('正常流程：入園 → 參觀 2–4 個設施（不重複）→ 沿道路返回入口離園並移除', () => {
   const { m, events } = standardPark();
-  m.setTestMode(true);
+  m.setSpawning(true);
   run(m, 180);
-  m.setTestMode(false);
+  m.setSpawning(false);
   assert.ok(runUntil(m, () => m.count === 0, 240), 'all guests leave');
   const left = events.filter((e) => e.type === 'despawn' && e.reason === 'left');
   assert.equal(left.length, m.stats.spawned);
@@ -239,7 +239,7 @@ test('正常流程：入園 → 參觀 2–4 個設施（不重複）→ 沿道�
 
 test('遊客數量上限', () => {
   const { m } = standardPark({ maxGuests: 6, visitMin: 1000, visitMax: 1000 });
-  m.setTestMode(true);
+  m.setSpawning(true);
   run(m, 60, false);
   assert.equal(m.count, 6);
   assert.equal(m.stats.spawned, 6);
@@ -248,8 +248,8 @@ test('遊客數量上限', () => {
 test('移動速度與影格率無關（固定步長）', () => {
   const a = standardPark({}, 3);
   const b = standardPark({}, 3);
-  a.m.setTestMode(true);
-  b.m.setTestMode(true);
+  a.m.setSpawning(true);
+  b.m.setSpawning(true);
   for (let i = 0; i < 600; i++) a.m.advance(1 / 60);
   for (let i = 0; i < 100; i++) b.m.advance(0.1);
   assert.ok(Math.abs(a.m.time - b.m.time) < a.m.config.fixedStep * 1.5);
@@ -263,7 +263,7 @@ test('移動速度與影格率無關（固定步長）', () => {
 
 test('返回前景時不瞬間追趕：單次大 dt 只推進有限步數', () => {
   const { m } = standardPark();
-  m.setTestMode(true);
+  m.setSpawning(true);
   m.advance(3600);
   assert.ok(m.time <= m.config.fixedStep * m.config.maxStepsPerFrame + 1e-9);
   assert.ok(m.count <= 1);
@@ -271,7 +271,7 @@ test('返回前景時不瞬間追趕：單次大 dt 只推進有限步數', () =
 
 test('目標設施被拆除：重新選擇目標，不會抵達已拆除的設施', () => {
   const { m, b, carousel, events } = standardPark({ rideWeight: 1000 });
-  m.setTestMode(true);
+  m.setSpawning(true);
   assert.ok(runUntil(m, () => [...m.all].some((g) => g.state === 'walking' && g.targetId === carousel.id)));
   const g = [...m.all].find((x) => x.state === 'walking' && x.targetId === carousel.id)!;
   b.remove(carousel.id);
@@ -284,7 +284,7 @@ test('目標設施被拆除：重新選擇目標，不會抵達已拆除的設�
 test('目標設施被移動：改走新入口或改選其他設施', () => {
   const { m, b, carousel, road } = standardPark({ rideWeight: 1000 });
   road({ x: 18, z: 18 }, { x: 24, z: 18 });
-  m.setTestMode(true);
+  m.setSpawning(true);
   assert.ok(runUntil(m, () => [...m.all].some((g) => g.state === 'walking' && g.targetId === carousel.id)));
   const g = [...m.all].find((x) => x.state === 'walking' && x.targetId === carousel.id)!;
   assert.ok(b.move(carousel.id, 20, 14, 0).ok); // 新入口 (21,18)
@@ -297,7 +297,7 @@ test('目標設施被移動：改走新入口或改選其他設施', () => {
 
 test('行進途中道路被拆除：不走進已拆除的道路，改為返回入口', () => {
   const { m, unroad } = standardPark();
-  m.setTestMode(true);
+  m.setSpawning(true);
   assert.ok(runUntil(m, () => [...m.all].some((g) => g.state === 'walking' && g.z > 22 && g.z < 24)));
   const g = [...m.all].find((x) => x.state === 'walking' && x.z > 22 && x.z < 24)!;
   unroad(15, 21);
@@ -314,7 +314,7 @@ test('多條路徑：主路被拆除時改走繞道並抵達', () => {
   road({ x: 16, z: 29 }, { x: 21, z: 29 });
   road({ x: 21, z: 29 }, { x: 21, z: 21 });
   road({ x: 21, z: 21 }, { x: 16, z: 21 });
-  m.setTestMode(true);
+  m.setSpawning(true);
   assert.ok(runUntil(m, () => [...m.all].some((g) => g.state === 'walking' && g.targetId === carousel.id && g.z > 24)));
   const g = [...m.all].find((x) => x.state === 'walking' && x.targetId === carousel.id && x.z > 24)!;
   unroad(15, 23);
@@ -327,9 +327,9 @@ test('多條路徑：主路被拆除時改走繞道並抵達', () => {
 
 test('無有效路徑：等待（不穿越草地）；道路修復後重新尋路並離園', () => {
   const { m, road, unroad } = standardPark({ visitMin: 1, visitMax: 1 });
-  m.setTestMode(true);
+  m.setSpawning(true);
   run(m, 16);
-  m.setTestMode(false);
+  m.setSpawning(false);
   const inside = [...m.all].filter((g) => g.z < 20 && g.state !== 'entering');
   assert.ok(inside.length > 0);
   unroad(15, 25);
@@ -348,9 +348,9 @@ test('無有效路徑：等待（不穿越草地）；道路修復後重新尋�
 
 test('長時間無法恢復：超時清除，不永久卡死', () => {
   const { m, unroad } = standardPark({ visitMin: 1, visitMax: 1, waitTimeout: 10 });
-  m.setTestMode(true);
+  m.setSpawning(true);
   run(m, 16);
-  m.setTestMode(false);
+  m.setSpawning(false);
   unroad(15, 25);
   run(m, 3);
   const n = [...m.all].filter((g) => g.state === 'waiting').length;
@@ -364,7 +364,7 @@ test('遊客所在道路被拆除：原地停下等待；修復後恢復；被�
   const { m, b, road, unroad, put, burger, carousel, wheel } = standardPark({ visitMin: 20, visitMax: 20 });
   m.setRideOpen(carousel.id, false);
   m.setRideOpen(wheel.id, false);
-  m.setTestMode(true);
+  m.setSpawning(true);
   assert.ok(runUntil(m, () => [...m.all].some((g) => g.state === 'visiting' && g.targetId === burger.id)));
   const g = [...m.all].find((x) => x.state === 'visiting' && x.targetId === burger.id)!;
   const pos = { x: g.x, z: g.z };
@@ -392,11 +392,11 @@ test('遊客所在道路被拆除：原地停下等待；修復後恢復；被�
 
 test('關閉測試模式：停止生成，園內遊客正常離園', () => {
   const { m } = standardPark();
-  m.setTestMode(true);
+  m.setSpawning(true);
   run(m, 20);
   const n = m.stats.spawned;
   assert.ok(m.count > 0);
-  m.setTestMode(false);
+  m.setSpawning(false);
   // 排隊者退出隊伍（離開設施）；已登乘者完成本輪
   for (const g of m.all) assert.ok(['leaving', 'visiting', 'entering', 'waiting', 'exiting-ride', 'boarding', 'riding'].includes(g.state), g.state);
   assert.ok(runUntil(m, () => m.count === 0, 200));
@@ -417,9 +417,9 @@ test('遊客入園離園不影響資金', () => {
   assert.ok(b.buildPath(getFacility('stone-path'), { x: 15, z: 29 }, { x: 15, z: 18 }).ok);
   assert.ok(b.place(getFacility('restroom'), 15, 16, 0).ok); // 入口 (15,18)
   const money = state.money;
-  m.setTestMode(true);
+  m.setSpawning(true);
   m.simulate(40);
-  m.setTestMode(false);
+  m.setSpawning(false);
   m.simulate(60);
   assert.equal(state.money, money);
   assert.ok(m.stats.left > 0);
@@ -427,7 +427,7 @@ test('遊客入園離園不影響資金', () => {
 
 test('道路變更時依預算分批檢查，不在單一步驟重算所有遊客', () => {
   const { m, road } = standardPark({ visitMin: 1000, visitMax: 1000, maxGuests: 50, spawnInterval: 0.2 });
-  m.setTestMode(true);
+  m.setSpawning(true);
   run(m, 15, false);
   assert.ok(m.count >= 40);
   const before = m.stats.rechecks;
@@ -444,11 +444,11 @@ test('50 位遊客長時間模擬：不越界、狀態合法、資料隨離園�
   road({ x: 26, z: 18 }, { x: 26, z: 26 });
   put('pirate-ship', 21, 15, 0); // (22,18)
   put('drink-shop', 27, 22, 1); // 入口朝西 → (26,23)
-  m.setTestMode(true);
+  m.setSpawning(true);
   run(m, 120);
   assert.ok(m.count <= 50);
   assert.ok(m.stats.spawned > 50);
-  m.setTestMode(false);
+  m.setSpawning(false);
   assert.ok(runUntil(m, () => m.count === 0, 200));
   assert.equal(m.stats.left + m.stats.timedOut + m.stats.blocked, m.stats.spawned);
   assert.equal(m.stats.timedOut, 0);

@@ -3,11 +3,22 @@ import type { EntranceArea } from '../map/parkLayout';
 import { DEMOLISH_REFUND_RATE, type FacilityDef } from './catalog';
 import { footprintCells, pathLine, type Rotation } from './footprint';
 
-/** 資金來源（由 GameState 實作）。建造成功後才扣款。 */
+/** 資金變動的用途（財務紀錄用；M05 由 Finance 寫入交易紀錄） */
+export interface WalletMemo {
+  readonly kind: 'ticket' | 'ride-fare' | 'ride-cost' | 'maintenance' | 'build' | 'refund';
+  readonly guestId?: number;
+  readonly facilityId?: number;
+}
+
+/** 資金來源（GameState 或記帳的 Finance）。建造成功後才扣款。 */
 export interface Wallet {
   readonly money: number;
-  spend(amount: number): boolean;
-  credit(amount: number): void;
+  /** 扣款；資金不足時拒絕（建造） */
+  spend(amount: number, memo?: WalletMemo): boolean;
+  /** 收入 */
+  credit(amount: number, memo?: WalletMemo): void;
+  /** 營運支出：一定扣除，資金可為負數 */
+  charge(amount: number, memo?: WalletMemo): void;
 }
 
 export interface Placement {
@@ -165,7 +176,7 @@ export class ParkBuildings {
   place(def: FacilityDef, x: number, z: number, rot: Rotation): { ok: true; placement: Placement } | { ok: false; reason: string } {
     const c = this.check(def, x, z, rot);
     if (!c.ok) return { ok: false, reason: c.reason ?? '無法建造' };
-    if (!this.wallet.spend(def.cost)) return { ok: false, reason: `資金不足（需要 ${fmtMoney(def.cost)}）` };
+    if (!this.wallet.spend(def.cost, { kind: 'build', facilityId: this.nextId })) return { ok: false, reason: `資金不足（需要 ${fmtMoney(def.cost)}）` };
     const placement: Placement = { id: this.nextId++, def, x, z, rot, paid: def.cost };
     this.placements.set(placement.id, placement);
     this.writeCells(c.cells, placement.id);
@@ -205,7 +216,7 @@ export class ParkBuildings {
     this.placements.delete(id);
     this.writeCells(footprintCells(p.def, p.x, p.z, p.rot), 0);
     const refund = this.refundFor(p);
-    this.wallet.credit(refund);
+    this.wallet.credit(refund, { kind: 'refund', facilityId: p.id });
     this.emit({ type: 'remove', placement: p, refund });
     return { ok: true, refund };
   }

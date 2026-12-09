@@ -23,10 +23,29 @@ const only = (name) => !process.env.E2E_ONLY || process.env.E2E_ONLY.split(',').
 const G = (page, fn, arg) => T(page, fn, arg);
 const rides = (page) => G(page, () => window.__TPT__.rides.list());
 const ride = async (page, model) => (await rides(page)).find((r) => r.model === model);
-const simulate = (page, s) => G(page, (s) => window.__TPT__.guests.simulate(s), s);
-const balance = (page) => G(page, () => ({ m: window.__TPT__.game.state.money, f: window.__TPT__.rides.ledger().total, n: window.__TPT__.rides.ledger().count }));
-/** 扣除票價後的資金（畫面持續運作時可能有新的票價入帳；其餘收支必須不變） */
+/** 推進模擬；M04 回歸測試需要長時間營業時，先把時鐘調回較早時間（只改時間，不產生交易） */
+const simulate = (page, s) =>
+  G(page, (s) => {
+    const o = window.__TPT__.ops;
+    const st = o.state();
+    if (st.phase === 'open' && st.minute + s * 1.5 > 17 * 60 + 50) o.setClock(9 * 60);
+    window.__TPT__.guests.simulate(s);
+  }, s);
+/** M05：f＝營運收支（門票＋票價−營運成本−維護費），fare／n＝票價總額與筆數 */
+const balance = (page) =>
+  G(page, () => {
+    const f = window.__TPT__.ops.finance();
+    const t = f.totals;
+    return { m: window.__TPT__.game.state.money, f: t.ticket + t['ride-fare'] - t['ride-cost'] - t.maintenance, fare: t['ride-fare'], n: f.counts['ride-fare'], cost: t['ride-cost'], runs: f.counts['ride-cost'] };
+  });
+/** 扣除營運收支後的資金（畫面持續運作時可能有新的收支入帳；建造／拆除以外必須不變） */
 const netOf = (b) => b.m - b.f;
+const closeDay = (page) =>
+  G(page, () => {
+    window.__TPT__.ops.setClock(18 * 60);
+    window.__TPT__.ops.simulate(0.05);
+    return window.__TPT__.ops.state().phase;
+  });
 const ctxText = (page) => page.locator('.context-bar').innerText().then((s) => s.replace(/\s+/g, ' '));
 const tool = (page) => G(page, () => window.__TPT__.build.state());
 
@@ -85,8 +104,8 @@ async function rideScreen(page, x, z) {
  * 設施模型上、附近沒有遊客的畫面點（遊客點選優先於設施；乘客會擋住設施中央）。
  * 在占地範圍內掃描地面與模型高度，回傳第一個落在畫布上、附近沒有遊客且射線命中該設施的點。
  */
-async function rideTapPoint(page, x0, z0, w, d) {
-  return G(page, ([x0, z0, w, d]) => {
+async function rideTapPoint(page, x0, z0, w, d, { radius = 38, paused = false } = {}) {
+  return G(page, ([x0, z0, w, d, radius, paused]) => {
     const g = window.__TPT__.game;
     const api = window.__TPT__.guests;
     const r = g.render.canvas.getBoundingClientRect();
@@ -102,8 +121,8 @@ async function rideTapPoint(page, x0, z0, w, d) {
             stat.off++;
             continue;
           }
-          // 觸控選取遊客半徑 30 px，另留餘裕
-          if (guestsPx.some((q) => Math.hypot(q.x - p.x, q.y - p.y) < 38)) {
+          // 選取遊客半徑：觸控 30 px、滑鼠 20 px，另留餘裕
+          if (guestsPx.some((q) => Math.hypot(q.x - p.x, q.y - p.y) < radius)) {
             stat.near++;
             continue;
           }
@@ -115,19 +134,23 @@ async function rideTapPoint(page, x0, z0, w, d) {
           const hit = g.world.buildings.pick(ray) === id ? ray.intersectObject(g.world.buildings.objects.get(id).obj, true)[0] : null;
           let moving = false;
           for (let o = hit?.object; o; o = o.parent) if (['rotor', 'swing'].includes(o.name) || o.name.startsWith('ferris-cabin')) moving = true;
-          if (hit && !moving) return p;
+          // 暫停時可動部件不會轉開，也可點選
+          if (hit && (!moving || paused)) return p;
           stat.miss++;
         }
       }
     }
     return { miss: true, ...stat, guests: guestsPx.length };
-  }, [x0, z0, w, d]);
+  }, [x0, z0, w, d, radius, paused]);
 }
 
 async function measure(page, label, n) {
   const got = await G(page, (n) => {
     const g = window.__TPT__.game;
-    if (!g.guests.testMode) g.setGuestTestMode(true);
+    const o = window.__TPT__.ops;
+    if (o.state().phase === 'settlement') o.nextDay();
+    if (o.state().phase === 'preparing') o.open();
+    if (o.state().phase === 'open') o.setClock(9 * 60);
     for (let i = 0; i < 300 && g.guests.count < n; i++) {
       g.guests.spawnNow();
       g.guests.simulate(0.35);
@@ -176,8 +199,9 @@ if (only('desktop')) {
   check(`[${L}] 點選設施模型開啟營運面板`, tl.kind === 'inspect' && tl.id === ids['ferris-wheel'], JSON.stringify(tl));
   let info = await ctxText(page);
   check(
-    `[${L}] 面板顯示名稱、狀態、票價、排隊、搭乘、剩餘、接待、收入、道路`,
-    ['摩天輪', '等待遊客', '$25／人', '排隊 0／32', '搭乘 0／16', '剩餘 —', '接待 0 人', '收入 $0', '道路 已連接'].every((t) => info.includes(t)),
+    `[${L}] 面板顯示名稱、狀態、票價、排隊、搭乘、剩餘、今日收支、載客率、累計、道路`,
+    ['摩天輪', '等待遊客', '票價', '排隊 0／32', '搭乘 0／16', '剩餘 —', '今日 0 人・0 輪', '收入 $0', '成本 $0', '淨額 $0', '載客率 無資料', '累計 0 人・$0', '道路 已連接'].every((t) => info.includes(t)) &&
+      (await page.getByRole('spinbutton', { name: /設施票價/ }).inputValue()) === '25',
     info,
   );
   check(`[${L}] 面板有停止營運、移動、拆除、關閉按鈕`, (await page.locator('.context-bar [data-action]').evaluateAll((b) => b.map((x) => x.dataset.action).join(','))) === 'ride-close,move,demolish,close');
@@ -187,8 +211,11 @@ if (only('desktop')) {
   rs = await rides(page);
   check(`[${L}] 沒有遊客時設施不運轉（動畫值不變、狀態維持等待）`, rs.every((r) => r.anim === 0 && r.status === 'idle' && r.cycle === 0), JSON.stringify(rs.map((r) => [r.status, r.anim])));
 
-  // —— 測試模式：排隊、付款、搭乘 ——
-  await page.getByRole('button', { name: '遊客測試' }).click();
+  // —— 開始營業：入園、排隊、付款、搭乘 ——
+  await page.getByRole('button', { name: '開始營業' }).click();
+  // M05：時間以現實速度推進；軟體渲染下多次讀取之間數值會變動 → 營運驗證期間暫停（暫停仍可管理），只以 simulate 推進
+  await page.getByRole('button', { name: '暫停' }).click();
+  check(`[${L}] 暫停後時間停止（營業中）`, (await G(page, () => window.__TPT__.ops.state().speed)) === 0);
   const okAll = await simUntil(page, 'pirate-ship', () => true, 1).then(async () => {
     for (let t = 0; t < 240; t += 1) {
       const r = await rides(page);
@@ -201,8 +228,9 @@ if (only('desktop')) {
   check(`[${L}] 三項設施都完成至少一輪並開始下一輪（各自獨立運作）`, okAll, JSON.stringify(rs.map((r) => [r.model, r.cycle, r.served])));
   let bal = await balance(page);
   const revenue = rs.reduce((s, r) => s + r.revenue, 0);
-  check(`[${L}] 園區資金增加 = 交易紀錄總額 = 各設施收入總和`, bal.m - bal0.m === bal.f - bal0.f && bal.f === revenue && bal.f > 0, `資金 +${bal.m - bal0.m}，紀錄 ${bal.f}，收入 ${revenue}`);
+  check(`[${L}] 資金變化 = 營運收支紀錄；票價紀錄總額 = 各設施收入總和`, bal.m - bal0.m === bal.f - bal0.f && bal.fare === revenue && bal.fare > 0, `資金 ${bal.m - bal0.m}，票價紀錄 ${bal.fare}，收入 ${revenue}`);
   check(`[${L}] 交易筆數 = 接待人數（每次搭乘只收一次）`, bal.n === rs.reduce((s, r) => s + r.served, 0), `${bal.n} 筆`);
+  check(`[${L}] 營運成本紀錄 = 運轉次數 × 每輪成本`, bal.cost === rs.reduce((s, r) => s + r.runs * r.runCost, 0) && bal.runs === rs.reduce((s, r) => s + r.runs, 0), `${bal.cost} / ${bal.runs} 輪`);
   const guests = await G(page, () => window.__TPT__.guests.list());
   check(`[${L}] 遊客金額不為負，花費 = 票價總和`, guests.every((g) => g.money >= 0) && guests.some((g) => g.spent > 0));
 
@@ -287,7 +315,9 @@ if (only('desktop')) {
   // —— UI 停止營運（運轉中）→ 本輪完成後安全下乘 → 再開放 ——
   await simUntil(page, 'carousel', (r) => r.status === 'running' && r.riders > 0, 90);
   await focus(page, 17, 16, 2.4);
-  const cs = await rideScreen(page, 17, 15);
+  // 暫停中乘客停在座位上：點選設施上附近沒有遊客的位置（遊客點選優先）
+  const cs = await rideTapPoint(page, 16, 14, 4, 4, { radius: 26, paused: true });
+  check(`[${L}] 找到旋轉木馬上可點選的位置`, !cs.miss, JSON.stringify(cs));
   await page.mouse.click(cs.x, cs.y);
   await sleep(300);
   tl = await tool(page);
@@ -354,21 +384,25 @@ if (only('desktop')) {
   pir = await ride(page, 'pirate-ship');
   check(`[${L}] 道路修復後恢復連接並重新接收遊客`, pir.connected && (await simUntil(page, 'pirate-ship', (r) => r.queue + r.riders > 0, 60)));
 
-  // —— 頁面隱藏：不推進、不產生收入；回到前景不補跑 ——
-  const hid0 = await G(page, () => ({ t: window.__TPT__.game.guests.time, f: window.__TPT__.rides.ledger().total }));
+  // —— 頁面隱藏：不推進、不產生收入；回到前景不補跑（恢復 1 倍速後驗證）——
+  await page.getByRole('button', { name: '1 倍速' }).click();
+  await sleep(600);
   await G(page, () => {
     Object.defineProperty(document, 'hidden', { configurable: true, get: () => true });
     document.dispatchEvent(new Event('visibilitychange'));
   });
+  // 隱藏前已排程的最後一個影格（軟體渲染約 0.3 秒）完成後開始計時
+  await sleep(800);
+  const hid0 = await G(page, () => ({ t: window.__TPT__.game.guests.time, f: window.__TPT__.rides.ledger().total, min: window.__TPT__.ops.state().minute }));
   await sleep(4000);
-  const hid1 = await G(page, () => ({ t: window.__TPT__.game.guests.time, f: window.__TPT__.rides.ledger().total }));
+  const hid1 = await G(page, () => ({ t: window.__TPT__.game.guests.time, f: window.__TPT__.rides.ledger().total, min: window.__TPT__.ops.state().minute }));
   await G(page, () => {
     Object.defineProperty(document, 'hidden', { configurable: true, get: () => false });
     document.dispatchEvent(new Event('visibilitychange'));
   });
   await sleep(300);
   const hid2 = await G(page, () => ({ t: window.__TPT__.game.guests.time, f: window.__TPT__.rides.ledger().total }));
-  check(`[${L}] 頁面隱藏 4 秒期間模擬停止、無收入`, hid1.t - hid0.t < 0.25 && hid1.f === hid0.f, `${JSON.stringify(hid0)} → ${JSON.stringify(hid1)}`);
+  check(`[${L}] 頁面隱藏 4 秒期間模擬與時鐘停止、無收入`, hid1.t === hid0.t && hid1.f === hid0.f && hid1.min === hid0.min, `${JSON.stringify(hid0)} → ${JSON.stringify(hid1)}`);
   check(`[${L}] 回到前景不補跑（模擬時間只前進數個影格）`, hid2.t - hid1.t < 1, `+${(hid2.t - hid1.t).toFixed(2)} 秒`);
 
   // —— 效能：遊客與三項設施同時運作 ——
@@ -386,20 +420,19 @@ if (only('desktop')) {
   await page.getByRole('button', { name: /效能/ }).click();
   await layoutCheck(page, L);
 
-  // —— 關閉測試模式：排隊者離開、搭乘者完成後離園、收入保留 ——
+  // —— 18:00 閉園：排隊者離開、搭乘者完成後離園、收入保留 ——
   bal = await balance(page);
   const revBefore = (await rides(page)).reduce((s, r) => s + r.revenue, 0);
-  await page.getByRole('button', { name: '遊客測試' }).click();
-  await sleep(100);
+  check(`[${L}] 18:00 進入閉園清場`, (await closeDay(page)) === 'closing');
   const balOff = await balance(page);
   rs = await rides(page);
-  check(`[${L}] 關閉測試模式：所有排隊遊客離開隊伍`, rs.every((r) => r.queue === 0), JSON.stringify(rs.map((r) => r.queue)));
+  check(`[${L}] 閉園：所有排隊遊客離開隊伍`, rs.every((r) => r.queue === 0), JSON.stringify(rs.map((r) => r.queue)));
   await simulate(page, 200);
   const balEnd = await balance(page);
   rs = await rides(page);
-  check(`[${L}] 關閉後搭乘者完成本輪、全部離園`, (await G(page, () => window.__TPT__.guests.count())) === 0 && rs.every((r) => r.riders === 0 && r.status === 'idle'));
-  check(`[${L}] 關閉後不再有新收入，已賺取收入保留`, balEnd.f === balOff.f && balEnd.m === balOff.m && rs.reduce((s, r) => s + r.revenue, 0) >= revBefore && balEnd.f >= bal.f);
-  results.push(`ℹ 桌面測試全程票價收入 ${fmt(balEnd.f)}，${balEnd.n} 筆交易`);
+  check(`[${L}] 閉園後搭乘者完成本輪、全部離園並結算`, (await G(page, () => window.__TPT__.guests.count())) === 0 && rs.every((r) => r.riders === 0 && r.status === 'idle') && (await G(page, () => window.__TPT__.ops.state().phase)) === 'settlement');
+  check(`[${L}] 閉園後沒有新的票價收入，已賺取收入保留；資金變化 = 收支紀錄`, balEnd.fare === balOff.fare && balEnd.m - balOff.m === balEnd.f - balOff.f && rs.reduce((s, r) => s + r.revenue, 0) >= revBefore && balEnd.fare >= bal.fare);
+  results.push(`ℹ 桌面測試全程票價收入 ${fmt(balEnd.fare)}，${balEnd.n} 筆交易；營運成本 ${fmt(balEnd.cost)}（${balEnd.runs} 輪）`);
   await finish(ctx);
 }
 
@@ -429,14 +462,14 @@ for (const [label, device, shot] of [
   await sleep(300);
   const tl = await tool(page);
   check(`[${L}] 觸控點選設施開啟營運面板`, tl.kind === 'inspect' && tl.id === built.ids['ferris-wheel'], JSON.stringify(tl));
-  await page.getByRole('button', { name: '遊客測試' }).tap();
-  check(`[${L}] 開啟遊客測試模式時營運面板保持開啟`, (await tool(page)).kind === 'inspect');
+  await page.getByRole('button', { name: '開始營業' }).tap();
+  check(`[${L}] 開始營業時設施面板保持開啟`, (await tool(page)).kind === 'inspect');
   await simulate(page, 70);
   await sleep(600);
   const info = await ctxText(page);
   check(
-    `[${L}] 面板即時顯示營運資料（已有接待與收入）`,
-    ['摩天輪', '$25／人', '排隊', '搭乘', '剩餘', '接待', '收入', '道路'].every((t) => info.includes(t)) && !info.includes('接待 0 人') && !info.includes('收入 $0'),
+    `[${L}] 面板即時顯示營運資料（已有今日搭乘、收入與載客率）`,
+    ['摩天輪', '票價', '排隊', '搭乘', '剩餘', '今日', '收入', '成本', '淨額', '載客率', '累計', '道路'].every((t) => info.includes(t)) && !info.includes('今日 0 人') && !info.includes('收入 $0') && !info.includes('無資料'),
     info,
   );
   await layoutCheck(page, `${L}+營運面板`);
@@ -452,9 +485,9 @@ for (const [label, device, shot] of [
   await page.getByRole('button', { name: /重置視角/ }).tap();
   await sleep(600);
   await measure(page, `${L} ${vp.width}×${vp.height}（低畫質）`, 30);
-  await page.getByRole('button', { name: '遊客測試' }).tap();
+  await closeDay(page);
   await simulate(page, 200);
-  check(`[${L}] 關閉測試模式後全部離園`, (await G(page, () => window.__TPT__.guests.count())) === 0);
+  check(`[${L}] 閉園後全部離園`, (await G(page, () => window.__TPT__.guests.count())) === 0);
   await layoutCheck(page, L);
   await finish(ctx);
 }

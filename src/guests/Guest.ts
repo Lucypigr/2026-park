@@ -102,6 +102,13 @@ export interface Guest {
   seat: number;
   /** 已完成付款的設施營運輪次（同一輪只收費一次） */
   ticket: string | null;
+  // —— M05：經濟 ——
+  /** 價格接受程度：願意支付的最高價格＝參考價格 × tolerance（入園時固定；Infinity＝不檢查價格） */
+  tolerance: number;
+  /** 入園時支付的門票（之後調整門票不影響） */
+  ticketPaid: number;
+  /** 加入排隊時鎖定的設施票價（-1＝未排隊）；之後調整價格只影響新加入的遊客 */
+  queuePrice: number;
   /** 剛離開的設施：站在設施邊緣、尚未踏上道路時記錄（受困時由此恢復） */
   exitFrom: number | null;
   /** 暫時不選擇的設施（離開隊伍後的冷卻；設施 id → 模擬時間） */

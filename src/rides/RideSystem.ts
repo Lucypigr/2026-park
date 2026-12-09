@@ -1,7 +1,8 @@
 import { accessTiles, rotatedSize } from '../build/footprint';
 import type { ParkBuildings, Placement, Wallet } from '../build/ParkBuildings';
 import type { Guest, Waypoint } from '../guests/Guest';
-import { Ledger } from './Ledger';
+import { clampPrice } from '../economy/economyConfig';
+import { willingToPay } from '../economy/pricing';
 import { DEFAULT_RIDE_RULES, isRideDef, RIDE_SPECS, type RideRules, type RideSpec, type RideStatus } from './rideConfig';
 import {
   boardTail,
@@ -30,7 +31,7 @@ import {
 export type ReleaseReason = 'done' | 'timeout' | 'full' | 'no-money' | 'closed' | 'disconnected' | 'leave' | 'removed' | 'resume';
 
 /** 設施不接受遊客的原因 */
-export type Unavailable = 'closed' | 'disconnected' | 'full' | 'no-money';
+export type Unavailable = 'closed' | 'disconnected' | 'full' | 'no-money' | 'too-expensive';
 
 /** RideSystem 需要的外部功能（由 GuestManager 實作） */
 export interface RideHost {
@@ -41,8 +42,10 @@ export interface RideHost {
   isConnected(p: Placement): boolean;
   /** 遊客已走到設施邊緣、交回道路系統；outTile 為可踏上的道路格索引（-1＝無可用道路，受困等待） */
   released(g: Guest, ride: Ride, reason: ReleaseReason, outTile: number): void;
-  /** 登乘付款成功 */
+  /** 登乘付款成功（免費設施 amount 為 0） */
   paid(g: Guest, ride: Ride, amount: number): void;
+  /** 開始運轉（已扣除本輪營運成本） */
+  runStarted(ride: Ride, riders: number, cost: number): void;
 }
 
 type Side = 'entrance' | 'exit';
@@ -63,6 +66,8 @@ export interface Ride {
   readonly layout: RideLayout;
   /** 玩家設定：開放／停止營運 */
   open: boolean;
+  /** 玩家設定：目前票價（新加入排隊的遊客適用；已排隊者沿用加入時的價格） */
+  price: number;
   /** 入口道路是否連通園區入口 */
   connected: boolean;
   phase: Exclude<RideStatus, 'closed'>;
@@ -90,9 +95,11 @@ export interface Ride {
   indexT: number;
   /** 營運輪次（同一輪只收費一次） */
   cycle: number;
-  /** 累計接待人數與搭乘收入 */
+  /** 累計接待人數、搭乘收入、運轉次數與營運成本（建造以來） */
   served: number;
   revenue: number;
+  runs: number;
+  cost: number;
   /** 快取：占地中心、旋轉、排隊路線長度 */
   center: Pt;
   rot: number;
@@ -105,12 +112,12 @@ const smooth = (t: number) => t * t * (3 - 2 * t);
 /**
  * 遊樂設施營運（不依賴 Three.js，固定步長，由 GuestManager.step 呼叫）。
  *  營運循環：等待遊客 → 登乘（第一位登乘後最多等 5 秒、滿員提前）→ 運轉 → 下乘 → 等待下一批。
- *  排隊為 FIFO；付款在登乘確認時進行（確認座位與金錢 → 扣款 → 入帳 → 記錄），同一輪只收一次。
+ *  排隊為 FIFO；票價在加入排隊時鎖定，付款在登乘確認時進行（確認座位與金錢 → 扣款 → 入帳並記錄），同一輪只收一次。
+ *  實際開始運轉時扣除本輪營運成本（經由錢包 charge 記帳）。
  *  設施內的遊客移動（排隊前進、走向座位、下乘離開）也在此處理。
  */
 export class RideSystem {
   readonly rules: RideRules;
-  readonly ledger = new Ledger();
   private readonly host: RideHost;
   private readonly wallet: Wallet;
   private readonly rides = new Map<number, Ride>();
@@ -179,7 +186,8 @@ export class RideSystem {
     if (!r || !r.open) return 'closed';
     if (!r.connected) return 'disconnected';
     if (r.queue.length >= r.spec.queueMax) return 'full';
-    if (g.money < r.spec.price) return 'no-money';
+    if (g.money < r.price) return 'no-money';
+    if (!willingToPay(r.price, r.spec.price, g.tolerance)) return 'too-expensive';
     return null;
   }
 
@@ -225,6 +233,7 @@ export class RideSystem {
       spec: RIDE_SPECS[p.def.id],
       layout,
       open: true,
+      price: RIDE_SPECS[p.def.id].price,
       connected: false,
       phase: 'idle',
       queue: [],
@@ -245,6 +254,8 @@ export class RideSystem {
       cycle: 0,
       served: 0,
       revenue: 0,
+      runs: 0,
+      cost: 0,
       center: { x: 0, z: 0 },
       rot: 0,
       geoKey: '',
@@ -273,6 +284,14 @@ export class RideSystem {
     return true;
   }
 
+  /** 設定票價（$0–100 整數）；只影響之後加入排隊的遊客 */
+  setPrice(id: number, price: number): number | null {
+    const r = this.rides.get(id);
+    if (!r) return null;
+    r.price = clampPrice(price);
+    return r.price;
+  }
+
   /** 遊客抵達設施入口：加入排隊（FIFO）。不符合條件時回傳原因 */
   join(id: number, g: Guest): Unavailable | null {
     const why = this.unavailable(id, g);
@@ -280,6 +299,8 @@ export class RideSystem {
     const r = this.rides.get(id)!;
     if (g.rideId !== null || r.queue.includes(g)) return 'full';
     r.queue.push(g);
+    // 鎖定加入時的票價
+    g.queuePrice = r.price;
     g.rideId = r.id;
     g.state = 'queuing';
     g.stateTime = 0;
@@ -377,10 +398,16 @@ export class RideSystem {
         }
         if (r.layout.load === 'index') this.indexBoard(r, dt);
         if (r.admissionClosed && r.boarders.length === 0 && r.indexT < 0) {
-          if (this.riders(r) > 0) {
+          const riders = this.riders(r);
+          if (riders > 0) {
             r.phase = 'running';
             r.timer = 0;
             r.runBase = r.anim;
+            // 實際開始運轉：扣除本輪營運成本一次（與人數無關）
+            this.wallet.charge(r.spec.runCost, { kind: 'ride-cost', facilityId: r.id });
+            r.runs++;
+            r.cost += r.spec.runCost;
+            this.host.runStarted(r, riders, r.spec.runCost);
           } else r.phase = 'idle';
         }
         break;
@@ -426,7 +453,8 @@ export class RideSystem {
       seat = this.freeSeat(r);
       if (seat < 0) return false;
     }
-    const price = r.spec.price;
+    // 排隊時鎖定的價格
+    const price = g.queuePrice >= 0 ? g.queuePrice : r.price;
     const ticket = `${r.id}:${r.cycle}`;
     if (g.ticket === ticket) return false;
     if (!Number.isFinite(g.money) || g.money < price) {
@@ -435,11 +463,11 @@ export class RideSystem {
     }
     g.money -= price;
     g.spent += price;
-    this.wallet.credit(price);
+    this.wallet.credit(price, { kind: 'ride-fare', guestId: g.id, facilityId: r.id });
     r.revenue += price;
     r.served++;
-    this.ledger.record({ time: this.host.time, kind: 'ride-fare', amount: price, guestId: g.id, facilityId: r.id });
     g.ticket = ticket;
+    g.queuePrice = -1;
     r.queue.shift();
     r.boarders.push(g);
     if (seat >= 0) {
@@ -562,6 +590,7 @@ export class RideSystem {
   /** 離開隊伍：沿排隊線退回設施入口，再交回道路系統（排隊期間不收費） */
   private kick(r: Ride, g: Guest, reason: ReleaseReason): void {
     remove(r.queue, g);
+    g.queuePrice = -1;
     const pts = g.routeIndex < g.route.length ? [r.layout.queue[0]] : polySlice(r.layout.queue, g.queueS, 0);
     g.route = pts.map((p) => this.wp(r, p));
     g.routeIndex = 0;
