@@ -1,0 +1,592 @@
+import { needsPathAccess } from '../build/catalog';
+import { accessTiles } from '../build/footprint';
+import type { ParkBuildings, Placement } from '../build/ParkBuildings';
+import type { TileCoord } from '../map/GridMap';
+import type { EntranceArea } from '../map/parkLayout';
+import type { Guest, GuestState, WaitReason, Waypoint } from './Guest';
+import { createRng, DEFAULT_GUEST_CONFIG, type GuestConfig } from './guestConfig';
+import { Pathfinder, type WalkGraph } from './Pathfinder';
+
+/** 遊客事件（M04 可藉此接入排隊、搭乘與付費） */
+export type GuestEvent =
+  | { type: 'spawn'; guest: Guest }
+  | { type: 'arrive'; guest: Guest; placement: Placement }
+  | { type: 'visit-end'; guest: Guest; placement: Placement }
+  | { type: 'despawn'; guest: Guest; reason: 'left' | 'timeout' | 'blocked' };
+
+/** 入口閘道三條通道的中心 x（相對入口中心，與入口模型的驗票閘道欄杆對齊） */
+const GATE_LANES = [-1.15, -0.15, 0.85];
+/** 閘道外側生成／移除位置（入口外緣再往外的距離，地格） */
+const GATE_OUTSIDE = 0.9;
+
+/**
+ * 遊客模擬（不依賴 Three.js）。
+ *  - 以固定時間步長更新，移動速度與 FPS 無關；頁面隱藏時 Game 停止呼叫即暫停，返回時不追趕。
+ *  - 道路或設施變更時只把遊客排入檢查佇列，每步依預算檢查／重新尋路，不在每個影格重算所有路徑。
+ *  - 等待中的遊客只在道路網版本改變後才重試，並有明確的超時清理。
+ */
+export class GuestManager {
+  readonly config: GuestConfig;
+  readonly pathfinder: Pathfinder;
+  private readonly buildings: ParkBuildings;
+  private readonly graph: WalkGraph;
+  private readonly entrance: EntranceArea;
+  private readonly guests = new Map<number, Guest>();
+  private readonly rng: () => number;
+  private nextId = 1;
+  private simTime = 0;
+  private acc = 0;
+  private spawnTimer = 0;
+  private test = false;
+  private readonly recheck: number[] = [];
+  private readonly queued = new Set<number>();
+  private spawnableRev = -1;
+  private spawnable = false;
+  private readonly listeners = new Set<(e: GuestEvent) => void>();
+  private readonly countListeners = new Set<(count: number) => void>();
+  private lastCount = 0;
+  readonly stats = { spawned: 0, left: 0, timedOut: 0, blocked: 0, rechecks: 0, replans: 0 };
+
+  constructor(buildings: ParkBuildings, graph: WalkGraph, entrance: EntranceArea, config: GuestConfig = DEFAULT_GUEST_CONFIG, seed = 20261209) {
+    this.buildings = buildings;
+    this.graph = graph;
+    this.entrance = entrance;
+    this.config = config;
+    this.rng = createRng(seed);
+    this.pathfinder = new Pathfinder(graph);
+  }
+
+  // —— 查詢 ——
+
+  get testMode(): boolean {
+    return this.test;
+  }
+
+  get count(): number {
+    return this.guests.size;
+  }
+
+  get all(): IterableIterator<Guest> {
+    return this.guests.values();
+  }
+
+  get(id: number): Guest | undefined {
+    return this.guests.get(id);
+  }
+
+  /** 模擬經過的秒數 */
+  get time(): number {
+    return this.simTime;
+  }
+
+  /** 渲染插值係數（0–1） */
+  get alpha(): number {
+    return this.acc / this.config.fixedStep;
+  }
+
+  subscribe(fn: (e: GuestEvent) => void): () => void {
+    this.listeners.add(fn);
+    return () => this.listeners.delete(fn);
+  }
+
+  onCountChange(fn: (count: number) => void): () => void {
+    this.countListeners.add(fn);
+    return () => this.countListeners.delete(fn);
+  }
+
+  /** 是否符合生成條件：入口道路連通至少一個可參觀設施 */
+  canSpawn(): boolean {
+    if (this.spawnableRev !== this.graph.revision) {
+      this.spawnableRev = this.graph.revision;
+      const entry = this.pathfinder.componentOf(this.entrance.x0, this.entrance.z0);
+      this.spawnable = entry !== 0 && this.visitables().some((p) => {
+        const t = this.targetOf(p);
+        return !!t && this.pathfinder.componentOf(t.tile.x, t.tile.z) === entry;
+      });
+    }
+    return this.spawnable;
+  }
+
+  // —— 控制 ——
+
+  /** 遊客測試模式：開啟才生成遊客；關閉後停止生成，園內遊客陸續離園 */
+  setTestMode(on: boolean): void {
+    if (this.test === on) return;
+    this.test = on;
+    this.spawnTimer = 0;
+    if (!on) {
+      for (const g of this.guests.values()) {
+        if (g.state === 'walking' || g.state === 'choosing') this.leave(g);
+        else if (g.state === 'waiting') g.waitPurpose = 'leave';
+      }
+    }
+  }
+
+  /** 道路或設施變更後呼叫（RoadNetwork 已重新計算） */
+  worldChanged(): void {
+    for (const g of this.guests.values()) {
+      // 正在走向的道路格被拆除：立即處理，絕不走進已拆除的道路
+      if (g.nextTile >= 0 && !this.pathfinder.isWalkableIndex(g.nextTile) && (g.state === 'walking' || g.state === 'leaving')) {
+        this.replan(g);
+      }
+      if (!this.queued.has(g.id)) {
+        this.queued.add(g.id);
+        this.recheck.push(g.id);
+      }
+    }
+  }
+
+  /** 每個影格呼叫：累積時間並以固定步長推進（受控的最大步數，避免卡頓或返回前景後瞬間追趕） */
+  advance(dt: number): void {
+    const step = this.config.fixedStep;
+    this.acc += Math.max(0, Math.min(dt, step * this.config.maxStepsPerFrame));
+    let n = 0;
+    while (this.acc >= step && n < this.config.maxStepsPerFrame) {
+      this.step(step);
+      this.acc -= step;
+      n++;
+    }
+    if (this.acc >= step) this.acc = step * 0.999;
+  }
+
+  /** 直接模擬指定秒數（測試用；與 advance 使用相同的固定步長） */
+  simulate(seconds: number): void {
+    const step = this.config.fixedStep;
+    for (let t = 0; t < seconds - 1e-9; t += step) this.step(step);
+  }
+
+  step(dt: number): void {
+    this.simTime += dt;
+    // 道路變更後的檢查（依預算分散到多個步）
+    let budget = this.config.recheckBudget;
+    while (budget > 0 && this.recheck.length) {
+      const id = this.recheck.shift()!;
+      this.queued.delete(id);
+      const g = this.guests.get(id);
+      if (g) {
+        this.stats.rechecks++;
+        this.validate(g);
+        budget--;
+      }
+    }
+    if (this.test) {
+      this.spawnTimer += dt;
+      if (this.spawnTimer >= this.config.spawnInterval) {
+        this.spawnTimer = 0;
+        this.trySpawn();
+      }
+    }
+    for (const g of this.guests.values()) {
+      g.prevX = g.x;
+      g.prevZ = g.z;
+      this.updateGuest(g, dt);
+    }
+    if (this.guests.size !== this.lastCount) {
+      this.lastCount = this.guests.size;
+      for (const l of this.countListeners) l(this.lastCount);
+    }
+  }
+
+  // —— 生成 ——
+
+  private trySpawn(): boolean {
+    if (this.guests.size >= this.config.maxGuests || !this.canSpawn()) return false;
+    const c = this.config;
+    const lane = this.laneX(Math.floor(this.rng() * GATE_LANES.length));
+    const outZ = this.entrance.z1 + 1 + GATE_OUTSIDE;
+    const g: Guest = {
+      id: this.nextId++,
+      x: lane,
+      z: outZ,
+      prevX: lane,
+      prevZ: outZ,
+      speed: c.speedMin + this.rng() * (c.speedMax - c.speedMin),
+      state: 'entering',
+      stateTime: 0,
+      targetId: null,
+      targetTile: null,
+      faceDir: 0,
+      route: [{ x: lane, z: this.entrance.z0 + 0.6, tile: -1 }],
+      routeIndex: 0,
+      tile: -1,
+      nextTile: -1,
+      visited: [],
+      visitGoal: c.visitCountMin + Math.floor(this.rng() * (c.visitCountMax - c.visitCountMin + 1)),
+      duration: 0,
+      enteredAt: this.simTime,
+      waitTime: 0,
+      waitReason: null,
+      waitPurpose: 'visit',
+      waitRevision: -1,
+      exiting: false,
+      look: Math.floor(this.rng() * 0x7fffffff),
+      lane: this.rng(),
+      moving: true,
+    };
+    this.guests.set(g.id, g);
+    this.stats.spawned++;
+    this.emit({ type: 'spawn', guest: g });
+    return true;
+  }
+
+  /** 測試用：立即嘗試生成一位遊客（仍須符合上限與道路條件） */
+  spawnNow(): boolean {
+    return this.trySpawn();
+  }
+
+  private laneX(i: number): number {
+    const center = (this.entrance.x0 + this.entrance.x1 + 1) / 2;
+    return center + GATE_LANES[i];
+  }
+
+  // —— 每步更新 ——
+
+  private updateGuest(g: Guest, dt: number): void {
+    g.stateTime += dt;
+    switch (g.state) {
+      case 'entering':
+        if (this.move(g, dt)) {
+          g.tile = this.pathfinder.index(Math.floor(g.x), this.entrance.z0);
+          this.think(g);
+        }
+        break;
+      case 'choosing':
+        g.moving = false;
+        if (g.stateTime >= g.duration) this.choose(g);
+        break;
+      case 'walking':
+        if (this.move(g, dt) && g.state === 'walking') this.arrive(g);
+        break;
+      case 'visiting':
+        g.moving = false;
+        if (g.stateTime >= g.duration) this.finishVisit(g);
+        break;
+      case 'leaving':
+        if (this.move(g, dt) && g.state === 'leaving') {
+          if (g.exiting) this.despawn(g, 'left');
+          else this.startExit(g);
+        }
+        break;
+      case 'waiting':
+        this.move(g, dt);
+        g.waitTime += dt;
+        if (g.waitTime >= this.config.waitTimeout) this.despawn(g, 'timeout');
+        break;
+    }
+  }
+
+  /** 沿路線移動；回傳 true 表示已到達終點。開始每一段前確認下一格仍為道路。 */
+  private move(g: Guest, dt: number): boolean {
+    let remaining = g.speed * dt;
+    let moved = false;
+    while (g.routeIndex < g.route.length) {
+      const wp = g.route[g.routeIndex];
+      if (wp.tile >= 0 && g.nextTile !== wp.tile) {
+        if (!this.pathfinder.isWalkableIndex(wp.tile)) {
+          g.moving = moved;
+          this.replan(g);
+          return false;
+        }
+        g.nextTile = wp.tile;
+      }
+      const dx = wp.x - g.x;
+      const dz = wp.z - g.z;
+      const d = Math.hypot(dx, dz);
+      if (d <= remaining) {
+        g.x = wp.x;
+        g.z = wp.z;
+        remaining -= d;
+        moved = moved || d > 0;
+        if (wp.tile >= 0) g.tile = wp.tile;
+        g.nextTile = -1;
+        g.routeIndex++;
+      } else {
+        g.x += (dx / d) * remaining;
+        g.z += (dz / d) * remaining;
+        g.moving = true;
+        return false;
+      }
+    }
+    g.moving = moved;
+    return true;
+  }
+
+  // —— 狀態轉換 ——
+
+  private setState(g: Guest, s: GuestState): void {
+    if (s !== 'waiting') {
+      g.waitTime = 0;
+      g.waitReason = null;
+    }
+    g.state = s;
+    g.stateTime = 0;
+  }
+
+  private think(g: Guest): void {
+    this.setState(g, 'choosing');
+    const c = this.config;
+    g.duration = c.thinkMin + this.rng() * (c.thinkMax - c.thinkMin);
+    g.route = [];
+    g.routeIndex = 0;
+  }
+
+  /** 選擇下一個設施；沒有新的可抵達設施時離園 */
+  private choose(g: Guest): void {
+    if (!this.test || g.visited.length >= g.visitGoal) {
+      this.leave(g);
+      return;
+    }
+    const a = this.anchor(g);
+    if (a < 0) {
+      this.wait(g, 'stranded', 'visit');
+      return;
+    }
+    const from = this.pathfinder.coord(a);
+    const options: { p: Placement; tile: TileCoord; dir: number; w: number }[] = [];
+    for (const p of this.visitables()) {
+      if (g.visited.includes(p.id)) continue;
+      const t = this.targetOf(p);
+      if (!t || !this.pathfinder.canReach(from, t.tile)) continue;
+      options.push({ p, tile: t.tile, dir: t.dir, w: p.def.category === 'ride' ? this.config.rideWeight : 1 });
+    }
+    if (options.length === 0) {
+      this.leave(g);
+      return;
+    }
+    let r = this.rng() * options.reduce((s, o) => s + o.w, 0);
+    let pick = options[options.length - 1];
+    for (const o of options) {
+      r -= o.w;
+      if (r < 0) {
+        pick = o;
+        break;
+      }
+    }
+    g.targetId = pick.p.id;
+    g.targetTile = pick.tile;
+    g.faceDir = (pick.dir + 2) % 4;
+    if (!this.routeTo(g, this.pathfinder.index(pick.tile.x, pick.tile.z))) {
+      this.leave(g);
+      return;
+    }
+    this.setState(g, 'walking');
+  }
+
+  private arrive(g: Guest): void {
+    const p = g.targetId !== null ? this.buildings.get(g.targetId) : undefined;
+    const t = p ? this.targetOf(p) : null;
+    if (!p || !t || this.pathfinder.index(t.tile.x, t.tile.z) !== g.tile) {
+      this.choose(g);
+      return;
+    }
+    this.setState(g, 'visiting');
+    const c = this.config;
+    g.duration = c.visitMin + this.rng() * (c.visitMax - c.visitMin);
+    this.emit({ type: 'arrive', guest: g, placement: p });
+  }
+
+  private finishVisit(g: Guest): void {
+    const p = g.targetId !== null ? this.buildings.get(g.targetId) : undefined;
+    if (p) {
+      g.visited.push(p.id);
+      this.emit({ type: 'visit-end', guest: g, placement: p });
+    }
+    g.targetId = null;
+    g.targetTile = null;
+    if (!this.test || g.visited.length >= g.visitGoal) this.leave(g);
+    else this.think(g);
+  }
+
+  /** 返回入口：沿道路到入口內側，再穿過閘道離園 */
+  private leave(g: Guest): void {
+    g.targetId = null;
+    g.targetTile = null;
+    const a = this.anchor(g);
+    if (a < 0) {
+      this.wait(g, 'stranded', 'leave');
+      return;
+    }
+    const from = this.pathfinder.coord(a);
+    let best = -1;
+    let bestD = Infinity;
+    for (let x = this.entrance.x0; x <= this.entrance.x1; x++) {
+      const t = { x, z: this.entrance.z0 };
+      if (!this.pathfinder.canReach(from, t)) continue;
+      const d = Math.abs(t.x - from.x) + Math.abs(t.z - from.z);
+      if (d < bestD) {
+        bestD = d;
+        best = this.pathfinder.index(t.x, t.z);
+      }
+    }
+    if (best < 0 || !this.routeTo(g, best)) {
+      this.wait(g, 'no-route', 'leave');
+      return;
+    }
+    g.exiting = false;
+    this.setState(g, 'leaving');
+  }
+
+  private startExit(g: Guest): void {
+    const tx = g.tile % this.pathfinder.width;
+    // 最接近目前入口格的閘道通道
+    let lane = this.laneX(0);
+    for (let i = 0; i < GATE_LANES.length; i++) if (Math.abs(this.laneX(i) - (tx + 0.5)) < Math.abs(lane - (tx + 0.5))) lane = this.laneX(i);
+    g.route = [
+      { x: lane, z: this.entrance.z0 + 0.6, tile: -1 },
+      { x: lane, z: this.entrance.z1 + 1 + GATE_OUTSIDE, tile: -1 },
+    ];
+    g.routeIndex = 0;
+    g.nextTile = -1;
+    g.exiting = true;
+  }
+
+  private wait(g: Guest, reason: WaitReason, purpose: 'visit' | 'leave'): void {
+    if (g.state !== 'waiting') {
+      this.setState(g, 'waiting');
+      g.waitTime = 0;
+    }
+    g.waitReason = reason;
+    g.waitPurpose = purpose;
+    g.waitRevision = this.graph.revision;
+    g.targetId = null;
+    g.targetTile = null;
+    // 找不到路：回到所在道路格中央等待；道路已拆除：原地停下
+    const a = this.anchor(g);
+    g.route = [];
+    g.routeIndex = 0;
+    if (a >= 0) {
+      const c = this.center(a);
+      g.route.push({ x: c.x, z: c.z, tile: a });
+    }
+    g.nextTile = -1;
+  }
+
+  private despawn(g: Guest, reason: 'left' | 'timeout' | 'blocked'): void {
+    if (!this.guests.delete(g.id)) return;
+    this.queued.delete(g.id);
+    if (reason === 'left') this.stats.left++;
+    else if (reason === 'timeout') this.stats.timedOut++;
+    else this.stats.blocked++;
+    this.emit({ type: 'despawn', guest: g, reason });
+  }
+
+  // —— 道路／設施變更 ——
+
+  /** 移動中路線失效：重新尋路，失敗則改選其他設施、離園或等待 */
+  private replan(g: Guest): void {
+    this.stats.replans++;
+    if (g.state === 'walking') {
+      if (this.targetStillValid(g) && this.routeTo(g, this.pathfinder.index(g.targetTile!.x, g.targetTile!.z))) return;
+      this.choose(g);
+    } else if (g.state === 'leaving' && !g.exiting) {
+      this.leave(g);
+    } else if (g.state === 'waiting') {
+      this.wait(g, this.anchor(g) < 0 ? 'stranded' : 'no-route', g.waitPurpose);
+    }
+  }
+
+  private validate(g: Guest): void {
+    switch (g.state) {
+      case 'walking':
+        if (!this.targetStillValid(g)) this.choose(g);
+        else if (!this.routeValid(g)) this.replan(g);
+        break;
+      case 'leaving':
+        if (!g.exiting && !this.routeValid(g)) this.replan(g);
+        break;
+      case 'visiting':
+        if (!this.targetStillValid(g)) this.think(g);
+        else if (this.anchor(g) < 0) this.wait(g, 'stranded', 'visit');
+        break;
+      case 'waiting':
+        if (g.waitRevision === this.graph.revision) break;
+        if (this.anchor(g) < 0) {
+          // 所在位置已被建築占用：無法恢復，清除
+          const t = this.tileAt(g);
+          const occ = t ? this.buildings.occupantAt(t.x, t.z) : undefined;
+          if (occ && !occ.def.isPath) this.despawn(g, 'blocked');
+          else g.waitRevision = this.graph.revision;
+          break;
+        }
+        if (g.waitPurpose === 'leave' || !this.test) this.leave(g);
+        else this.choose(g);
+        break;
+      default:
+        break;
+    }
+  }
+
+  private targetStillValid(g: Guest): boolean {
+    if (g.targetId === null || !g.targetTile) return false;
+    const p = this.buildings.get(g.targetId);
+    const t = p ? this.targetOf(p) : null;
+    return !!t && t.tile.x === g.targetTile.x && t.tile.z === g.targetTile.z;
+  }
+
+  /** 剩餘路線的道路格是否都仍可行走 */
+  private routeValid(g: Guest): boolean {
+    for (let i = g.routeIndex; i < g.route.length; i++) {
+      const t = g.route[i].tile;
+      if (t >= 0 && !this.pathfinder.isWalkableIndex(t)) return false;
+    }
+    return true;
+  }
+
+  // —— 路徑 ——
+
+  /** 規劃起點：正在前往且仍存在的格，否則為最後所在的格；兩者都被拆除時為 -1（受困） */
+  private anchor(g: Guest): number {
+    if (g.nextTile >= 0 && this.pathfinder.isWalkableIndex(g.nextTile)) return g.nextTile;
+    if (g.tile >= 0 && this.pathfinder.isWalkableIndex(g.tile)) return g.tile;
+    return -1;
+  }
+
+  private routeTo(g: Guest, goal: number): boolean {
+    const a = this.anchor(g);
+    if (a < 0) return false;
+    const path = this.pathfinder.find(this.pathfinder.coord(a), this.pathfinder.coord(goal));
+    if (!path) return false;
+    const route: Waypoint[] = [];
+    const c = this.center(a);
+    if (Math.abs(g.x - c.x) > 1e-6 || Math.abs(g.z - c.z) > 1e-6) route.push({ x: c.x, z: c.z, tile: a });
+    for (let k = 1; k < path.length; k++) {
+      const i = this.pathfinder.index(path[k].x, path[k].z);
+      const p = this.center(i);
+      route.push({ x: p.x, z: p.z, tile: i });
+    }
+    g.route = route;
+    g.routeIndex = 0;
+    g.nextTile = -1;
+    return true;
+  }
+
+  private center(i: number): { x: number; z: number } {
+    const t = this.pathfinder.coord(i);
+    return { x: t.x + 0.5, z: t.z + 0.5 };
+  }
+
+  private tileAt(g: Guest): TileCoord | null {
+    const x = Math.floor(g.x);
+    const z = Math.floor(g.z);
+    return this.pathfinder.inBounds(x, z) ? { x, z } : null;
+  }
+
+  // —— 設施 ——
+
+  /** 可參觀的設施（有入口、需要道路連接者：遊樂設施、餐飲、廁所、長椅） */
+  private visitables(): Placement[] {
+    const out: Placement[] = [];
+    for (const p of this.buildings.all) if (needsPathAccess(p.def)) out.push(p);
+    return out;
+  }
+
+  /** 設施入口所連接的道路格與入口朝外方向 */
+  targetOf(p: Placement): { tile: TileCoord; dir: number } | null {
+    const a = accessTiles(p.def, p.x, p.z, p.rot).find((t) => t.kind === 'entrance');
+    return a ? { tile: a.tile, dir: a.dir } : null;
+  }
+
+  private emit(e: GuestEvent): void {
+    for (const l of this.listeners) l(e);
+  }
+}

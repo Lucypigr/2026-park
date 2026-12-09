@@ -74,6 +74,12 @@ export class BuildController {
     for (const l of this.listeners) l();
   }
 
+  /** 由其他系統（例如遊客測試模式）顯示提示訊息 */
+  announce(text: string, tone: Notice['tone'] = 'info'): void {
+    this.notify(text, tone);
+    this.emit();
+  }
+
   private notify(text: string, tone: Notice['tone']): void {
     this.lastNotice = { text, tone };
     if (this.noticeTimer) clearTimeout(this.noticeTimer);

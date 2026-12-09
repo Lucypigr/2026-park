@@ -7,7 +7,7 @@ import type { ParkBuildings, Placement } from './ParkBuildings';
 /**
  * 道路網：可行走格 = 道路 + 固定入口鋪面。
  * 只以上下左右四方向相連（對角不連通），自固定入口做廣度優先搜尋判斷連通。
- * 此資料將作為 M03 遊客尋路的圖（`walkable`、`neighbors`）。
+ * 此資料同時是 M03 遊客尋路（`guests/Pathfinder`）的圖：`walkable`、`neighbors`、`revision`。
  */
 export class RoadNetwork {
   private readonly map: GridMap;
@@ -19,6 +19,7 @@ export class RoadNetwork {
   readonly connected: Uint8Array;
   private disconnected: Placement[] = [];
   private looseRoads = 0;
+  private rev = 0;
 
   constructor(map: GridMap, entrance: EntranceArea, buildings: ParkBuildings) {
     this.map = map;
@@ -53,7 +54,22 @@ export class RoadNetwork {
     return out;
   }
 
+  /** 每次重新計算遞增；尋路快取依此判斷是否失效 */
+  get revision(): number {
+    return this.rev;
+  }
+
+  /** 地圖寬度（地格索引換算用） */
+  get width(): number {
+    return this.map.width;
+  }
+
+  get depth(): number {
+    return this.map.depth;
+  }
+
   recompute(): void {
+    this.rev++;
     const { map } = this;
     this.walkable.fill(0);
     this.connected.fill(0);

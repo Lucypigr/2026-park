@@ -3,7 +3,7 @@
 寫實微縮模型風（Realistic Diorama）的遊樂園沙盒建造與經營模擬遊戲。Three.js + TypeScript + Vite，純前端網頁遊戲，支援 PC 與手機瀏覽器。
 
 - 線上試玩（GitHub Pages）：<https://lucypigr.github.io/2026-park/>
-- 開發進度：見 [`PLAN.md`](./PLAN.md)（目前完成 **M02：自由建造、道路、設施放置、拆除及基礎資金管理**）
+- 開發進度：見 [`PLAN.md`](./PLAN.md)（目前完成 **M03：遊客 AI 與尋路**）
 - 專案規則：見 [`CLAUDE.md`](./CLAUDE.md)
 
 ## 需求
@@ -17,8 +17,8 @@ npm run dev         # 開發伺服器（http://localhost:5173/，區網裝置可
 npm run typecheck   # TypeScript 型別檢查
 npm run build       # 型別檢查 + production build，輸出到 dist/
 npm run preview     # 本機預覽 production build（http://localhost:4173/）
-npm run test:unit   # 建造資料、資金、道路連通單元測試（Node 內建 test runner，無額外套件）
-npm run test:e2e    # Playwright 瀏覽器驗收測試（M01 場景操作 + M02 建造流程，見下方）
+npm run test:unit   # 建造資料、資金、道路連通、A* 尋路、遊客行為單元測試（Node 內建 test runner，無額外套件）
+npm run test:e2e    # Playwright 瀏覽器驗收測試（M01 場景操作 + M02 建造流程 + M03 遊客，見下方）
 ```
 
 ### 瀏覽器測試
@@ -28,7 +28,9 @@ npm run test:e2e    # Playwright 瀏覽器驗收測試（M01 場景操作 + M02 
 3. `tests/e2e.mjs`（M01）：以 Chromium 執行桌面（1280×800）、iPhone 13 直向／橫向、Pixel 7 的操作測試，檢查選取、平移、旋轉、縮放、UI 不穿透、排版、執行錯誤及 404；
 4. `tests/e2e-build.mjs`（M02）：桌面滑鼠／鍵盤與手機觸控（直向／橫向）的建造流程——預覽、旋轉、確認、無效位置、資金不足、拖曳鋪路、連通警告、移動、拆除確認與退款、誤觸防護、排版。
 
-截圖輸出到 `screenshots/`（建造相關為 `build-*.png`）。只跑建造測試：`npm run test:e2e:build`。
+5. `tests/e2e-guests.mjs`（M03）：遊客測試模式開關、空園區不生成、HUD 人數、遊客只走道路、點選遊客資訊、建造模式不被干擾、拆路／修復、關閉後全部離園、資金不變、10／25／50 位遊客效能（FPS、Draw Calls、Triangles）。
+
+截圖輸出到 `screenshots/`（建造相關為 `build-*.png`、遊客為 `guests-*.png`）。只跑建造測試：`npm run test:e2e:build`。
 
 首次在新環境執行前需安裝瀏覽器：`npx playwright install chromium`。
 手機情境為裝置模擬，**不等同真機測試**。
@@ -41,7 +43,7 @@ npm run test:e2e    # Playwright 瀏覽器驗收測試（M01 場景操作 + M02 
 | 旋轉 | 右鍵拖曳（左右旋轉、上下調整俯角）、Q／E | 雙指轉動 |
 | 縮放 | 滑鼠滾輪／觸控板捏合 | 雙指捏合 |
 
-工具列：格線開關、重置視角、畫質（低／高）、效能資訊、操作說明。
+工具列：格線開關、重置視角、遊客測試、畫質（低／高）、效能資訊、操作說明。
 
 ### 建造（M02）
 底部建造選單分為 **道路／遊樂設施／餐飲／服務設施／景觀裝飾**，點分類開啟清單，清單顯示名稱、價格與占地。
@@ -74,6 +76,14 @@ npm run test:e2e    # Playwright 瀏覽器驗收測試（M01 場景操作 + M02 
 
 建造資料集中在 `src/build/catalog.ts`（與模型 `src/world/facilities/` 分離）。
 
+### 遊客測試模式（M03）
+工具列「遊客測試」開啟後，只要入口以道路連接到至少一個設施，就會每 2 秒由入口生成一位遊客（上限 50 人）。遊客只沿道路以 A\* 尋路，前往 2–4 個尚未參觀的設施（優先遊樂設施）各停留 2–4 秒後回到入口離園。
+
+- 點擊／觸控遊客：顯示 ID、目前行為、目標設施、已參觀數量；按「關閉」取消選取。建造模式中點擊不會選取遊客。
+- 遊客活動時仍可建造、移動、拆除：路徑失效會自動重算；目標被拆除會改去其他設施或離園；道路斷開時遊客停在安全位置等待，修復後繼續。
+- 關閉後停止生成，園內遊客正常離園。測試模式不產生收入或支出，只用來驗證尋路與行為，未來由正式營運系統取代。
+- 數值設定集中在 `src/guests/guestConfig.ts`。
+
 ## 部署到 GitHub Pages
 Workflow：[`.github/workflows/deploy.yml`](./.github/workflows/deploy.yml)
 
@@ -94,10 +104,11 @@ src/
   core/      主迴圈與系統串接
   map/       格線地圖資料（與渲染分離）
   build/     建造資料表、占地／旋轉、放置驗證與資金、道路連通、建造互動狀態機（不依賴 Three.js）
+  guests/    遊客資料、A* 尋路、行為狀態機與固定步長模擬（不依賴 Three.js）
   camera/    正交斜俯視鏡頭
   input/     滑鼠／觸控／鍵盤輸入
   render/    Renderer、光照、畫質、效能統計
-  world/     場景模型（地形、圍籬、入口、景觀、格線、高亮、已建造設施與預覽）
+  world/     場景模型（地形、圍籬、入口、景觀、格線、高亮、已建造設施與預覽、遊客人偶）
   art/       程式生成貼圖、材質庫、雜訊
   state/     遊戲狀態與介面設定
   ui/        HUD、建造選單與樣式

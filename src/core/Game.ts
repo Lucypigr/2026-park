@@ -1,5 +1,8 @@
 import * as THREE from 'three';
 import { CameraRig, deg } from '../camera/CameraRig';
+import { GUEST_STATE_LABELS } from '../guests/Guest';
+import { DEFAULT_GUEST_CONFIG } from '../guests/guestConfig';
+import { GuestManager } from '../guests/GuestManager';
 import { BuildController } from '../build/BuildController';
 import { ParkBuildings } from '../build/ParkBuildings';
 import { RoadNetwork } from '../build/RoadNetwork';
@@ -10,7 +13,7 @@ import { PerfMonitor } from '../render/PerfMonitor';
 import { RenderSystem } from '../render/RenderSystem';
 import { GameState } from '../state/GameState';
 import { Settings } from '../state/Settings';
-import { BuildUi } from '../ui/BuildUi';
+import { BuildUi, type GuestInfo } from '../ui/BuildUi';
 import { Hud } from '../ui/Hud';
 import { ParkWorld } from '../world/ParkWorld';
 
@@ -31,6 +34,10 @@ export class Game {
   readonly network: RoadNetwork;
   readonly build: BuildController;
   readonly buildUi: BuildUi;
+  /** 遊客模擬（與渲染分離，固定步長） */
+  readonly guests: GuestManager;
+  private selectedGuest: number | null = null;
+  private guestInfoTimer = 0;
   private readonly raycaster = new THREE.Raycaster();
   private readonly perf = new PerfMonitor();
   private rafId = 0;
@@ -43,7 +50,7 @@ export class Game {
 
   constructor(private readonly container: HTMLElement) {
     this.park = createInitialPark();
-    this.world = new ParkWorld(this.park);
+    this.world = new ParkWorld(this.park, DEFAULT_GUEST_CONFIG.maxGuests);
     this.render = new RenderSystem(container, this.world.extent + 1);
     this.render.scene.add(this.world.root);
 
@@ -64,21 +71,43 @@ export class Game {
       defaultPose: { targetX: 0, targetZ: 0.5, yaw: deg(35), pitch: deg(42), zoom: 1 },
     });
 
-    this.hud = new Hud(container, this.settings, { resetView: () => this.rig.reset() });
+    this.hud = new Hud(container, this.settings, {
+      resetView: () => this.rig.reset(),
+      toggleGuestTest: () => this.setGuestTestMode(!this.guests.testMode),
+    });
 
     // —— 建造系統（資料 → 道路網 → 互動 → 視圖／UI） ——
     this.buildings = new ParkBuildings(map, this.park.entrance, this.state);
     this.network = new RoadNetwork(map, this.park.entrance, this.buildings);
     this.build = new BuildController(this.buildings);
     this.buildUi = new BuildUi(this.hud, this.build, this.buildings, this.network, () => this.state.money);
+    // —— 遊客（沿用同一份道路資料尋路） ——
+    this.guests = new GuestManager(this.buildings, this.network, this.park.entrance, DEFAULT_GUEST_CONFIG, (Date.now() & 0x7fffffff) || 1);
+    this.guests.onCountChange((n) => this.state.setGuests(n));
+    this.guests.subscribe((e) => {
+      if (e.type === 'despawn' && e.guest.id === this.selectedGuest) this.selectGuest(null);
+    });
+    this.buildUi.setGuestSource({
+      testMode: () => this.guests.testMode,
+      canSpawn: () => this.guests.canSpawn(),
+      selected: () => this.guestInfo(),
+      clearSelection: () => this.selectGuest(null),
+    });
+
     this.buildings.subscribe(() => {
       this.network.recompute();
       this.world.buildings.sync(this.buildings, this.network);
+      this.guests.worldChanged();
     });
     this.build.subscribe(() => this.onBuildChanged());
+    let lastMoney = -1;
     this.state.subscribe((s) => {
       this.hud.setStatus(s);
-      this.build.refresh();
+      // 資金變化會影響可負擔項目與預覽；遊客數變化不需重繪建造介面
+      if (s.money !== lastMoney) {
+        lastMoney = s.money;
+        this.build.refresh();
+      }
     });
     this.bindBuildKeys();
 
@@ -139,12 +168,22 @@ export class Game {
     this.buildUi.setSelectedTile(coord ? this.park.map.get(coord.x, coord.z)! : null);
   }
 
-  /** 點擊地圖：建造模式交給 BuildController；一般模式選取設施或地格 */
+  /** 點擊地圖：建造模式交給 BuildController；一般模式選取遊客、設施或地格 */
   private onTap(ndc: THREE.Vector2, pointerType: 'mouse' | 'touch'): void {
     // 觸控沒有游標：清除先前滑鼠留下的游標位置，避免舊的 hover 覆蓋觸控選擇的位置（觸控螢幕筆電、平板＋觸控板）
     if (pointerType === 'touch') this.hoverNdc = null;
     const tile = this.pick(ndc);
     if (this.build.tap(tile, pointerType)) return;
+    // 遊客（以螢幕距離判斷，觸控半徑較大）
+    const rect = this.render.canvas.getBoundingClientRect();
+    const cx = rect.left + ((ndc.x + 1) / 2) * rect.width;
+    const cy = rect.top + ((1 - ndc.y) / 2) * rect.height;
+    const gid = this.world.guests.pick(cx, cy, rect, this.rig.camera, pointerType === 'touch' ? 30 : 20);
+    if (gid !== null) {
+      this.selectGuest(gid);
+      return;
+    }
+    if (this.selectedGuest !== null) this.selectGuest(null, false);
     // 先以射線選取設施模型，再以地格占用判斷（道路、低矮設施）
     this.raycaster.setFromCamera(ndc, this.rig.camera);
     const id = this.world.buildings.pick(this.raycaster) ?? (tile ? this.buildings.occupantAt(tile.x, tile.z)?.id : undefined);
@@ -157,8 +196,42 @@ export class Game {
     this.select(tile);
   }
 
+  /** 選取／取消選取遊客；選取遊客時清除地格與設施選取 */
+  selectGuest(id: number | null, render = true): void {
+    if (id !== null && !this.guests.get(id)) id = null;
+    this.selectedGuest = id;
+    if (id !== null) {
+      if (this.build.state.kind === 'inspect') this.build.cancel();
+      this.selected = null;
+      this.world.selection.set(null);
+      this.buildUi.setSelectedTile(null);
+    } else if (render) this.buildUi.refreshContext();
+  }
+
+  get selectedGuestId(): number | null {
+    return this.selectedGuest;
+  }
+
+  private guestInfo(): GuestInfo | null {
+    const g = this.selectedGuest !== null ? this.guests.get(this.selectedGuest) : undefined;
+    if (!g) return null;
+    const target = g.targetId !== null ? (this.buildings.get(g.targetId)?.def.name ?? '—') : g.state === 'leaving' ? '園區入口（離園）' : g.state === 'waiting' && g.waitPurpose === 'leave' ? '園區入口（離園）' : '—';
+    const note = g.state === 'waiting' ? (g.waitReason === 'stranded' ? '所在道路已拆除，等待修復' : '道路不通，等待修復') : null;
+    return { id: g.id, state: GUEST_STATE_LABELS[g.state], target, visited: g.visited.length, goal: g.visitGoal, note };
+  }
+
+  setGuestTestMode(on: boolean): void {
+    this.guests.setTestMode(on);
+    this.hud.setGuestTest(on);
+    if (on) this.build.announce(this.guests.canSpawn() ? '已開啟遊客測試模式：遊客將由入口進園' : '已開啟遊客測試模式：請以道路連接入口與設施', this.guests.canSpawn() ? 'ok' : 'info');
+    else this.build.announce('已關閉遊客測試模式：停止生成，園內遊客陸續離園', 'info');
+    this.buildUi.refreshContext();
+  }
+
   private onBuildChanged(): void {
     const t = this.build.state;
+    // 進入建造或設施檢視時取消遊客選取
+    if (t.kind !== 'none' && this.selectedGuest !== null) this.selectedGuest = null;
     this.world.buildings.setPreview(this.build.preview());
     this.world.buildings.setHidden(t.kind === 'move' ? t.id : null);
     const inspected = t.kind === 'inspect' ? this.buildings.get(t.id) ?? null : null;
@@ -224,6 +297,16 @@ export class Game {
 
     this.input.update(dt);
     this.rig.update(dt);
+    // 遊客模擬（固定步長）→ 畫面插值
+    this.guests.advance(dt);
+    this.world.guests.update(this.guests.all, this.guests.alpha, dt, this.selectedGuest);
+    if (this.selectedGuest !== null || this.guests.testMode) {
+      this.guestInfoTimer += dt;
+      if (this.guestInfoTimer > 0.16) {
+        this.guestInfoTimer = 0;
+        if (this.build.state.kind === 'none') this.buildUi.refreshContext();
+      }
+    }
     // 鏡頭移動後，游標下方的地格可能改變
     if (this.rig.consumeChanged()) this.hoverDirty = true;
     if (this.hoverDirty) {

@@ -68,6 +68,36 @@ function boot(): void {
       objectCount: () => game.world.buildings.objectCount,
       notice: () => game.build.notice?.text ?? null,
     },
+    /** 遊客系統（測試用） */
+    guests: {
+      testMode: () => game.guests.testMode,
+      setTestMode: (on: boolean) => game.setGuestTestMode(on),
+      canSpawn: () => game.guests.canSpawn(),
+      count: () => game.guests.count,
+      drawn: () => game.world.guests.count,
+      stats: () => ({ ...game.guests.stats, searches: game.guests.pathfinder.stats.searches, cacheHits: game.guests.pathfinder.stats.cacheHits, time: game.guests.time }),
+      list: () =>
+        [...game.guests.all].map((g) => ({
+          id: g.id,
+          state: g.state,
+          x: g.x,
+          z: g.z,
+          targetId: g.targetId,
+          targetTile: g.targetTile,
+          visited: [...g.visited],
+          goal: g.visitGoal,
+          speed: g.speed,
+          waitReason: g.waitReason,
+          enteredAt: g.enteredAt,
+        })),
+      /** 直接推進模擬（固定步長），不受渲染 FPS 影響 */
+      simulate: (seconds: number) => game.guests.simulate(seconds),
+      spawnNow: () => game.guests.spawnNow(),
+      selected: () => game.selectedGuestId,
+      select: (id: number | null) => game.selectGuest(id),
+      /** 遊客在畫面上的位置（CSS 像素） */
+      screenOf: (id: number) => game.world.guests.screenPosition(id, game.render.canvas.getBoundingClientRect(), game.rig.camera),
+    },
   };
 }
 

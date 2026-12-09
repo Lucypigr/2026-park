@@ -21,6 +21,24 @@ const ROTATE_ICON = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19 12
 const isCoarse = () => typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches;
 const isCompact = () => typeof matchMedia === 'function' && matchMedia('(max-width: 640px), (max-height: 500px)').matches;
 
+/** 選取遊客時顯示的資訊 */
+export interface GuestInfo {
+  readonly id: number;
+  readonly state: string;
+  readonly target: string;
+  readonly visited: number;
+  readonly goal: number;
+  readonly note: string | null;
+}
+
+/** 遊客系統提供給介面的資料（由 Game 實作） */
+export interface GuestUiSource {
+  testMode(): boolean;
+  canSpawn(): boolean;
+  selected(): GuestInfo | null;
+  clearSelection(): void;
+}
+
 interface Action {
   id: string;
   label: string;
@@ -53,6 +71,7 @@ export class BuildUi {
   private actionsKey = '';
   private toastKey = '';
   private selectedTile: Tile | null = null;
+  private guestSrc: GuestUiSource | null = null;
 
   constructor(hud: Hud, ctl: BuildController, buildings: ParkBuildings, network: RoadNetwork, money: () => number) {
     this.ctl = ctl;
@@ -101,6 +120,17 @@ export class BuildUi {
     hud.bottomRow.prepend(this.dock);
     hud.root.append(this.toast);
     this.render();
+  }
+
+  setGuestSource(src: GuestUiSource): void {
+    this.guestSrc = src;
+    this.render();
+  }
+
+  /** 只更新情境列（例如選取中的遊客狀態變化），不重建清單 */
+  refreshContext(): void {
+    this.renderContext();
+    this.renderToast();
   }
 
   setSelectedTile(tile: Tile | null): void {
@@ -254,6 +284,12 @@ export class BuildUi {
       this.renderInspect(p, t.confirmDemolish);
       return;
     }
+    // 選取中的遊客
+    const guest = this.guestSrc?.selected() ?? null;
+    if (guest) {
+      this.renderGuest(guest);
+      return;
+    }
     // 一般檢視：地格資訊
     const tile = this.selectedTile;
     this.setActions([]);
@@ -262,10 +298,11 @@ export class BuildUi {
       this.ctxTitle.textContent = '';
       this.meta([]);
       const bad = this.network.disconnectedFacilities.length;
-      this.status(
-        bad ? `⚠ ${bad} 項設施未連接道路` : coarse ? '點選地格查看座標，或從建造選單選擇項目' : '點選地格查看座標，或從下方建造選單選擇項目',
-        bad ? 'warn' : 'info',
-      );
+      const test = this.guestSrc?.testMode() ?? false;
+      if (test && !this.guestSrc!.canSpawn()) this.status('⚠ 遊客測試模式：以道路連接入口與至少一個設施後才會生成遊客', 'warn');
+      else if (bad) this.status(`⚠ ${bad} 項設施未連接道路`, 'warn');
+      else if (test) this.status('遊客測試模式開啟中・點選遊客可查看資訊', 'info');
+      else this.status(coarse ? '點選地格查看座標，或從建造選單選擇項目' : '點選地格查看座標，或從下方建造選單選擇項目', 'info');
       this.ctxStatus.classList.add('tile-hint');
       return;
     }
@@ -278,6 +315,14 @@ export class BuildUi {
     else if (this.buildings.isApron(tile.x, tile.z)) this.status('入口通道：僅能鋪設道路', 'info');
     else if (bad) this.status(`⚠ ${bad} 項設施未連接道路`, 'warn');
     else this.status('', 'info');
+  }
+
+  private renderGuest(g: GuestInfo): void {
+    this.context.dataset.mode = 'guest';
+    this.ctxTitle.textContent = `遊客 #${g.id}`;
+    this.meta([g.state, `已參觀 ${g.visited}／${g.goal}`]);
+    this.status(`目標：${g.target}${g.note ? `・${g.note}` : ''}`, g.note ? 'warn' : 'info');
+    this.setActions([{ id: 'close-guest', label: '關閉', aria: '關閉遊客資訊', run: () => this.guestSrc?.clearSelection() }]);
   }
 
   private facilityStatus(pv: Preview | null, coarse: boolean, moving: boolean): void {

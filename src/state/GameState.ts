@@ -11,7 +11,7 @@ export interface ParkStatus {
 type Listener = (status: ParkStatus) => void;
 
 /**
- * 遊戲狀態容器。M02 起支援建造扣款／拆除退款；時間、遊客與營收於後續里程碑接入。
+ * 遊戲狀態容器。M02 起支援建造扣款／拆除退款；M03 起顯示園內遊客數；時間與營收於後續里程碑接入。
  */
 export class GameState {
   private status: ParkStatus = { money: STARTING_MONEY, day: 1, guests: 0, isOpen: false };
@@ -30,6 +30,12 @@ export class GameState {
     if (!Number.isFinite(amount) || amount < 0 || amount > this.status.money) return false;
     this.update({ money: this.status.money - amount });
     return true;
+  }
+
+  /** 園內遊客數（M03 測試模式；不涉及任何收入或支出） */
+  setGuests(count: number): void {
+    if (count === this.status.guests || !Number.isInteger(count) || count < 0) return;
+    this.update({ guests: count });
   }
 
   credit(amount: number): void {

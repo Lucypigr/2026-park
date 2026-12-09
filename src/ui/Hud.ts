@@ -8,6 +8,7 @@ const ICONS = {
   reset: `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4.5 12a7.5 7.5 0 1 0 2.2-5.3" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><path d="M4 4v4.5h4.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/><circle cx="12" cy="12" r="2" fill="currentColor"/></svg>`,
   perf: `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 20h18M6 16v-4M10.5 16V8M15 16v-6M19.5 16V5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>`,
   help: `<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M9.5 9.5a2.5 2.5 0 1 1 3.4 2.3c-.6.3-.9.8-.9 1.5v.4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/><circle cx="12" cy="16.8" r="1" fill="currentColor"/></svg>`,
+  guests: `<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="6.5" r="2.6" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M4.5 20v-5.2a4.5 4.5 0 0 1 9 0V20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/><circle cx="16.8" cy="8.5" r="2.1" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M15.6 13.2a3.7 3.7 0 0 1 4.9 3.5V20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>`,
   quality: `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l2.6 5.6 6 .7-4.5 4.1 1.2 6L12 16.4 6.7 19.4l1.2-6L3.4 9.3l6-.7z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>`,
 };
 
@@ -20,6 +21,8 @@ export function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string, 
 
 export interface HudActions {
   resetView(): void;
+  /** 切換遊客測試模式（M03；正式營運於 M05 實作） */
+  toggleGuestTest(): void;
 }
 
 /** 繁體中文 HUD：狀態列、地格資訊、工具列、效能面板與操作說明 */
@@ -37,6 +40,7 @@ export class Hud {
   private readonly gridBtn: HTMLButtonElement;
   private readonly perfBtn: HTMLButtonElement;
   private readonly helpBtn: HTMLButtonElement;
+  private readonly guestBtn: HTMLButtonElement;
   private readonly qualityBtns: Record<Quality, HTMLButtonElement>;
 
   constructor(container: HTMLElement, settings: Settings, actions: HudActions) {
@@ -74,6 +78,8 @@ export class Hud {
     };
     this.gridBtn = btn(ICONS.grid, '格線', '顯示／隱藏建造格線', settings.value.showGrid);
     const resetBtn = btn(ICONS.reset, '重置視角', '回到預設視角');
+    this.guestBtn = btn(ICONS.guests, '遊客測試', '遊客測試模式：自動生成遊客（不產生收入，正式營運於後續版本）', false);
+    this.guestBtn.classList.add('guest-test-btn');
     const qualityGroup = el('div', 'quality-group');
     qualityGroup.setAttribute('role', 'group');
     qualityGroup.setAttribute('aria-label', '畫質');
@@ -98,6 +104,7 @@ export class Hud {
     this.gridBtn.addEventListener('click', () => settings.set('showGrid', !settings.value.showGrid));
     this.perfBtn.addEventListener('click', () => settings.set('showPerf', !settings.value.showPerf));
     resetBtn.addEventListener('click', () => actions.resetView());
+    this.guestBtn.addEventListener('click', () => actions.toggleGuestTest());
     this.helpBtn.addEventListener('click', () => this.toggleHelp());
 
     // —— 效能面板 ——
@@ -128,6 +135,10 @@ export class Hud {
            <li>選擇項目後 <b>點選地面</b> 移動預覽，按 <b>確認</b> 建造</li>
            <li>道路：點選 <b>起點</b> 與 <b>終點</b> 後確認</li>
            <li>點選已建造的設施可 <b>移動</b> 或 <b>拆除</b>（拆除需再次確認）</li></ul></div>
+         <div><h3>遊客（測試模式）</h3><ul>
+           <li>按工具列的 <b>遊客測試</b> 開始自動生成遊客（需以道路連接入口與設施）</li>
+           <li><b>點選遊客</b> 查看編號、行為、目標與已參觀數量</li>
+           <li>關閉後停止生成，園內遊客會陸續離園；不產生任何收入</li></ul></div>
        </div>
        <p class="help-note">綠色預覽＝可建造、紅色＝不可建造；藍色箭頭為設施入口，需以道路連接到園區入口。拆除退還 50% 建造費。</p>`,
     );
@@ -147,6 +158,10 @@ export class Hud {
       this.perfPanel.hidden = !s.showPerf;
       for (const q of ['low', 'high'] as Quality[]) this.qualityBtns[q].setAttribute('aria-pressed', String(s.quality === q));
     });
+  }
+
+  setGuestTest(on: boolean): void {
+    this.guestBtn.setAttribute('aria-pressed', String(on));
   }
 
   toggleHelp(force?: boolean): void {
