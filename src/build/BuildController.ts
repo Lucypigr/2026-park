@@ -136,6 +136,7 @@ export class BuildController {
     if (t.kind !== 'inspect') return;
     const p = this.buildings.get(t.id);
     if (!p) return;
+    if (this.blocked(t.id)) return;
     const s = p.def.size;
     // 指標預設在原占地中心，預覽與原位置重合
     const w = p.rot % 2 === 0 ? s.w : s.d;
@@ -147,19 +148,34 @@ export class BuildController {
   requestDemolish(): void {
     const t = this.tool;
     if (t.kind !== 'inspect') return;
+    if (this.blocked(t.id)) return;
     this.tool = { ...t, confirmDemolish: true };
     this.emit();
+  }
+
+  /** 設施暫時無法移動／拆除（例如仍有遊客排隊或搭乘）：顯示原因 */
+  private blocked(id: number): boolean {
+    const why = this.buildings.lockReason(id);
+    if (!why) return false;
+    this.notify(why, 'error');
+    this.emit();
+    return true;
   }
 
   confirmDemolish(): void {
     const t = this.tool;
     if (t.kind !== 'inspect' || !t.confirmDemolish) return;
     const p = this.buildings.get(t.id);
-    this.tool = { kind: 'none' };
     if (p) {
       const r = this.buildings.remove(t.id);
-      if (r.ok) this.notify(`已拆除${p.def.name}，退還 ${fmtMoney(r.refund)}`, 'ok');
-    }
+      if (r.ok) {
+        this.tool = { kind: 'none' };
+        this.notify(`已拆除${p.def.name}，退還 ${fmtMoney(r.refund)}`, 'ok');
+      } else {
+        this.tool = { ...t, confirmDemolish: false };
+        this.notify(r.reason ?? '無法拆除', 'error');
+      }
+    } else this.tool = { kind: 'none' };
     this.emit();
   }
 
@@ -293,11 +309,15 @@ export class BuildController {
       return false;
     }
     if (t.kind === 'move') {
+      // 移動期間有遊客進入設施：維持原位置並回到設施資訊
       const r = this.buildings.move(t.id, pv.x, pv.z, pv.rot);
       if (r.ok) {
         this.tool = { kind: 'inspect', id: t.id, confirmDemolish: false };
         this.notify('已移動設施', 'ok');
-      } else this.notify(r.reason ?? '無法移動', 'error');
+      } else {
+        if (this.buildings.lockReason(t.id)) this.tool = { kind: 'inspect', id: t.id, confirmDemolish: false };
+        this.notify(r.reason ?? '無法移動', 'error');
+      }
       this.emit();
       return r.ok;
     }

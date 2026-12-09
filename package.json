@@ -12,7 +12,7 @@
     "typecheck": "tsc --noEmit",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
-    "test:e2e": "node tests/e2e.mjs && node tests/e2e-build.mjs --skip-build && node tests/e2e-guests.mjs --skip-build",
+    "test:e2e": "node tests/e2e.mjs && node tests/e2e-build.mjs --skip-build && node tests/e2e-guests.mjs --skip-build && node tests/e2e-rides.mjs --skip-build",
     "test:unit": "node --import ./tests/register-ts.mjs --test tests/unit/*.test.ts",
     "test:e2e:build": "node tests/e2e-build.mjs"
   },

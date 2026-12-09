@@ -2,20 +2,28 @@ import type { TileCoord } from '../map/GridMap';
 
 /**
  * 遊客行為狀態（有限狀態機）：
- *  entering → choosing → walking → visiting → choosing … → leaving → （離園移除）
+ *  entering → choosing → walking →（遊樂設施）queuing → boarding → riding → exiting-ride → choosing …
+ *                               →（其他設施）visiting → choosing … → leaving → （離園移除）
  *  任何移動中的狀態在路徑失效且無替代方案時 → waiting，道路修復後恢復，超時則清除。
- * M04 會在 visiting 之前插入排隊／搭乘等狀態。
+ *  queuing／boarding／riding／exiting-ride 由 rides/RideSystem 控制（設施內移動），其餘由 GuestManager 控制。
  */
-export type GuestState = 'entering' | 'choosing' | 'walking' | 'visiting' | 'leaving' | 'waiting';
+export type GuestState = 'entering' | 'choosing' | 'walking' | 'visiting' | 'queuing' | 'boarding' | 'riding' | 'exiting-ride' | 'leaving' | 'waiting';
 
 export const GUEST_STATE_LABELS: Record<GuestState, string> = {
   entering: '進入園區',
   choosing: '選擇目的地',
   walking: '前往設施',
   visiting: '參觀中',
+  queuing: '排隊中',
+  boarding: '登乘中',
+  riding: '搭乘中',
+  'exiting-ride': '離開設施',
   leaving: '返回入口離園',
   waiting: '等待道路',
 };
+
+/** 設施內的狀態（由 RideSystem 控制） */
+export const RIDE_STATES: ReadonlySet<GuestState> = new Set(['queuing', 'boarding', 'riding', 'exiting-ride']);
 
 /** 移動路線上的點（地格座標系的浮點位置；地格中心 = x + 0.5）。tile 為該點所在的道路格索引（入口外的閘道點為 -1） */
 export interface Waypoint {
@@ -78,6 +86,26 @@ export interface Guest {
   readonly lane: number;
   /** 目前是否在移動（動畫用） */
   moving: boolean;
+  // —— M04：設施營運 ——
+  /** 剩餘金錢（入園時隨機 $100–200；只在登乘確認時扣除） */
+  money: number;
+  /** 已花費的金額（交易一致性檢查用） */
+  spent: number;
+  /** 已完成搭乘的遊樂設施次數 */
+  ridesTaken: number;
+  /** 目前所在的遊樂設施（排隊、登乘、搭乘、離開設施中）；null＝在道路上 */
+  rideId: number | null;
+  /** 排隊線上的位置（沿排隊路線的距離）與已排隊秒數 */
+  queueS: number;
+  queueTime: number;
+  /** 座位（-1＝尚未分配） */
+  seat: number;
+  /** 已完成付款的設施營運輪次（同一輪只收費一次） */
+  ticket: string | null;
+  /** 剛離開的設施：站在設施邊緣、尚未踏上道路時記錄（受困時由此恢復） */
+  exitFrom: number | null;
+  /** 暫時不選擇的設施（離開隊伍後的冷卻；設施 id → 模擬時間） */
+  readonly avoid: Map<number, number>;
 }
 
 export const tileIndex = (width: number, x: number, z: number) => z * width + x;

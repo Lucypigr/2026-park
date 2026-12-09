@@ -1,0 +1,701 @@
+import { accessTiles, rotatedSize } from '../build/footprint';
+import type { ParkBuildings, Placement, Wallet } from '../build/ParkBuildings';
+import type { Guest, Waypoint } from '../guests/Guest';
+import { Ledger } from './Ledger';
+import { DEFAULT_RIDE_RULES, isRideDef, RIDE_SPECS, type RideRules, type RideSpec, type RideStatus } from './rideConfig';
+import {
+  boardTail,
+  carouselCenter,
+  carouselOmega,
+  exitHead,
+  FERRIS_STEP,
+  ferrisRunAngle,
+  layoutFor,
+  loadingCabin,
+  localToTile,
+  pirateSwing,
+  polyLength,
+  polyPoint,
+  polySlice,
+  seatCount,
+  seatPose,
+  tileToLocal,
+  type Pt,
+  type RideLayout,
+  type RideModel,
+  type SeatPose,
+} from './rideGeometry';
+
+/** 遊客離開設施的原因 */
+export type ReleaseReason = 'done' | 'timeout' | 'full' | 'no-money' | 'closed' | 'disconnected' | 'leave' | 'removed' | 'resume';
+
+/** 設施不接受遊客的原因 */
+export type Unavailable = 'closed' | 'disconnected' | 'full' | 'no-money';
+
+/** RideSystem 需要的外部功能（由 GuestManager 實作） */
+export interface RideHost {
+  readonly time: number;
+  isWalkable(x: number, z: number): boolean;
+  index(x: number, z: number): number;
+  /** 設施入口道路是否與園區入口連通 */
+  isConnected(p: Placement): boolean;
+  /** 遊客已走到設施邊緣、交回道路系統；outTile 為可踏上的道路格索引（-1＝無可用道路，受困等待） */
+  released(g: Guest, ride: Ride, reason: ReleaseReason, outTile: number): void;
+  /** 登乘付款成功 */
+  paid(g: Guest, ride: Ride, amount: number): void;
+}
+
+type Side = 'entrance' | 'exit';
+
+interface ExitInfo {
+  side: Side;
+  reason: ReleaseReason;
+  delay: number;
+  switched: boolean;
+}
+
+/** 單一遊樂設施的營運資料（每座設施獨立） */
+export interface Ride {
+  readonly id: number;
+  readonly placement: Placement;
+  readonly model: RideModel;
+  readonly spec: RideSpec;
+  readonly layout: RideLayout;
+  /** 玩家設定：開放／停止營運 */
+  open: boolean;
+  /** 入口道路是否連通園區入口 */
+  connected: boolean;
+  phase: Exclude<RideStatus, 'closed'>;
+  /** 排隊佇列（先到先搭乘） */
+  readonly queue: Guest[];
+  /** 已付款、正走向座位的遊客 */
+  readonly boarders: Guest[];
+  /** 座位（null＝空位）；整批登乘的設施在付款時即保留座位 */
+  readonly seats: (Guest | null)[];
+  /** 在設施內走向邊緣的遊客（下乘或退出隊伍） */
+  readonly exiting: Set<Guest>;
+  /** 本輪下乘、尚未離開平台的遊客 */
+  readonly unloading: Set<Guest>;
+  /** 目前階段經過秒數 */
+  timer: number;
+  admitCooldown: number;
+  admissionClosed: boolean;
+  actionCooldown: number;
+  /** 動畫值：旋轉木馬／摩天輪為累積角度，海盜船為擺角；prevAnim 供畫面插值 */
+  anim: number;
+  prevAnim: number;
+  runBase: number;
+  indexFrom: number;
+  indexTo: number;
+  indexT: number;
+  /** 營運輪次（同一輪只收費一次） */
+  cycle: number;
+  /** 累計接待人數與搭乘收入 */
+  served: number;
+  revenue: number;
+  /** 快取：占地中心、旋轉、排隊路線長度 */
+  center: Pt;
+  rot: number;
+  geoKey: string;
+  queueLength: number;
+}
+
+const smooth = (t: number) => t * t * (3 - 2 * t);
+
+/**
+ * 遊樂設施營運（不依賴 Three.js，固定步長，由 GuestManager.step 呼叫）。
+ *  營運循環：等待遊客 → 登乘（第一位登乘後最多等 5 秒、滿員提前）→ 運轉 → 下乘 → 等待下一批。
+ *  排隊為 FIFO；付款在登乘確認時進行（確認座位與金錢 → 扣款 → 入帳 → 記錄），同一輪只收一次。
+ *  設施內的遊客移動（排隊前進、走向座位、下乘離開）也在此處理。
+ */
+export class RideSystem {
+  readonly rules: RideRules;
+  readonly ledger = new Ledger();
+  private readonly host: RideHost;
+  private readonly wallet: Wallet;
+  private readonly rides = new Map<number, Ride>();
+  private readonly exitInfo = new Map<Guest, ExitInfo>();
+  private readonly pose: SeatPose = { x: 0, y: 0, z: 0, yaw: 0, roll: 0, straddle: false };
+
+  constructor(host: RideHost, wallet: Wallet, rules: RideRules = DEFAULT_RIDE_RULES) {
+    this.host = host;
+    this.wallet = wallet;
+    this.rules = rules;
+  }
+
+  // —— 查詢 ——
+
+  get all(): IterableIterator<Ride> {
+    return this.rides.values();
+  }
+
+  get(id: number): Ride | undefined {
+    return this.rides.get(id);
+  }
+
+  isRide(p: Placement): boolean {
+    return isRideDef(p.def.id);
+  }
+
+  /** 對外顯示的營運狀態 */
+  status(r: Ride): RideStatus {
+    return r.phase === 'idle' && !r.open ? 'closed' : r.phase;
+  }
+
+  accepting(r: Ride): boolean {
+    return r.open && r.connected;
+  }
+
+  riders(r: Ride): number {
+    let n = 0;
+    for (const g of r.seats) if (g && g.state === 'riding') n++;
+    return n;
+  }
+
+  /** 本輪已確認登乘（已付款）的人數 */
+  admitted(r: Ride): number {
+    return r.boarders.length + this.riders(r);
+  }
+
+  /** 本輪剩餘秒數：運轉中為營運剩餘時間，登乘中為收集搭乘者的剩餘時間 */
+  remaining(r: Ride): number | null {
+    if (r.phase === 'running') return Math.max(0, r.spec.duration - r.timer);
+    if (r.phase === 'boarding' && !r.admissionClosed) return Math.max(0, this.rules.boardWindow - r.timer);
+    return null;
+  }
+
+  /** 設施內的遊客數（排隊、登乘、搭乘、下乘中）；大於 0 時禁止移動與拆除 */
+  occupancy(id: number): number {
+    const r = this.rides.get(id);
+    if (!r) return 0;
+    const set = new Set<Guest>([...r.queue, ...r.boarders, ...r.exiting]);
+    for (const g of r.seats) if (g) set.add(g);
+    return set.size;
+  }
+
+  /** 遊客是否可以選擇此設施；可以時回傳 null */
+  unavailable(id: number, g: Guest): Unavailable | null {
+    const r = this.rides.get(id);
+    if (!r || !r.open) return 'closed';
+    if (!r.connected) return 'disconnected';
+    if (r.queue.length >= r.spec.queueMax) return 'full';
+    if (g.money < r.spec.price) return 'no-money';
+    return null;
+  }
+
+  // —— 資料同步 ——
+
+  /** 建造資料變更：新增／移除設施紀錄、更新位置，並重新判斷道路連通 */
+  sync(buildings: ParkBuildings): void {
+    const seen = new Set<number>();
+    for (const p of buildings.all) {
+      if (!isRideDef(p.def.id)) continue;
+      seen.add(p.id);
+      let r = this.rides.get(p.id);
+      if (!r) {
+        r = this.create(p);
+        this.rides.set(p.id, r);
+      }
+      this.updateGeometry(r);
+    }
+    for (const [id, r] of this.rides) {
+      if (seen.has(id)) continue;
+      // 有遊客時禁止拆除；若仍發生（防呆），讓遊客停在原地等待道路系統處理
+      for (const g of [...r.queue, ...r.boarders, ...r.exiting, ...r.seats]) if (g) this.drop(r, g, 'removed', -1);
+      this.rides.delete(id);
+    }
+    this.refreshConnectivity();
+  }
+
+  /** 道路網變更後：更新連通狀態；失去連通的設施讓尚未登乘的遊客退出隊伍 */
+  refreshConnectivity(): void {
+    for (const r of this.rides.values()) {
+      r.connected = this.host.isConnected(r.placement);
+      if (!this.accepting(r)) this.kickQueue(r, r.open ? 'disconnected' : 'closed');
+    }
+  }
+
+  private create(p: Placement): Ride {
+    const model = p.def.id as RideModel;
+    const layout = layoutFor(model)!;
+    return {
+      id: p.id,
+      placement: p,
+      model,
+      spec: RIDE_SPECS[p.def.id],
+      layout,
+      open: true,
+      connected: false,
+      phase: 'idle',
+      queue: [],
+      boarders: [],
+      seats: new Array(seatCount(model)).fill(null),
+      exiting: new Set(),
+      unloading: new Set(),
+      timer: 0,
+      admitCooldown: 0,
+      admissionClosed: false,
+      actionCooldown: 0,
+      anim: 0,
+      prevAnim: 0,
+      runBase: 0,
+      indexFrom: 0,
+      indexTo: 0,
+      indexT: -1,
+      cycle: 0,
+      served: 0,
+      revenue: 0,
+      center: { x: 0, z: 0 },
+      rot: 0,
+      geoKey: '',
+      queueLength: polyLength(layout.queue),
+    };
+  }
+
+  private updateGeometry(r: Ride): void {
+    const p = r.placement;
+    const key = `${p.x},${p.z},${p.rot}`;
+    if (key === r.geoKey) return;
+    r.geoKey = key;
+    const s = rotatedSize(p.def, p.rot);
+    r.center = { x: p.x + s.w / 2, z: p.z + s.d / 2 };
+    r.rot = p.rot;
+  }
+
+  // —— 控制 ——
+
+  /** 開放／停止營運。停止後不再接受新遊客，已登乘者完成本輪後下乘 */
+  setOpen(id: number, open: boolean): boolean {
+    const r = this.rides.get(id);
+    if (!r) return false;
+    r.open = open;
+    if (!open) this.kickQueue(r, 'closed');
+    return true;
+  }
+
+  /** 遊客抵達設施入口：加入排隊（FIFO）。不符合條件時回傳原因 */
+  join(id: number, g: Guest): Unavailable | null {
+    const why = this.unavailable(id, g);
+    if (why) return why;
+    const r = this.rides.get(id)!;
+    if (g.rideId !== null || r.queue.includes(g)) return 'full';
+    r.queue.push(g);
+    g.rideId = r.id;
+    g.state = 'queuing';
+    g.stateTime = 0;
+    g.queueS = 0;
+    g.queueTime = 0;
+    g.seat = -1;
+    g.tile = -1;
+    g.nextTile = -1;
+    g.exitFrom = null;
+    // 先從入口道路格走到設施入口邊緣，再沿排隊線前進
+    g.route = [this.wp(r, r.layout.queue[0])];
+    g.routeIndex = 0;
+    return null;
+  }
+
+  /** 讓排隊中的遊客離開隊伍（例如關閉遊客測試模式） */
+  dequeue(g: Guest, reason: ReleaseReason): void {
+    const r = g.rideId !== null ? this.rides.get(g.rideId) : undefined;
+    if (r && g.state === 'queuing') this.kick(r, g, reason);
+  }
+
+  /** 移除遊客的所有設施紀錄（遊客被清除時） */
+  forget(g: Guest): void {
+    const id = g.rideId ?? g.exitFrom;
+    const r = id !== null ? this.rides.get(id) : undefined;
+    if (r) {
+      remove(r.queue, g);
+      remove(r.boarders, g);
+      for (let i = 0; i < r.seats.length; i++) if (r.seats[i] === g) r.seats[i] = null;
+      r.exiting.delete(g);
+      r.unloading.delete(g);
+    }
+    this.exitInfo.delete(g);
+    g.rideId = null;
+  }
+
+  /**
+   * 站在設施邊緣受困的遊客（道路變更後）：同側道路恢復時回傳該道路格；
+   * 只有另一側（入口／出口）可通行時，沿占地內側走道走過去並回傳 -2；都不通時回傳 -1。
+   */
+  resume(g: Guest): number {
+    const r = g.exitFrom !== null ? this.rides.get(g.exitFrom) : undefined;
+    if (!r) return -1;
+    const local = tileToLocal(r.center, r.rot, { x: g.x, z: g.z });
+    const de = Math.hypot(local.x - r.layout.queue[0].x, local.z - r.layout.queue[0].z);
+    const exitEdge = r.layout.exit[r.layout.exit.length - 1];
+    const dx = Math.hypot(local.x - exitEdge.x, local.z - exitEdge.z);
+    const side: Side = de <= dx ? 'entrance' : 'exit';
+    const near = this.sideTile(r, side);
+    if (near >= 0) return near;
+    const other: Side = side === 'entrance' ? 'exit' : 'entrance';
+    if (this.sideTile(r, other) < 0) return -1;
+    g.rideId = r.id;
+    g.state = 'exiting-ride';
+    g.stateTime = 0;
+    g.route = this.walkway(r, side, other);
+    g.routeIndex = 0;
+    r.exiting.add(g);
+    this.exitInfo.set(g, { side: other, reason: 'resume', delay: 0, switched: true });
+    return -2;
+  }
+
+  // —— 模擬 ——
+
+  step(dt: number): void {
+    for (const r of this.rides.values()) {
+      r.prevAnim = r.anim;
+      this.updateRide(r, dt);
+    }
+    for (const r of this.rides.values()) this.moveGuests(r, dt);
+  }
+
+  private updateRide(r: Ride, dt: number): void {
+    const accepting = this.accepting(r);
+    if (!accepting && r.queue.length) this.kickQueue(r, r.open ? 'disconnected' : 'closed');
+    switch (r.phase) {
+      case 'idle':
+        // 沒有遊客時不運轉；第一位成功登乘（付款）後開始收集搭乘者
+        if (accepting && r.queue.length) {
+          r.cycle++;
+          if (this.admit(r)) {
+            r.phase = 'boarding';
+            r.timer = 0;
+            r.admitCooldown = this.rules.admitInterval;
+            r.admissionClosed = false;
+          }
+        }
+        break;
+      case 'boarding': {
+        r.timer += dt;
+        r.admitCooldown -= dt;
+        if (!r.admissionClosed) {
+          if (!accepting || r.timer >= this.rules.boardWindow || this.admitted(r) >= r.spec.capacity) r.admissionClosed = true;
+          else if (r.admitCooldown <= 0 && r.queue.length && this.admit(r)) r.admitCooldown = this.rules.admitInterval;
+        }
+        if (r.layout.load === 'index') this.indexBoard(r, dt);
+        if (r.admissionClosed && r.boarders.length === 0 && r.indexT < 0) {
+          if (this.riders(r) > 0) {
+            r.phase = 'running';
+            r.timer = 0;
+            r.runBase = r.anim;
+          } else r.phase = 'idle';
+        }
+        break;
+      }
+      case 'running': {
+        r.timer += dt;
+        const d = r.spec.duration;
+        const t = Math.min(r.timer, d);
+        if (r.model === 'carousel') r.anim += carouselOmega(t, d) * dt;
+        else if (r.model === 'ferris-wheel') r.anim = r.runBase + ferrisRunAngle(t / d);
+        else r.anim = pirateSwing(t, d);
+        if (r.timer >= d) {
+          if (r.model === 'ferris-wheel') r.anim = r.runBase + Math.PI * 2;
+          else if (r.model === 'pirate-ship') r.anim = 0;
+          r.phase = 'unloading';
+          r.timer = 0;
+          r.actionCooldown = 0;
+          if (r.layout.load === 'group') {
+            let k = 0;
+            for (let i = 0; i < r.seats.length; i++) if (r.seats[i]) this.releaseSeat(r, i, k++ * this.rules.unloadStagger);
+          }
+        }
+        break;
+      }
+      case 'unloading':
+        r.timer += dt;
+        if (r.layout.load === 'index') this.indexUnload(r, dt);
+        if (this.riders(r) === 0 && r.unloading.size === 0 && r.indexT < 0 && r.timer >= this.rules.unloadMin) r.phase = 'idle';
+        break;
+    }
+  }
+
+  /**
+   * 登乘確認（交易）：確認座位仍有效 → 確認金錢足夠 → 扣除遊客金錢 → 增加園區資金 → 記錄設施收入與接待人數。
+   * 任一條件不符都不收費；同一位遊客同一輪只收一次。
+   */
+  private admit(r: Ride): boolean {
+    const g = r.queue[0];
+    if (!g || g.state !== 'queuing' || g.rideId !== r.id) return false;
+    if (this.admitted(r) >= r.spec.capacity) return false;
+    let seat = -1;
+    if (r.layout.load === 'group') {
+      seat = this.freeSeat(r);
+      if (seat < 0) return false;
+    }
+    const price = r.spec.price;
+    const ticket = `${r.id}:${r.cycle}`;
+    if (g.ticket === ticket) return false;
+    if (!Number.isFinite(g.money) || g.money < price) {
+      this.kick(r, g, 'no-money');
+      return false;
+    }
+    g.money -= price;
+    g.spent += price;
+    this.wallet.credit(price);
+    r.revenue += price;
+    r.served++;
+    this.ledger.record({ time: this.host.time, kind: 'ride-fare', amount: price, guestId: g.id, facilityId: r.id });
+    g.ticket = ticket;
+    r.queue.shift();
+    r.boarders.push(g);
+    if (seat >= 0) {
+      r.seats[seat] = g;
+      g.seat = seat;
+    }
+    // 走完剩下的排隊線 → 登乘點 →（旋轉木馬）座位
+    const pts: Pt[] = [];
+    const approaching = g.routeIndex < g.route.length;
+    if (approaching) pts.push(r.layout.queue[0]);
+    pts.push(...polySlice(r.layout.queue, approaching ? 0 : g.queueS, r.queueLength), ...r.layout.board);
+    if (seat >= 0) pts.push(...boardTail(r.model, seat, r.anim));
+    g.route = pts.map((p) => this.wp(r, p));
+    g.routeIndex = 0;
+    g.state = 'boarding';
+    g.stateTime = 0;
+    this.host.paid(g, r, price);
+    return true;
+  }
+
+  private freeSeat(r: Ride): number {
+    if (r.model !== 'carousel') return r.seats.indexOf(null);
+    // 旋轉木馬：選最靠近登乘點的空木馬
+    const c = carouselCenter();
+    const b = r.layout.board[r.layout.board.length - 1];
+    const ab = Math.atan2(b.z - c.z, b.x - c.x);
+    let best = -1;
+    let bestD = Infinity;
+    for (let i = 0; i < r.seats.length; i++) {
+      if (r.seats[i]) continue;
+      const p = seatPose('carousel', i, r.anim, this.pose);
+      let d = Math.atan2(p.z - c.z, p.x - c.x) - ab;
+      d = Math.abs(Math.atan2(Math.sin(d), Math.cos(d)));
+      if (d < bestD) {
+        bestD = d;
+        best = i;
+      }
+    }
+    return best;
+  }
+
+  /** 摩天輪登乘：到達登乘平台的遊客依序坐進最下方的車廂；車廂有人時先轉一格 */
+  private indexBoard(r: Ride, dt: number): void {
+    if (this.tickIndex(r, dt)) return;
+    const g = r.boarders.find((b) => b.routeIndex >= b.route.length);
+    if (!g) return;
+    const c = loadingCabin(r.anim);
+    if (r.seats[c]) {
+      this.startIndex(r, 1);
+      return;
+    }
+    r.seats[c] = g;
+    g.seat = c;
+    remove(r.boarders, g);
+    this.seatGuest(g);
+  }
+
+  /** 摩天輪下乘：最下方車廂的乘客下車後倒轉一格，直到所有乘客下車 */
+  private indexUnload(r: Ride, dt: number): void {
+    if (this.tickIndex(r, dt)) return;
+    r.actionCooldown -= dt;
+    if (r.actionCooldown > 0) return;
+    const c = loadingCabin(r.anim);
+    if (r.seats[c]) {
+      this.releaseSeat(r, c, 0);
+      r.actionCooldown = this.rules.indexStep;
+    } else if (this.riders(r) > 0) this.startIndex(r, -1);
+  }
+
+  private startIndex(r: Ride, dir: number): void {
+    r.indexFrom = r.anim;
+    r.indexTo = r.anim + dir * FERRIS_STEP;
+    r.indexT = 0;
+  }
+
+  /** 推進摩天輪轉格動畫；轉動中回傳 true */
+  private tickIndex(r: Ride, dt: number): boolean {
+    if (r.indexT < 0) return false;
+    r.indexT += dt;
+    const t = Math.min(1, r.indexT / this.rules.indexStep);
+    r.anim = r.indexFrom + (r.indexTo - r.indexFrom) * smooth(t);
+    if (t >= 1) {
+      r.anim = r.indexTo;
+      r.indexT = -1;
+    }
+    return true;
+  }
+
+  private seatGuest(g: Guest): void {
+    g.state = 'riding';
+    g.stateTime = 0;
+    g.moving = false;
+    g.route = [];
+    g.routeIndex = 0;
+  }
+
+  /** 乘客離開座位，沿出口動線走出設施 */
+  private releaseSeat(r: Ride, i: number, delay: number): void {
+    const g = r.seats[i];
+    if (!g) return;
+    r.seats[i] = null;
+    const pts = [...exitHead(r.model, i, r.anim), ...r.layout.exit];
+    const route = pts.map((p) => this.wp(r, p));
+    g.x = g.prevX = route[0].x;
+    g.z = g.prevZ = route[0].z;
+    g.route = route;
+    g.routeIndex = 1;
+    g.seat = -1;
+    g.state = 'exiting-ride';
+    g.stateTime = 0;
+    r.unloading.add(g);
+    r.exiting.add(g);
+    this.exitInfo.set(g, { side: 'exit', reason: 'done', delay, switched: false });
+  }
+
+  private kickQueue(r: Ride, reason: ReleaseReason): void {
+    for (const g of [...r.queue]) this.kick(r, g, reason);
+  }
+
+  /** 離開隊伍：沿排隊線退回設施入口，再交回道路系統（排隊期間不收費） */
+  private kick(r: Ride, g: Guest, reason: ReleaseReason): void {
+    remove(r.queue, g);
+    const pts = g.routeIndex < g.route.length ? [r.layout.queue[0]] : polySlice(r.layout.queue, g.queueS, 0);
+    g.route = pts.map((p) => this.wp(r, p));
+    g.routeIndex = 0;
+    g.state = 'exiting-ride';
+    g.stateTime = 0;
+    r.exiting.add(g);
+    this.exitInfo.set(g, { side: 'entrance', reason, delay: 0, switched: false });
+  }
+
+  private moveGuests(r: Ride, dt: number): void {
+    const timeouts: Guest[] = [];
+    // 排隊：先走到入口邊緣，再沿排隊線前進到自己的位置
+    for (let k = 0; k < r.queue.length; k++) {
+      const g = r.queue[k];
+      g.queueTime += dt;
+      if (g.queueTime >= this.rules.queueTimeout) timeouts.push(g);
+      if (g.routeIndex < g.route.length) {
+        this.walk(g, dt, 1);
+        continue;
+      }
+      const target = Math.max(0, r.queueLength - k * r.layout.spacing);
+      if (g.queueS < target - 1e-6) {
+        g.queueS = Math.min(target, g.queueS + g.speed * 0.7 * dt);
+        g.moving = true;
+      } else g.moving = false;
+      const p = this.tile(r, polyPoint(r.layout.queue, g.queueS));
+      g.x = p.x;
+      g.z = p.z;
+    }
+    for (const g of timeouts) this.kick(r, g, 'timeout');
+    // 走向座位（整批登乘：到達即坐下；摩天輪：在平台等待車廂）
+    for (const g of [...r.boarders]) {
+      if (!this.walk(g, dt, 0.85)) continue;
+      if (r.layout.load === 'group') {
+        remove(r.boarders, g);
+        this.seatGuest(g);
+      } else g.moving = false;
+    }
+    // 下乘／退出隊伍：走到設施邊緣
+    for (const g of [...r.exiting]) {
+      const info = this.exitInfo.get(g);
+      if (info && info.delay > 0) {
+        info.delay -= dt;
+        g.moving = false;
+        continue;
+      }
+      if (this.walk(g, dt, 0.85)) this.finishExit(r, g);
+    }
+  }
+
+  /** 到達設施邊緣：交回道路系統（該側道路不通時改走另一側；都不通則受困等待） */
+  private finishExit(r: Ride, g: Guest): void {
+    const info = this.exitInfo.get(g) ?? { side: 'exit' as Side, reason: 'done' as ReleaseReason, delay: 0, switched: false };
+    const tile = this.sideTile(r, info.side);
+    if (tile < 0 && !info.switched) {
+      const other: Side = info.side === 'entrance' ? 'exit' : 'entrance';
+      if (this.sideTile(r, other) >= 0) {
+        g.route = this.walkway(r, info.side, other);
+        g.routeIndex = 0;
+        info.side = other;
+        info.switched = true;
+        this.exitInfo.set(g, info);
+        return;
+      }
+    }
+    this.drop(r, g, info.reason, tile);
+  }
+
+  private drop(r: Ride, g: Guest, reason: ReleaseReason, tile: number): void {
+    remove(r.queue, g);
+    remove(r.boarders, g);
+    for (let i = 0; i < r.seats.length; i++) if (r.seats[i] === g) r.seats[i] = null;
+    r.exiting.delete(g);
+    r.unloading.delete(g);
+    this.exitInfo.delete(g);
+    g.rideId = null;
+    g.seat = -1;
+    g.moving = false;
+    this.host.released(g, r, reason, tile);
+  }
+
+  /** 設施入口／出口外側的道路格索引（不可通行時 -1） */
+  private sideTile(r: Ride, side: Side): number {
+    const p = r.placement;
+    const a = accessTiles(p.def, p.x, p.z, p.rot).find((t) => t.kind === side);
+    if (!a || !this.host.isWalkable(a.tile.x, a.tile.z)) return -1;
+    return this.host.index(a.tile.x, a.tile.z);
+  }
+
+  /** 占地前緣內側走道：從一側邊緣走到另一側邊緣 */
+  private walkway(r: Ride, from: Side, to: Side): Waypoint[] {
+    const L = r.layout;
+    const edge = (s: Side) => (s === 'entrance' ? L.queue[0] : L.exit[L.exit.length - 1]);
+    const a = edge(from);
+    const b = edge(to);
+    return [{ x: a.x, z: L.frontZ }, { x: b.x, z: L.frontZ }, b].map((p) => this.wp(r, p));
+  }
+
+  private walk(g: Guest, dt: number, speedFactor: number): boolean {
+    let rest = g.speed * speedFactor * dt;
+    let moved = false;
+    while (g.routeIndex < g.route.length) {
+      const wp = g.route[g.routeIndex];
+      const dx = wp.x - g.x;
+      const dz = wp.z - g.z;
+      const d = Math.hypot(dx, dz);
+      if (d <= rest) {
+        g.x = wp.x;
+        g.z = wp.z;
+        rest -= d;
+        moved = moved || d > 0;
+        g.routeIndex++;
+      } else {
+        g.x += (dx / d) * rest;
+        g.z += (dz / d) * rest;
+        g.moving = true;
+        return false;
+      }
+    }
+    g.moving = moved;
+    return true;
+  }
+
+  private tile(r: Ride, p: Pt): Pt {
+    return localToTile(r.center, r.rot, p);
+  }
+
+  private wp(r: Ride, p: Pt): Waypoint {
+    const t = this.tile(r, p);
+    return { x: t.x, z: t.z, tile: -1 };
+  }
+}
+
+function remove<T>(arr: T[], item: T): void {
+  const i = arr.indexOf(item);
+  if (i >= 0) arr.splice(i, 1);
+}

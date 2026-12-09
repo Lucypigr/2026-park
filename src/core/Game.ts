@@ -13,9 +13,15 @@ import { PerfMonitor } from '../render/PerfMonitor';
 import { RenderSystem } from '../render/RenderSystem';
 import { GameState } from '../state/GameState';
 import { Settings } from '../state/Settings';
-import { BuildUi, type GuestInfo } from '../ui/BuildUi';
+import { fmtMoney } from '../build/ParkBuildings';
+import { RIDE_STATUS_LABELS } from '../rides/rideConfig';
+import { BuildUi, type GuestInfo, type RideInfo } from '../ui/BuildUi';
+
+/** 搭乘中遊客顯示的設施階段 */
+const GUEST_RIDE_PHASE: Partial<Record<string, string>> = { boarding: '等待開動', running: '運轉中', unloading: '下乘中' };
 import { Hud } from '../ui/Hud';
 import { ParkWorld } from '../world/ParkWorld';
+import { RidePoses } from '../world/RidePoses';
 
 /**
  * 遊戲主體：串接地圖資料、渲染、鏡頭、輸入與 UI。
@@ -36,6 +42,7 @@ export class Game {
   readonly buildUi: BuildUi;
   /** 遊客模擬（與渲染分離，固定步長） */
   readonly guests: GuestManager;
+  private readonly ridePoses: RidePoses;
   private selectedGuest: number | null = null;
   private guestInfoTimer = 0;
   private readonly raycaster = new THREE.Raycaster();
@@ -83,6 +90,7 @@ export class Game {
     this.buildUi = new BuildUi(this.hud, this.build, this.buildings, this.network, () => this.state.money);
     // —— 遊客（沿用同一份道路資料尋路） ——
     this.guests = new GuestManager(this.buildings, this.network, this.park.entrance, DEFAULT_GUEST_CONFIG, (Date.now() & 0x7fffffff) || 1);
+    this.ridePoses = new RidePoses(map, this.guests.rides);
     this.guests.onCountChange((n) => this.state.setGuests(n));
     this.guests.subscribe((e) => {
       if (e.type === 'despawn' && e.guest.id === this.selectedGuest) this.selectGuest(null);
@@ -92,6 +100,15 @@ export class Game {
       canSpawn: () => this.guests.canSpawn(),
       selected: () => this.guestInfo(),
       clearSelection: () => this.selectGuest(null),
+    });
+    this.buildUi.setRideSource({
+      info: (id) => this.rideInfo(id),
+      setOpen: (id, open) => {
+        if (!this.guests.setRideOpen(id, open)) return;
+        const name = this.buildings.get(id)?.def.name ?? '設施';
+        this.build.announce(open ? `${name}已開放營運` : `${name}已停止營運：不接受新遊客，搭乘中遊客完成本輪後離開`, open ? 'ok' : 'info');
+        this.buildUi.refreshContext();
+      },
     });
 
     this.buildings.subscribe(() => {
@@ -212,12 +229,45 @@ export class Game {
     return this.selectedGuest;
   }
 
+  private rideInfo(id: number): RideInfo | null {
+    const rs = this.guests.rides;
+    const r = rs.get(id);
+    if (!r) return null;
+    const st = rs.status(r);
+    return {
+      open: r.open,
+      status: RIDE_STATUS_LABELS[st],
+      statusKey: st,
+      price: r.spec.price,
+      queue: r.queue.length,
+      queueMax: r.spec.queueMax,
+      riders: rs.riders(r),
+      capacity: r.spec.capacity,
+      remaining: rs.remaining(r),
+      served: r.served,
+      revenue: r.revenue,
+      connected: r.connected,
+      lock: this.guests.lockReason(id),
+    };
+  }
+
   private guestInfo(): GuestInfo | null {
     const g = this.selectedGuest !== null ? this.guests.get(this.selectedGuest) : undefined;
     if (!g) return null;
     const target = g.targetId !== null ? (this.buildings.get(g.targetId)?.def.name ?? '—') : g.state === 'leaving' ? '園區入口（離園）' : g.state === 'waiting' && g.waitPurpose === 'leave' ? '園區入口（離園）' : '—';
     const note = g.state === 'waiting' ? (g.waitReason === 'stranded' ? '所在道路已拆除，等待修復' : '道路不通，等待修復') : null;
-    return { id: g.id, state: GUEST_STATE_LABELS[g.state], target, visited: g.visited.length, goal: g.visitGoal, note };
+    let ride: string | null = null;
+    const r = g.rideId !== null ? this.guests.rides.get(g.rideId) : undefined;
+    if (r) {
+      const name = r.placement.def.name;
+      if (g.state === 'queuing') {
+        const k = r.queue.indexOf(g);
+        ride = `${name}・排隊第 ${k + 1} 位（共 ${r.queue.length} 人），已等候 ${Math.floor(g.queueTime)} 秒`;
+      } else if (g.state === 'boarding') ride = `${name}・已付款 ${fmtMoney(r.spec.price)}，前往座位`;
+      else if (g.state === 'riding') ride = `${name}・搭乘中（${GUEST_RIDE_PHASE[this.guests.rides.status(r)] ?? '等待開動'}）`;
+      else if (g.state === 'exiting-ride') ride = `${name}・離開設施`;
+    }
+    return { id: g.id, state: GUEST_STATE_LABELS[g.state], target, visited: g.visited.length, goal: g.visitGoal, note, money: g.money, ridesTaken: g.ridesTaken, ride };
   }
 
   setGuestTestMode(on: boolean): void {
@@ -299,12 +349,16 @@ export class Game {
     this.rig.update(dt);
     // 遊客模擬（固定步長）→ 畫面插值
     this.guests.advance(dt);
-    this.world.guests.update(this.guests.all, this.guests.alpha, dt, this.selectedGuest);
-    if (this.selectedGuest !== null || this.guests.testMode) {
+    this.world.buildings.animateRides(this.guests.rides.all, this.guests.alpha);
+    this.world.guests.update(this.guests.all, this.guests.alpha, dt, this.selectedGuest, this.ridePoses);
+    // 情境列即時更新：選取中的遊客、測試模式提示、選取中的遊樂設施營運資料
+    const bt = this.build.state;
+    const rideOpen = bt.kind === 'inspect' && !bt.confirmDemolish && this.guests.rides.get(bt.id) !== undefined;
+    if (this.selectedGuest !== null || this.guests.testMode || rideOpen) {
       this.guestInfoTimer += dt;
       if (this.guestInfoTimer > 0.16) {
         this.guestInfoTimer = 0;
-        if (this.build.state.kind === 'none') this.buildUi.refreshContext();
+        if (bt.kind === 'none' || rideOpen) this.buildUi.refreshContext();
       }
     }
     // 鏡頭移動後，游標下方的地格可能改變

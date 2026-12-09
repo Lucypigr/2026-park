@@ -3,15 +3,20 @@ import { accessTiles } from '../build/footprint';
 import type { ParkBuildings, Placement } from '../build/ParkBuildings';
 import type { TileCoord } from '../map/GridMap';
 import type { EntranceArea } from '../map/parkLayout';
-import type { Guest, GuestState, WaitReason, Waypoint } from './Guest';
+import { DEFAULT_RIDE_RULES, type RideRules } from '../rides/rideConfig';
+import { RideSystem, type ReleaseReason, type Ride } from '../rides/RideSystem';
+import { RIDE_STATES, type Guest, type GuestState, type WaitReason, type Waypoint } from './Guest';
 import { createRng, DEFAULT_GUEST_CONFIG, type GuestConfig } from './guestConfig';
 import { Pathfinder, type WalkGraph } from './Pathfinder';
 
-/** 遊客事件（M04 可藉此接入排隊、搭乘與付費） */
+/** 遊客事件 */
 export type GuestEvent =
   | { type: 'spawn'; guest: Guest }
   | { type: 'arrive'; guest: Guest; placement: Placement }
   | { type: 'visit-end'; guest: Guest; placement: Placement }
+  | { type: 'fare'; guest: Guest; placement: Placement; amount: number }
+  | { type: 'ride-end'; guest: Guest; placement: Placement }
+  | { type: 'leave-ride'; guest: Guest; placement: Placement; reason: ReleaseReason }
   | { type: 'despawn'; guest: Guest; reason: 'left' | 'timeout' | 'blocked' };
 
 /** 入口閘道三條通道的中心 x（相對入口中心，與入口模型的驗票閘道欄杆對齊） */
@@ -46,14 +51,67 @@ export class GuestManager {
   private readonly countListeners = new Set<(count: number) => void>();
   private lastCount = 0;
   readonly stats = { spawned: 0, left: 0, timedOut: 0, blocked: 0, rechecks: 0, replans: 0 };
+  /** 遊樂設施營運（排隊、登乘、運轉、下乘、收費） */
+  readonly rides: RideSystem;
 
-  constructor(buildings: ParkBuildings, graph: WalkGraph, entrance: EntranceArea, config: GuestConfig = DEFAULT_GUEST_CONFIG, seed = 20261209) {
+  constructor(
+    buildings: ParkBuildings,
+    graph: WalkGraph,
+    entrance: EntranceArea,
+    config: GuestConfig = DEFAULT_GUEST_CONFIG,
+    seed = 20261209,
+    rideRules: RideRules = DEFAULT_RIDE_RULES,
+  ) {
     this.buildings = buildings;
     this.graph = graph;
     this.entrance = entrance;
     this.config = config;
     this.rng = createRng(seed);
     this.pathfinder = new Pathfinder(graph);
+    const pf = this.pathfinder;
+    const clock = () => this.simTime;
+    this.rides = new RideSystem(
+      {
+        get time() {
+          return clock();
+        },
+        isWalkable: (x, z) => pf.isWalkable(x, z),
+        index: (x, z) => pf.index(x, z),
+        isConnected: (p) => this.facilityReachable(p),
+        released: (g, r, reason, tile) => this.onRideRelease(g, r, reason, tile),
+        paid: (g, r, amount) => this.emit({ type: 'fare', guest: g, placement: r.placement, amount }),
+      },
+      buildings.wallet,
+      rideRules,
+    );
+    // 設施內仍有遊客時禁止移動或拆除
+    buildings.setGuard((p) => this.lockReason(p.id));
+    this.rides.sync(buildings);
+  }
+
+  /** 設施內有遊客（排隊、登乘、搭乘、下乘中或剛離開仍站在設施邊緣）時，不可移動或拆除的原因 */
+  lockReason(id: number): string | null {
+    const p = this.buildings.get(id);
+    if (!p) return null;
+    let n = this.rides.occupancy(id);
+    for (const g of this.guests.values()) if (g.exitFrom === id && g.rideId === null) n++;
+    if (n === 0) return null;
+    return `${p.def.name}內仍有 ${n} 位遊客（排隊／搭乘中），請先停止營運並等待遊客離開`;
+  }
+
+  /** 開放／停止設施營運；前往該設施的遊客會重新選擇目標 */
+  setRideOpen(id: number, open: boolean): boolean {
+    if (!this.rides.setOpen(id, open)) return false;
+    this.worldChanged();
+    return true;
+  }
+
+  /** 設施入口道路是否與園區入口連通 */
+  private facilityReachable(p: Placement): boolean {
+    const t = this.targetOf(p);
+    if (!t) return false;
+    const entry = this.pathfinder.componentOf(this.entrance.x0, this.entrance.z0);
+    return entry !== 0 && this.pathfinder.componentOf(t.tile.x, t.tile.z) === entry;
   }
 
   // —— 查詢 ——
@@ -118,12 +176,16 @@ export class GuestManager {
       for (const g of this.guests.values()) {
         if (g.state === 'walking' || g.state === 'choosing') this.leave(g);
         else if (g.state === 'waiting') g.waitPurpose = 'leave';
+        // 尚未登乘者退出隊伍並離園；已登乘（已付款）者完成本輪後離園
+        else if (g.state === 'queuing') this.rides.dequeue(g, 'leave');
       }
     }
   }
 
   /** 道路或設施變更後呼叫（RoadNetwork 已重新計算） */
   worldChanged(): void {
+    // 設施紀錄與連通（失去連通的設施讓尚未登乘者退出隊伍）
+    this.rides.sync(this.buildings);
     for (const g of this.guests.values()) {
       // 正在走向的道路格被拆除：立即處理，絕不走進已拆除的道路
       if (g.nextTile >= 0 && !this.pathfinder.isWalkableIndex(g.nextTile) && (g.state === 'walking' || g.state === 'leaving')) {
@@ -179,8 +241,10 @@ export class GuestManager {
     for (const g of this.guests.values()) {
       g.prevX = g.x;
       g.prevZ = g.z;
-      this.updateGuest(g, dt);
     }
+    // 設施營運與設施內移動（與遊客相同的模擬時間）
+    this.rides.step(dt);
+    for (const g of this.guests.values()) this.updateGuest(g, dt);
     if (this.guests.size !== this.lastCount) {
       this.lastCount = this.guests.size;
       for (const l of this.countListeners) l(this.lastCount);
@@ -222,7 +286,19 @@ export class GuestManager {
       look: Math.floor(this.rng() * 0x7fffffff),
       lane: this.rng(),
       moving: true,
+      money: 0,
+      spent: 0,
+      ridesTaken: 0,
+      rideId: null,
+      queueS: 0,
+      queueTime: 0,
+      seat: -1,
+      ticket: null,
+      exitFrom: null,
+      avoid: new Map(),
     };
+    const rr = this.rides.rules;
+    g.money = rr.guestMoneyMin + Math.floor(this.rng() * (rr.guestMoneyMax - rr.guestMoneyMin + 1));
     this.guests.set(g.id, g);
     this.stats.spawned++;
     this.emit({ type: 'spawn', guest: g });
@@ -243,6 +319,8 @@ export class GuestManager {
 
   private updateGuest(g: Guest, dt: number): void {
     g.stateTime += dt;
+    // 設施內（排隊、登乘、搭乘、離開設施）由 RideSystem 處理
+    if (RIDE_STATES.has(g.state)) return;
     switch (g.state) {
       case 'entering':
         if (this.move(g, dt)) {
@@ -297,7 +375,11 @@ export class GuestManager {
         g.z = wp.z;
         remaining -= d;
         moved = moved || d > 0;
-        if (wp.tile >= 0) g.tile = wp.tile;
+        if (wp.tile >= 0) {
+          g.tile = wp.tile;
+          // 已從設施邊緣踏上道路
+          g.exitFrom = null;
+        }
         g.nextTile = -1;
         g.routeIndex++;
       } else {
@@ -345,6 +427,13 @@ export class GuestManager {
     const options: { p: Placement; tile: TileCoord; dir: number; w: number }[] = [];
     for (const p of this.visitables()) {
       if (g.visited.includes(p.id)) continue;
+      const until = g.avoid.get(p.id);
+      if (until !== undefined) {
+        if (until > this.simTime) continue;
+        g.avoid.delete(p.id);
+      }
+      // 遊樂設施：開放、連通、有排隊空間、金錢足夠
+      if (this.rides.isRide(p) && this.rides.unavailable(p.id, g)) continue;
       const t = this.targetOf(p);
       if (!t || !this.pathfinder.canReach(from, t.tile)) continue;
       options.push({ p, tile: t.tile, dir: t.dir, w: p.def.category === 'ride' ? this.config.rideWeight : 1 });
@@ -379,6 +468,19 @@ export class GuestManager {
       this.choose(g);
       return;
     }
+    if (this.rides.isRide(p)) {
+      // 加入排隊；滿員、停止營運、未連通或金錢不足時重新選擇
+      const why = this.rides.join(p.id, g);
+      if (why) {
+        if (why === 'full') g.avoid.set(p.id, this.simTime + this.rides.rules.avoidCooldown);
+        this.think(g);
+        return;
+      }
+      g.waitTime = 0;
+      g.waitReason = null;
+      this.emit({ type: 'arrive', guest: g, placement: p });
+      return;
+    }
     this.setState(g, 'visiting');
     const c = this.config;
     g.duration = c.visitMin + this.rng() * (c.visitMax - c.visitMin);
@@ -394,6 +496,35 @@ export class GuestManager {
     g.targetId = null;
     g.targetTile = null;
     if (!this.test || g.visited.length >= g.visitGoal) this.leave(g);
+    else this.think(g);
+  }
+
+  /** RideSystem 交回遊客：已走到設施邊緣（下乘完成或離開隊伍） */
+  private onRideRelease(g: Guest, r: Ride, reason: ReleaseReason, outTile: number): void {
+    if (reason === 'done') {
+      g.visited.push(r.id);
+      g.ridesTaken++;
+      this.emit({ type: 'ride-end', guest: g, placement: r.placement });
+    } else if (reason !== 'resume') {
+      if (reason !== 'leave' && reason !== 'removed') g.avoid.set(r.id, this.simTime + this.rides.rules.avoidCooldown);
+      this.emit({ type: 'leave-ride', guest: g, placement: r.placement, reason });
+    }
+    g.exitFrom = r.id;
+    g.targetId = null;
+    g.targetTile = null;
+    g.route = [];
+    g.routeIndex = 0;
+    g.nextTile = -1;
+    g.tile = outTile >= 0 ? outTile : -1;
+    g.waitTime = 0;
+    g.waitReason = null;
+    const done = !this.test || reason === 'leave' || g.visited.length >= g.visitGoal;
+    if (outTile < 0) {
+      // 設施出入口的道路都不通：停在設施邊緣等待道路修復（M03 受困機制）
+      this.wait(g, 'stranded', done ? 'leave' : 'visit');
+      return;
+    }
+    if (done) this.leave(g);
     else this.think(g);
   }
 
@@ -464,6 +595,9 @@ export class GuestManager {
   private despawn(g: Guest, reason: 'left' | 'timeout' | 'blocked'): void {
     if (!this.guests.delete(g.id)) return;
     this.queued.delete(g.id);
+    // 同步清除排隊、座位等設施紀錄
+    this.rides.forget(g);
+    g.exitFrom = null;
     if (reason === 'left') this.stats.left++;
     else if (reason === 'timeout') this.stats.timedOut++;
     else this.stats.blocked++;
@@ -500,6 +634,16 @@ export class GuestManager {
         break;
       case 'waiting':
         if (g.waitRevision === this.graph.revision) break;
+        if (this.anchor(g) < 0 && g.exitFrom !== null) {
+          // 站在設施邊緣：出入口道路恢復後由該處踏上道路
+          const t = this.rides.resume(g);
+          if (t === -2) break;
+          if (t < 0) {
+            g.waitRevision = this.graph.revision;
+            break;
+          }
+          g.tile = t;
+        }
         if (this.anchor(g) < 0) {
           // 所在位置已被建築占用：無法恢復，清除
           const t = this.tileAt(g);
@@ -520,6 +664,10 @@ export class GuestManager {
     if (g.targetId === null || !g.targetTile) return false;
     const p = this.buildings.get(g.targetId);
     const t = p ? this.targetOf(p) : null;
+    if (p && this.rides.isRide(p)) {
+      const r = this.rides.get(p.id);
+      if (!r || !this.rides.accepting(r)) return false;
+    }
     return !!t && t.tile.x === g.targetTile.x && t.tile.z === g.targetTile.z;
   }
 

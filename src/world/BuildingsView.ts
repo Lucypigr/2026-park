@@ -6,7 +6,9 @@ import { accessTiles, DIR_VECTORS, rotatedSize, type Rotation } from '../build/f
 import type { ParkBuildings, Placement } from '../build/ParkBuildings';
 import type { RoadNetwork } from '../build/RoadNetwork';
 import type { GridMap, TileCoord } from '../map/GridMap';
+import type { RideModel } from '../rides/rideGeometry';
 import { FacilityModelLibrary } from './facilities/FacilityModels';
+import { applyRideAnim, findRideParts, type RideParts } from './facilities/RideAnimator';
 import { createFacilityMaterials, type FacilityMaterials } from './facilities/facilityMaterials';
 import { StaticBatcher, worldPlane } from './StaticBatcher';
 
@@ -110,6 +112,14 @@ function warningTexture(): THREE.Texture {
   return t;
 }
 
+/** 動畫所需的最少資料（由 RideSystem 的 Ride 提供） */
+export interface RideAnimSource {
+  readonly id: number;
+  readonly model: RideModel;
+  readonly anim: number;
+  readonly prevAnim: number;
+}
+
 /**
  * 建築物視圖：依 ParkBuildings 資料同步 3D 模型、道路網格、預覽與提示。
  * 只讀取建造資料，不修改任何遊戲狀態。
@@ -120,7 +130,7 @@ export class BuildingsView {
   private readonly lib: MaterialLibrary;
   private readonly fm: FacilityMaterials;
   private readonly models: FacilityModelLibrary;
-  private readonly objects = new Map<number, { obj: THREE.Object3D; key: string }>();
+  private readonly objects = new Map<number, { obj: THREE.Object3D; key: string; parts?: RideParts }>();
   private readonly warnings = new Map<number, THREE.Sprite>();
   private readonly warningMat: THREE.SpriteMaterial;
   private pathMesh: THREE.Group | null = null;
@@ -396,6 +406,19 @@ export class BuildingsView {
     let o: THREE.Object3D | null = hit?.object ?? null;
     while (o && o.userData.placementId === undefined) o = o.parent;
     return o ? (o.userData.placementId as number) : null;
+  }
+
+  /**
+   * 遊樂設施動畫（每幀）：以模擬層 anim 的插值套用到可動部件。
+   * 只在數值改變時更新矩陣，停止中的設施沒有額外負擔。
+   */
+  animateRides(rides: Iterable<RideAnimSource>, alpha: number): void {
+    for (const r of rides) {
+      const e = this.objects.get(r.id);
+      if (!e) continue;
+      e.parts ??= findRideParts(e.obj, r.model);
+      applyRideAnim(e.parts, r.prevAnim + (r.anim - r.prevAnim) * alpha);
+    }
   }
 
   /** 統計：目前場景中的設施模型數 */

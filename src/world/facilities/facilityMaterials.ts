@@ -21,6 +21,8 @@ export interface FacilityMaterials {
   stripeRed: THREE.MeshStandardMaterial;
   stripeTeal: THREE.MeshStandardMaterial;
   canopyRed: THREE.MeshStandardMaterial;
+  /** 摩天輪車廂外殼（白色底，以實例顏色上色） */
+  cabinShell: THREE.MeshStandardMaterial;
   dispose(): void;
 }
 
@@ -51,6 +53,7 @@ export function createFacilityMaterials(): FacilityMaterials {
     stripeRed: std({ map: stripeRedTex, roughness: 0.8, side: THREE.DoubleSide }),
     stripeTeal: std({ map: stripeTealTex, roughness: 0.8, side: THREE.DoubleSide }),
     canopyRed: std({ map: canopyTex, roughness: 0.75, side: THREE.DoubleSide }),
+    cabinShell: std({ color: '#ffffff', roughness: 0.55, metalness: 0.1, side: THREE.DoubleSide }),
   };
   return {
     ...mats,

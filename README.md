@@ -3,7 +3,7 @@
 寫實微縮模型風（Realistic Diorama）的遊樂園沙盒建造與經營模擬遊戲。Three.js + TypeScript + Vite，純前端網頁遊戲，支援 PC 與手機瀏覽器。
 
 - 線上試玩（GitHub Pages）：<https://lucypigr.github.io/2026-park/>
-- 開發進度：見 [`PLAN.md`](./PLAN.md)（目前完成 **M03：遊客 AI 與尋路**）
+- 開發進度：見 [`PLAN.md`](./PLAN.md)（目前完成 **M04：排隊、搭乘與設施營運**）
 - 專案規則：見 [`CLAUDE.md`](./CLAUDE.md)
 
 ## 需求
@@ -17,8 +17,8 @@ npm run dev         # 開發伺服器（http://localhost:5173/，區網裝置可
 npm run typecheck   # TypeScript 型別檢查
 npm run build       # 型別檢查 + production build，輸出到 dist/
 npm run preview     # 本機預覽 production build（http://localhost:4173/）
-npm run test:unit   # 建造資料、資金、道路連通、A* 尋路、遊客行為單元測試（Node 內建 test runner，無額外套件）
-npm run test:e2e    # Playwright 瀏覽器驗收測試（M01 場景操作 + M02 建造流程 + M03 遊客，見下方）
+npm run test:unit   # 建造資料、資金、道路連通、A* 尋路、遊客行為、設施營運與收費單元測試（Node 內建 test runner，無額外套件）
+npm run test:e2e    # Playwright 瀏覽器驗收測試（M01 場景操作 + M02 建造流程 + M03 遊客 + M04 設施營運，見下方）
 ```
 
 ### 瀏覽器測試
@@ -28,9 +28,10 @@ npm run test:e2e    # Playwright 瀏覽器驗收測試（M01 場景操作 + M02 
 3. `tests/e2e.mjs`（M01）：以 Chromium 執行桌面（1280×800）、iPhone 13 直向／橫向、Pixel 7 的操作測試，檢查選取、平移、旋轉、縮放、UI 不穿透、排版、執行錯誤及 404；
 4. `tests/e2e-build.mjs`（M02）：桌面滑鼠／鍵盤與手機觸控（直向／橫向）的建造流程——預覽、旋轉、確認、無效位置、資金不足、拖曳鋪路、連通警告、移動、拆除確認與退款、誤觸防護、排版。
 
-5. `tests/e2e-guests.mjs`（M03）：遊客測試模式開關、空園區不生成、HUD 人數、遊客只走道路、點選遊客資訊、建造模式不被干擾、拆路／修復、關閉後全部離園、資金不變、10／25／50 位遊客效能（FPS、Draw Calls、Triangles）。
+5. `tests/e2e-guests.mjs`（M03）：遊客測試模式開關、空園區不生成、HUD 人數、遊客只走道路、點選遊客資訊、建造模式不被干擾、拆路／修復、關閉後全部離園、資金變化等於票價收入、10／25／50 位遊客效能（FPS、Draw Calls、Triangles）。
+6. `tests/e2e-rides.mjs`（M04）：設施營運面板（點選模型開啟、即時更新）、空設施不運轉、三項設施同時營運、資金＝交易紀錄＝設施收入、金錢不足不收費、運轉中停止營運、有遊客時禁止移動／拆除、入口道路拆除與修復、頁面隱藏不產生收入、關閉測試模式、遊客＋設施同時運作效能、搭乘近景截圖。
 
-截圖輸出到 `screenshots/`（建造相關為 `build-*.png`、遊客為 `guests-*.png`）。只跑建造測試：`npm run test:e2e:build`。
+截圖輸出到 `screenshots/`（建造相關為 `build-*.png`、遊客為 `guests-*.png`、設施營運為 `rides-*.png`）。只跑建造測試：`npm run test:e2e:build`。
 
 首次在新環境執行前需安裝瀏覽器：`npx playwright install chromium`。
 手機情境為裝置模擬，**不等同真機測試**。
@@ -84,6 +85,20 @@ npm run test:e2e    # Playwright 瀏覽器驗收測試（M01 場景操作 + M02 
 - 關閉後停止生成，園內遊客正常離園。測試模式不產生收入或支出，只用來驗證尋路與行為，未來由正式營運系統取代。
 - 數值設定集中在 `src/guests/guestConfig.ts`。
 
+### 排隊、搭乘與設施營運（M04）
+遊客測試模式中，遊客會前往遊樂設施排隊、在登乘時付款並搭乘，票價計入園區資金。
+
+| 設施 | 容量 | 運轉時間 | 排隊上限 | 票價 |
+| --- | --- | --- | --- | --- |
+| 旋轉木馬 | 12 人 | 15 秒 | 24 人 | $15 |
+| 摩天輪 | 16 人 | 25 秒 | 32 人 | $25 |
+| 海盜船 | 12 人 | 20 秒 | 24 人 | $20 |
+
+- 點選遊樂設施：營運面板顯示狀態、票價、排隊、搭乘、本輪剩餘時間、累計接待與收入、道路連接；可「停止營運／開放營運」。停止營運後不接受新遊客，搭乘中遊客完成本輪後離開。
+- 設施內仍有遊客（排隊、登乘、搭乘、下乘）時不可移動或拆除：先停止營運，等遊客離開即可。
+- 第一位遊客登乘後最多等 5 秒即開動（滿員提前），沒有遊客時不運轉；排隊先到先搭，超過 30 秒會離開改去其他設施；金額不足的遊客不會被收費。
+- 遊客資訊另顯示剩餘金額、搭乘次數、排隊名次或搭乘狀態。數值集中在 `src/rides/rideConfig.ts`；每筆票價寫入交易紀錄（`src/rides/Ledger.ts`）。
+
 ## 部署到 GitHub Pages
 Workflow：[`.github/workflows/deploy.yml`](./.github/workflows/deploy.yml)
 
@@ -105,10 +120,11 @@ src/
   map/       格線地圖資料（與渲染分離）
   build/     建造資料表、占地／旋轉、放置驗證與資金、道路連通、建造互動狀態機（不依賴 Three.js）
   guests/    遊客資料、A* 尋路、行為狀態機與固定步長模擬（不依賴 Three.js）
+  rides/     設施營運：營運數值、排隊／登乘／運轉／下乘狀態機、座位幾何、付款與交易紀錄（不依賴 Three.js）
   camera/    正交斜俯視鏡頭
   input/     滑鼠／觸控／鍵盤輸入
   render/    Renderer、光照、畫質、效能統計
-  world/     場景模型（地形、圍籬、入口、景觀、格線、高亮、已建造設施與預覽、遊客人偶）
+  world/     場景模型（地形、圍籬、入口、景觀、格線、高亮、已建造設施與預覽、設施動畫、遊客人偶與座位姿勢）
   art/       程式生成貼圖、材質庫、雜訊
   state/     遊戲狀態與介面設定
   ui/        HUD、建造選單與樣式

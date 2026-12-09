@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import type { Guest } from '../guests/Guest';
 import type { GridMap } from '../map/GridMap';
+import type { RidePoseSource } from './RidePoses';
 
 /**
  * 遊客外觀與動畫（純視覺，邏輯不得讀取此處狀態）。
@@ -8,6 +9,7 @@ import type { GridMap } from '../map/GridMap';
  *  - 步行動畫：依實際移動距離擺動手腳並輕微上下起伏；停下時回到站姿。
  *  - 朝向行進方向（平滑轉向）、沿道路右側偏移（每位遊客不同），參觀時面向設施。
  *  - 位置在兩個模擬步之間插值，畫面不會逐格跳動。
+ *  - 搭乘中：依設施座位姿勢就座（騎木馬跨坐、坐車廂／船椅屈膝）並隨設施移動；上下座位以短暫過渡銜接。
  */
 
 /** 人偶總高約 0.56 格（約 1.7 公尺，1 格 ≈ 3 公尺） */
@@ -16,6 +18,7 @@ const HIP_Y = 0.27;
 const SHOULDER_Y = 0.455;
 const STRIDE = 0.55; // 每個步行週期前進距離（格）
 const TURN_RATE = 9; // 弧度／秒
+const SEAT_BLEND = 0.45; // 上下座位過渡秒數
 
 // 自然、低飽和的衣著配色
 const SHIRTS = ['#3f5a7a', '#e8e1d3', '#b5563f', '#7d8f69', '#d0a243', '#5b7f95', '#f2efe8', '#c97c6a', '#6c5b7b', '#2f4b3c', '#9c6644', '#d8c3a5'];
@@ -31,6 +34,15 @@ interface AnimState {
   oz: number;
   lastX: number;
   lastZ: number;
+  /** 0 = 行走、1 = 就座 */
+  mode: 0 | 1;
+  /** 切換過渡進度（1 = 完成） */
+  blend: number;
+  straddle: boolean;
+  readonly fromPos: THREE.Vector3;
+  readonly fromQuat: THREE.Quaternion;
+  readonly pos: THREE.Vector3;
+  readonly quat: THREE.Quaternion;
 }
 
 export class GuestsView {
@@ -56,11 +68,13 @@ export class GuestsView {
   private readonly mBase = new THREE.Matrix4();
   private readonly mPart = new THREE.Matrix4();
   private readonly mTmp = new THREE.Matrix4();
-  private readonly q = new THREE.Quaternion();
   private readonly v = new THREE.Vector3();
   private readonly s = new THREE.Vector3(SCALE, SCALE, SCALE);
   private readonly color = new THREE.Color();
   private readonly yAxis = new THREE.Vector3(0, 1, 0);
+  private readonly tPos = new THREE.Vector3();
+  private readonly tQuat = new THREE.Quaternion();
+  private readonly hip = new THREE.Vector3();
 
   constructor(map: GridMap, capacity: number, gateZ: number) {
     this.map = map;
@@ -118,7 +132,7 @@ export class GuestsView {
    * @param alpha 模擬插值係數
    * @param dt 本影格經過秒數（動畫用）
    */
-  update(guests: Iterable<Guest>, alpha: number, dt: number, selectedId: number | null): void {
+  update(guests: Iterable<Guest>, alpha: number, dt: number, selectedId: number | null, poses: RidePoseSource | null = null): void {
     const map = this.map;
     let i = 0;
     const seen = new Set<number>();
@@ -130,61 +144,120 @@ export class GuestsView {
       const tz = g.prevZ + (g.z - g.prevZ) * alpha;
       let a = this.anim.get(g.id);
       if (!a) {
-        a = { phase: (g.look % 100) / 16, walk: 0, heading: Math.PI, ox: 0, oz: 0, lastX: tx, lastZ: tz };
+        a = {
+          phase: (g.look % 100) / 16,
+          walk: 0,
+          heading: Math.PI,
+          ox: 0,
+          oz: 0,
+          lastX: tx,
+          lastZ: tz,
+          mode: 0,
+          blend: 1,
+          straddle: false,
+          fromPos: new THREE.Vector3(),
+          fromQuat: new THREE.Quaternion(),
+          pos: new THREE.Vector3(map.minX + tx * map.tileSize, 0, map.minZ + tz * map.tileSize),
+          quat: new THREE.Quaternion(),
+        };
         this.anim.set(g.id, a);
       }
-      // 朝向：移動方向，或參觀時面向設施
-      const mx = tx - a.lastX;
-      const mz = tz - a.lastZ;
-      const dist = Math.hypot(mx, mz);
-      let target = a.heading;
-      if (dist > 1e-4) target = Math.atan2(mx, mz);
-      else if (g.state === 'visiting') target = Math.atan2([0, 1, 0, -1][g.faceDir], [-1, 0, 1, 0][g.faceDir]);
-      let dh = target - a.heading;
-      dh = Math.atan2(Math.sin(dh), Math.cos(dh));
-      a.heading += Math.sign(dh) * Math.min(Math.abs(dh), TURN_RATE * dt);
-      a.lastX = tx;
-      a.lastZ = tz;
-      // 步行動畫
-      const moving = dist > 1e-4 && g.moving;
-      a.walk += ((moving ? 1 : 0) - a.walk) * Math.min(1, dt * 8);
-      a.phase += (dist / STRIDE) * Math.PI * 2;
-
-      // 道路內側偏移：沿行進方向的右側；參觀時往設施靠近並左右散開
-      const rx = -Math.cos(a.heading);
-      const rz = Math.sin(a.heading);
-      let wantX = 0;
-      let wantZ = 0;
-      if (g.state === 'visiting') {
-        const fx = [0, 1, 0, -1][g.faceDir];
-        const fz = [-1, 0, 1, 0][g.faceDir];
-        const spread = (g.lane - 0.5) * 0.5;
-        wantX = fx * 0.28 + -fz * spread;
-        wantZ = fz * 0.28 + fx * spread;
-      } else if (tz < this.gateZ) {
-        const off = 0.08 + g.lane * 0.24;
-        wantX = rx * off;
-        wantZ = rz * off;
+      // 就座姿勢（搭乘中）；切換行走／就座時記錄起點做短暫過渡
+      const seated = poses ? poses.seat(g, alpha, this.tPos, this.tQuat) : null;
+      const mode = seated ? 1 : 0;
+      if (mode !== a.mode) {
+        a.mode = mode;
+        a.blend = 0;
+        a.fromPos.copy(a.pos);
+        a.fromQuat.copy(a.quat);
+        if (seated) a.straddle = seated.straddle;
+        else {
+          // 下座：沿用目前朝向，避免原地轉圈
+          this.v.set(0, 0, 1).applyQuaternion(a.quat);
+          a.heading = Math.atan2(this.v.x, this.v.z);
+          a.ox = a.oz = 0;
+        }
+        a.lastX = tx;
+        a.lastZ = tz;
       }
-      const k = Math.min(1, dt * 5);
-      a.ox += (wantX - a.ox) * k;
-      a.oz += (wantZ - a.oz) * k;
+      a.blend = Math.min(1, a.blend + dt / SEAT_BLEND);
+      const inRide = g.rideId !== null || g.exitFrom !== null;
 
-      const wx = map.minX + (tx + a.ox) * map.tileSize;
-      const wz = map.minZ + (tz + a.oz) * map.tileSize;
-      const swing = Math.sin(a.phase) * 0.55 * a.walk;
-      const bob = Math.abs(Math.cos(a.phase)) * 0.014 * a.walk;
+      let swing = 0;
+      let bob = 0;
+      if (!seated) {
+        // 朝向：移動方向，或參觀時面向設施
+        const mx = tx - a.lastX;
+        const mz = tz - a.lastZ;
+        const dist = Math.hypot(mx, mz);
+        let target = a.heading;
+        if (dist > 1e-4) target = Math.atan2(mx, mz);
+        else if (g.state === 'visiting') target = Math.atan2([0, 1, 0, -1][g.faceDir], [-1, 0, 1, 0][g.faceDir]);
+        let dh = target - a.heading;
+        dh = Math.atan2(Math.sin(dh), Math.cos(dh));
+        a.heading += Math.sign(dh) * Math.min(Math.abs(dh), TURN_RATE * dt);
+        a.lastX = tx;
+        a.lastZ = tz;
+        // 步行動畫
+        const moving = dist > 1e-4 && g.moving;
+        a.walk += ((moving ? 1 : 0) - a.walk) * Math.min(1, dt * 8);
+        a.phase += (dist / STRIDE) * Math.PI * 2;
 
-      this.q.setFromAxisAngle(this.yAxis, a.heading);
-      this.mBase.compose(this.v.set(wx, bob, wz), this.q, this.s);
+        // 道路內側偏移：沿行進方向的右側；參觀時往設施靠近並左右散開；設施內（排隊、登乘、下乘）沿設施路線不偏移
+        const rx = -Math.cos(a.heading);
+        const rz = Math.sin(a.heading);
+        let wantX = 0;
+        let wantZ = 0;
+        if (g.state === 'visiting') {
+          const fx = [0, 1, 0, -1][g.faceDir];
+          const fz = [-1, 0, 1, 0][g.faceDir];
+          const spread = (g.lane - 0.5) * 0.5;
+          wantX = fx * 0.28 + -fz * spread;
+          wantZ = fz * 0.28 + fx * spread;
+        } else if (!inRide && tz < this.gateZ) {
+          const off = 0.08 + g.lane * 0.24;
+          wantX = rx * off;
+          wantZ = rz * off;
+        }
+        const k = Math.min(1, dt * 5);
+        a.ox += (wantX - a.ox) * k;
+        a.oz += (wantZ - a.oz) * k;
+        swing = Math.sin(a.phase) * 0.55 * a.walk;
+        bob = Math.abs(Math.cos(a.phase)) * 0.014 * a.walk;
+        const ground = inRide && poses ? poses.groundY(g, tx + a.ox, tz + a.oz) : 0;
+        this.tPos.set(map.minX + (tx + a.ox) * map.tileSize, ground + bob, map.minZ + (tz + a.oz) * map.tileSize);
+        this.tQuat.setFromAxisAngle(this.yAxis, a.heading);
+      } else {
+        a.walk = 0;
+        // 座位點為臀部位置：人偶原點（腳底）沿身體向下偏移
+        this.hip.set(0, HIP_Y * SCALE, 0).applyQuaternion(this.tQuat);
+        this.tPos.sub(this.hip);
+      }
+      if (a.blend < 1) {
+        const e = a.blend * a.blend * (3 - 2 * a.blend);
+        a.pos.lerpVectors(a.fromPos, this.tPos, e);
+        a.pos.y += Math.sin(Math.PI * e) * 0.08;
+        a.quat.slerpQuaternions(a.fromQuat, this.tQuat, e);
+      } else {
+        a.pos.copy(this.tPos);
+        a.quat.copy(this.tQuat);
+      }
+      // 坐姿程度（0 = 站立、1 = 就座）
+      const sit = a.mode === 1 ? a.blend : 1 - a.blend;
+      const legX = a.straddle ? -0.3 : -1.35;
+      const legZ = a.straddle ? 0.45 * sit : 0;
+      const wx = a.pos.x;
+      const wz = a.pos.z;
 
+      this.mBase.compose(a.pos, a.quat, this.s);
       this.setPart(this.torso, i, 0, 0.375, 0, 0, 0);
       this.setPart(this.head, i, 0, 0.545, 0.004, 0, 0);
       this.setPart(this.hair, i, 0, 0.553, -0.004, 0, 0);
-      this.setPart(this.legs, i * 2, -0.034, HIP_Y, 0, swing, 0);
-      this.setPart(this.legs, i * 2 + 1, 0.034, HIP_Y, 0, -swing, 0);
-      this.setPart(this.arms, i * 2, -0.088, SHOULDER_Y, 0, -swing * 0.8, 0.09);
-      this.setPart(this.arms, i * 2 + 1, 0.088, SHOULDER_Y, 0, swing * 0.8, -0.09);
+      const ws = 1 - sit;
+      this.setPart(this.legs, i * 2, -0.034, HIP_Y, 0, swing * ws + legX * sit, -legZ);
+      this.setPart(this.legs, i * 2 + 1, 0.034, HIP_Y, 0, -swing * ws + legX * sit, legZ);
+      this.setPart(this.arms, i * 2, -0.088, SHOULDER_Y, 0, -swing * 0.8 * ws - 0.55 * sit, 0.09);
+      this.setPart(this.arms, i * 2 + 1, 0.088, SHOULDER_Y, 0, swing * 0.8 * ws - 0.55 * sit, -0.09);
 
       // 外觀（依遊客外觀種子）
       const look = g.look;
@@ -205,10 +278,11 @@ export class GuestsView {
         p = new THREE.Vector3();
         this.drawn.set(g.id, p);
       }
-      p.set(wx, 0.32 * SCALE + bob, wz);
+      this.v.set(0, 0.32 * SCALE, 0).applyQuaternion(a.quat);
+      p.copy(a.pos).add(this.v);
       if (g.id === selectedId) {
         this.ring.visible = true;
-        this.ring.position.set(wx, 0.028, wz);
+        this.ring.position.set(wx, a.pos.y + 0.028, wz);
       }
       i++;
     }

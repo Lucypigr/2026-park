@@ -23,6 +23,8 @@ const count = (page) => G(page, () => window.__TPT__.guests.count());
 const list = (page) => G(page, () => window.__TPT__.guests.list());
 const simulate = (page, s) => G(page, (s) => window.__TPT__.guests.simulate(s), s);
 const money = (page) => G(page, () => window.__TPT__.game.state.money);
+/** M04 起遊客搭乘遊樂設施會付款：資金變化必須等於交易紀錄的票價總額 */
+const balance = (page) => G(page, () => ({ m: window.__TPT__.game.state.money, f: window.__TPT__.rides.ledger().total }));
 const ctxText = (page) => page.locator('.context-bar').innerText().then((s) => s.replace(/\s+/g, ' '));
 const hudGuests = (page) => page.locator('.stat', { hasText: '遊客' }).locator('.stat-value').innerText();
 
@@ -58,7 +60,9 @@ const offRoad = (page) =>
       .filter((x) => {
         const tx = Math.floor(x.x);
         const tz = Math.floor(x.z);
-        return pf.inBounds(tx, tz) && !pf.isWalkable(tx, tz) && !(x.state === 'waiting' && x.waitReason === 'stranded');
+        // 遊樂設施內（排隊、搭乘、下乘）由設施負責移動，不在道路上屬正常
+        const inRide = x.rideId !== null || x.exitFrom !== null;
+        return pf.inBounds(tx, tz) && !pf.isWalkable(tx, tz) && !inRide && !(x.state === 'waiting' && x.waitReason === 'stranded');
       })
       .map((x) => `${x.id}:${x.state}@${x.x.toFixed(2)},${x.z.toFixed(2)}`);
   });
@@ -139,7 +143,7 @@ if (only('desktop')) {
 
   // 建造園區後即時生成
   check(`[${L}] 建造測試園區`, await buildPark(page));
-  const moneyA = await money(page);
+  const balA = await balance(page);
   await btn.click();
   const spawned = await page.waitForFunction(() => window.__TPT__.guests.count() >= 1, null, { timeout: 60000 }).then(() => true, () => false);
   check(`[${L}] 開啟後由入口即時生成遊客`, spawned);
@@ -150,7 +154,8 @@ if (only('desktop')) {
   check(`[${L}] 新遊客由入口進入（進入園區狀態、位於入口附近）`, gl.some((g) => g.z > 29 && ['entering', 'choosing', 'walking'].includes(g.state)), JSON.stringify(gl.slice(0, 2)));
 
   await simulate(page, 70);
-  check(`[${L}] 遊客活動期間資金不變（無收入、無支出）`, (await money(page)) === moneyA, `${moneyA} → ${await money(page)}`);
+  const balB = await balance(page);
+  check(`[${L}] 遊客活動期間資金只因搭乘票價增加（無其他收入或支出）`, balB.m - balA.m === balB.f - balA.f, `${balA.m} → ${balB.m}，票價 ${balB.f - balA.f}`);
   gl = await list(page);
   const states = new Set(gl.map((g) => g.state));
   check(`[${L}] 遊客有多種行為狀態`, states.size >= 3, [...states].join(','));
@@ -177,7 +182,7 @@ if (only('desktop')) {
     const sel = await G(page, () => window.__TPT__.guests.selected());
     const info = await ctxText(page);
     check(`[${L}] 點擊遊客可選取`, sel !== null, `clicked ${v.id}, selected ${sel}`);
-    check(`[${L}] 顯示遊客 ID、行為、目標設施、已參觀數量`, info.includes(`遊客 #${sel}`) && /參觀中|前往設施|選擇目的地|返回入口離園/.test(info) && info.includes('目標：') && info.includes('已參觀'), info);
+    check(`[${L}] 顯示遊客 ID、行為、目標設施、已參觀數量、金額`, info.includes(`遊客 #${sel}`) && /參觀中|前往設施|選擇目的地|返回入口離園/.test(info) && info.includes('目標：') && info.includes('已參觀') && info.includes('剩餘 $'), info);
     check(`[${L}] 選取遊客不會選取地格`, (await G(page, () => window.__TPT__.selected())) === null);
     await focusGuest(page, sel, 3.2);
     check(`[${L}] 鏡頭移動後仍維持遊客選取`, (await G(page, () => window.__TPT__.guests.selected())) === sel);
@@ -223,8 +228,10 @@ if (only('desktop')) {
   check(`[${L}] 道路修復後等待中的遊客恢復行動`, gl.filter((g) => g.state === 'waiting').length === 0, `waiting before=${waiting}`);
 
   // 關閉測試模式：停止生成、全部離園、資金不變
-  const money0 = await money(page);
   await btn.click();
+  // 關閉時已登乘（已付款）的遊客仍會完成本輪；之後不應再有任何票價收入
+  await sleep(100);
+  const bal0 = await balance(page);
   const spawnedBefore = (await G(page, () => window.__TPT__.guests.stats())).spawned;
   await simulate(page, 150);
   const st = await G(page, () => window.__TPT__.guests.stats());
@@ -233,7 +240,8 @@ if (only('desktop')) {
   check(`[${L}] 遊客均正常離園（無超時清除）`, st.timedOut === 0 && st.left === st.spawned, JSON.stringify(st));
   await sleep(300);
   check(`[${L}] HUD 遊客回到 0 人`, (await hudGuests(page)) === '0 人');
-  check(`[${L}] 遊客離園不產生收入或支出`, (await money(page)) === money0);
+  const bal1 = await balance(page);
+  check(`[${L}] 關閉後不再產生新的票價收入（排隊者離隊不收費），資金不變`, bal1.m === bal0.m && bal1.f === bal0.f, `${JSON.stringify(bal0)} → ${JSON.stringify(bal1)}`);
   // 效能：10／25／50 位遊客（高畫質 1280×800 @1x）
   await page.getByRole('button', { name: /重置視角/ }).click();
   await sleep(800);
@@ -298,7 +306,7 @@ for (const [label, device, shot] of [
     const sel = await G(page, () => window.__TPT__.guests.selected());
     check(`[${L}] 觸控點選遊客`, sel !== null, `tapped ${v.id} selected ${sel}`);
     const info = await ctxText(page);
-    check(`[${L}] 顯示遊客資訊`, info.includes(`遊客 #${sel}`) && info.includes('目標：') && info.includes('已參觀'), info);
+    check(`[${L}] 顯示遊客資訊`, info.includes(`遊客 #${sel}`) && /目標：|排隊第|搭乘中|前往座位|離開設施/.test(info) && info.includes('已參觀'), info);
     await layoutCheck(page, `${L}+遊客資訊`);
     await focusGuest(page, sel, 2.6);
     await page.screenshot({ path: join(SHOTS, `${shot}.png`) });

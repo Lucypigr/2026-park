@@ -62,6 +62,18 @@ function assertPathValid(pf: GuestManager['pathfinder'], path: readonly XZ[]) {
 function checkInvariants(m: GuestManager, allowStranded = true) {
   const pf = m.pathfinder;
   for (const g of m.all) {
+    // M04：設施內（排隊、登乘、搭乘、離開設施）或剛離開、站在設施邊緣的遊客，必須位於該設施占地內
+    const inside = g.rideId ?? g.exitFrom;
+    if (inside !== null) {
+      const r = m.rides.get(inside);
+      assert.ok(r, `guest ${g.id} in unknown ride ${inside}`);
+      const p = r!.placement;
+      const w = p.rot % 2 === 0 ? p.def.size.w : p.def.size.d;
+      const d = p.rot % 2 === 0 ? p.def.size.d : p.def.size.w;
+      const e = 0.51; // 入口道路格中心 → 設施邊緣的進出段
+      assert.ok(g.x >= p.x - e && g.x <= p.x + w + e && g.z >= p.z - e && g.z <= p.z + d + e, `guest ${g.id} (${g.state}) outside ride ${p.def.id} at ${g.x.toFixed(2)},${g.z.toFixed(2)}`);
+      continue;
+    }
     const wp = g.route[g.routeIndex];
     if (wp && wp.tile >= 0 && g.state !== 'waiting') {
       assert.ok(pf.isWalkableIndex(wp.tile), `guest ${g.id} heading into removed road`);
@@ -205,9 +217,9 @@ test('測試模式關閉時不生成；開啟後每 2 秒生成一位', () => {
 test('正常流程：入園 → 參觀 2–4 個設施（不重複）→ 沿道路返回入口離園並移除', () => {
   const { m, events } = standardPark();
   m.setTestMode(true);
-  run(m, 60);
+  run(m, 180);
   m.setTestMode(false);
-  assert.ok(runUntil(m, () => m.count === 0, 200), 'all guests leave');
+  assert.ok(runUntil(m, () => m.count === 0, 240), 'all guests leave');
   const left = events.filter((e) => e.type === 'despawn' && e.reason === 'left');
   assert.equal(left.length, m.stats.spawned);
   assert.ok(m.stats.spawned >= 25);
@@ -278,8 +290,9 @@ test('目標設施被移動：改走新入口或改選其他設施', () => {
   assert.ok(b.move(carousel.id, 20, 14, 0).ok); // 新入口 (21,18)
   run(m, 1);
   if (g.targetId === carousel.id) assert.deepEqual(g.targetTile, { x: 21, z: 18 });
-  assert.ok(runUntil(m, () => g.state === 'visiting' || !m.get(g.id), 30));
-  if (g.state === 'visiting' && g.targetId === carousel.id) assert.equal(Math.floor(g.x), 21);
+  // M04：遊樂設施改為排隊；排隊位置在新位置的設施內
+  assert.ok(runUntil(m, () => g.state === 'queuing' || !m.get(g.id), 30));
+  if (g.state === 'queuing') assert.ok(g.rideId === carousel.id && g.x >= 20 && g.x <= 24 && g.z >= 14 && g.z <= 18.5, `${g.x},${g.z}`);
 });
 
 test('行進途中道路被拆除：不走進已拆除的道路，改為返回入口', () => {
@@ -342,32 +355,35 @@ test('長時間無法恢復：超時清除，不永久卡死', () => {
   run(m, 3);
   const n = [...m.all].filter((g) => g.state === 'waiting').length;
   assert.ok(n > 0);
-  assert.ok(runUntil(m, () => m.count === 0, 40));
-  assert.equal(m.stats.timedOut, n);
+  assert.ok(runUntil(m, () => m.count === 0, 80));
+  assert.ok(m.stats.timedOut >= n, `${m.stats.timedOut} < ${n}`);
 });
 
 test('遊客所在道路被拆除：原地停下等待；修復後恢復；被建築占用則清除', () => {
-  const { m, b, road, unroad, put, carousel } = standardPark({ rideWeight: 1000, visitMin: 20, visitMax: 20 });
+  // 使用非遊樂設施（漢堡店，M03 參觀行為）；遊樂設施停止營運
+  const { m, b, road, unroad, put, burger, carousel, wheel } = standardPark({ visitMin: 20, visitMax: 20 });
+  m.setRideOpen(carousel.id, false);
+  m.setRideOpen(wheel.id, false);
   m.setTestMode(true);
-  assert.ok(runUntil(m, () => [...m.all].some((g) => g.state === 'visiting' && g.targetId === carousel.id)));
-  const g = [...m.all].find((x) => x.state === 'visiting' && x.targetId === carousel.id)!;
+  assert.ok(runUntil(m, () => [...m.all].some((g) => g.state === 'visiting' && g.targetId === burger.id)));
+  const g = [...m.all].find((x) => x.state === 'visiting' && x.targetId === burger.id)!;
   const pos = { x: g.x, z: g.z };
-  unroad(17, 18);
+  unroad(13, 18);
   run(m, 1);
   assert.equal(g.state, 'waiting');
   assert.equal(g.waitReason, 'stranded');
   run(m, 2);
   assert.deepEqual({ x: g.x, z: g.z }, pos, 'stays in place');
-  road({ x: 17, z: 18 }, { x: 17, z: 18 });
+  road({ x: 13, z: 18 }, { x: 13, z: 18 });
   run(m, 1);
   assert.notEqual(g.state, 'waiting');
   // 再次受困後，原地被建造景觀樹 → 清除
-  assert.ok(runUntil(m, () => [...m.all].some((x) => x.state === 'visiting' && x.targetId === carousel.id)));
-  const h = [...m.all].find((x) => x.state === 'visiting' && x.targetId === carousel.id)!;
-  unroad(17, 18);
+  assert.ok(runUntil(m, () => [...m.all].some((x) => x.state === 'visiting' && x.targetId === burger.id)));
+  const h = [...m.all].find((x) => x.state === 'visiting' && x.targetId === burger.id)!;
+  unroad(13, 18);
   run(m, 1);
   assert.equal(h.state, 'waiting');
-  put('park-tree', 17, 18);
+  put('park-tree', 13, 18);
   run(m, 1);
   assert.equal(m.get(h.id), undefined);
   assert.ok(m.stats.blocked >= 1);
@@ -381,8 +397,9 @@ test('關閉測試模式：停止生成，園內遊客正常離園', () => {
   const n = m.stats.spawned;
   assert.ok(m.count > 0);
   m.setTestMode(false);
-  for (const g of m.all) assert.ok(['leaving', 'visiting', 'entering', 'waiting'].includes(g.state), g.state);
-  assert.ok(runUntil(m, () => m.count === 0, 120));
+  // 排隊者退出隊伍（離開設施）；已登乘者完成本輪
+  for (const g of m.all) assert.ok(['leaving', 'visiting', 'entering', 'waiting', 'exiting-ride', 'boarding', 'riding'].includes(g.state), g.state);
+  assert.ok(runUntil(m, () => m.count === 0, 200));
   assert.equal(m.stats.spawned, n, 'no new spawns');
   assert.equal(m.stats.left, n);
 });

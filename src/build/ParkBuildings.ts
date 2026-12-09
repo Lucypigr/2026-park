@@ -51,7 +51,9 @@ export const fmtMoney = (n: number) => `$${n.toLocaleString('en-US')}`;
 export class ParkBuildings {
   readonly map: GridMap;
   readonly entrance: EntranceArea;
-  private readonly wallet: Wallet;
+  /** 資金（建造扣款、拆除退款；M04 起設施搭乘收入也存入此處） */
+  readonly wallet: Wallet;
+  private guard: ((p: Placement) => string | null) | null = null;
   private readonly occupant: Int32Array;
   private readonly placements = new Map<number, Placement>();
   private readonly listeners = new Set<(e: BuildEvent) => void>();
@@ -110,6 +112,20 @@ export class ParkBuildings {
     return this.map.inBounds(x, z) && this.apron.has(z * this.map.width + x);
   }
 
+  /**
+   * 移動／拆除前的額外限制（例如設施內仍有遊客）。回傳原因字串表示禁止。
+   * 由遊客系統設定；建造資料本身不依賴遊客。
+   */
+  setGuard(fn: ((p: Placement) => string | null) | null): void {
+    this.guard = fn;
+  }
+
+  /** 目前禁止移動／拆除的原因（null＝允許） */
+  lockReason(id: number): string | null {
+    const p = this.placements.get(id);
+    return p && this.guard ? this.guard(p) : null;
+  }
+
   /** 驗證放置（ignoreId：移動時忽略自身占地） */
   check(def: FacilityDef, x: number, z: number, rot: Rotation, opts: { ignoreId?: number; checkFunds?: boolean } = {}): PlaceCheck {
     const cells = footprintCells(def, x, z, rot);
@@ -161,6 +177,8 @@ export class ParkBuildings {
   move(id: number, x: number, z: number, rot: Rotation): { ok: boolean; reason: string | null } {
     const p = this.placements.get(id);
     if (!p) return { ok: false, reason: '找不到設施' };
+    const locked = this.lockReason(id);
+    if (locked) return { ok: false, reason: locked };
     const c = this.check(p.def, x, z, rot, { ignoreId: id, checkFunds: false });
     if (!c.ok) return { ok: false, reason: c.reason };
     const from = { x: p.x, z: p.z, rot: p.rot };
@@ -179,9 +197,11 @@ export class ParkBuildings {
   }
 
   /** 拆除：移除占地並退款；同一設施只會退款一次 */
-  remove(id: number): { ok: boolean; refund: number } {
+  remove(id: number): { ok: boolean; refund: number; reason?: string } {
     const p = this.placements.get(id);
     if (!p) return { ok: false, refund: 0 };
+    const locked = this.lockReason(id);
+    if (locked) return { ok: false, refund: 0, reason: locked };
     this.placements.delete(id);
     this.writeCells(footprintCells(p.def, p.x, p.z, p.rot), 0);
     const refund = this.refundFor(p);

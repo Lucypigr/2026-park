@@ -89,7 +89,18 @@ function boot(): void {
           speed: g.speed,
           waitReason: g.waitReason,
           enteredAt: g.enteredAt,
+          money: g.money,
+          spent: g.spent,
+          ridesTaken: g.ridesTaken,
+          rideId: g.rideId,
+          seat: g.seat,
         })),
+      /** 設定遊客金額（測試金錢不足情境用） */
+      setMoney: (id: number, money: number) => {
+        const g = game.guests.get(id);
+        if (g) g.money = money;
+        return !!g;
+      },
       /** 直接推進模擬（固定步長），不受渲染 FPS 影響 */
       simulate: (seconds: number) => game.guests.simulate(seconds),
       spawnNow: () => game.guests.spawnNow(),
@@ -97,6 +108,33 @@ function boot(): void {
       select: (id: number | null) => game.selectGuest(id),
       /** 遊客在畫面上的位置（CSS 像素） */
       screenOf: (id: number) => game.world.guests.screenPosition(id, game.render.canvas.getBoundingClientRect(), game.rig.camera),
+    },
+    /** 遊樂設施營運（測試用） */
+    rides: {
+      list: () => {
+        const rs = game.guests.rides;
+        return [...rs.all].map((r) => ({
+          id: r.id,
+          model: r.model,
+          status: rs.status(r),
+          open: r.open,
+          connected: r.connected,
+          queue: r.queue.length,
+          queueMax: r.spec.queueMax,
+          riders: rs.riders(r),
+          capacity: r.spec.capacity,
+          price: r.spec.price,
+          remaining: rs.remaining(r),
+          served: r.served,
+          revenue: r.revenue,
+          anim: r.anim,
+          cycle: r.cycle,
+        }));
+      },
+      setOpen: (id: number, open: boolean) => game.guests.setRideOpen(id, open),
+      lockReason: (id: number) => game.guests.lockReason(id),
+      ledger: () => ({ total: game.guests.rides.ledger.total, count: game.guests.rides.ledger.count }),
+      money: () => game.state.money,
     },
   };
 }

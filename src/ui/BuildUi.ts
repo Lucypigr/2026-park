@@ -29,6 +29,37 @@ export interface GuestInfo {
   readonly visited: number;
   readonly goal: number;
   readonly note: string | null;
+  /** 剩餘金額 */
+  readonly money: number;
+  /** 已搭乘遊樂設施次數 */
+  readonly ridesTaken: number;
+  /** 排隊／搭乘狀態說明（不在設施內時為 null） */
+  readonly ride: string | null;
+}
+
+/** 選取遊樂設施時顯示的營運資料 */
+export interface RideInfo {
+  readonly open: boolean;
+  readonly status: string;
+  readonly statusKey: string;
+  readonly price: number;
+  readonly queue: number;
+  readonly queueMax: number;
+  readonly riders: number;
+  readonly capacity: number;
+  /** 本輪剩餘秒數（未運轉時 null） */
+  readonly remaining: number | null;
+  readonly served: number;
+  readonly revenue: number;
+  readonly connected: boolean;
+  /** 不可移動／拆除的原因 */
+  readonly lock: string | null;
+}
+
+/** 遊樂設施營運資料來源（由 Game 實作） */
+export interface RideUiSource {
+  info(id: number): RideInfo | null;
+  setOpen(id: number, open: boolean): void;
 }
 
 /** 遊客系統提供給介面的資料（由 Game 實作） */
@@ -64,6 +95,7 @@ export class BuildUi {
   private readonly ctxTitle: HTMLElement;
   private readonly ctxMeta: HTMLElement;
   private readonly ctxStatus: HTMLElement;
+  private readonly ctxDetail: HTMLElement;
   private readonly ctxActions: HTMLElement;
   private readonly toast: HTMLElement;
   private readonly tabs = new Map<FacilityCategory, HTMLButtonElement>();
@@ -72,6 +104,8 @@ export class BuildUi {
   private toastKey = '';
   private selectedTile: Tile | null = null;
   private guestSrc: GuestUiSource | null = null;
+  private rideSrc: RideUiSource | null = null;
+  private detailKey = '';
 
   constructor(hud: Hud, ctl: BuildController, buildings: ParkBuildings, network: RoadNetwork, money: () => number) {
     this.ctl = ctl;
@@ -86,9 +120,11 @@ export class BuildUi {
     this.ctxTitle = el('span', 'ctx-title');
     this.ctxMeta = el('span', 'ctx-meta');
     this.ctxStatus = el('div', 'ctx-status');
+    this.ctxDetail = el('dl', 'ctx-detail');
+    this.ctxDetail.hidden = true;
     const head = el('div', 'ctx-head');
     head.append(this.ctxTitle, this.ctxMeta);
-    main.append(head, this.ctxStatus);
+    main.append(head, this.ctxDetail, this.ctxStatus);
     this.ctxActions = el('div', 'ctx-actions');
     this.context.append(main, this.ctxActions);
 
@@ -124,6 +160,11 @@ export class BuildUi {
 
   setGuestSource(src: GuestUiSource): void {
     this.guestSrc = src;
+    this.render();
+  }
+
+  setRideSource(src: RideUiSource): void {
+    this.rideSrc = src;
     this.render();
   }
 
@@ -231,6 +272,21 @@ export class BuildUi {
     this.ctxStatus.hidden = !text;
   }
 
+  /** 數據格（設施營運／遊客資訊）；內容不變時不重建 DOM */
+  private detail(rows: [string, string, string?][]): void {
+    const key = rows.map((r) => r.join('|')).join(',');
+    if (key === this.detailKey) return;
+    this.detailKey = key;
+    this.ctxDetail.hidden = rows.length === 0;
+    this.ctxDetail.replaceChildren(
+      ...rows.map(([k, v, cls]) => {
+        const d = el('div', `d-item${cls ? ` ${cls}` : ''}`);
+        d.append(el('dt', 'd-k', k), el('dd', 'd-v', v));
+        return d;
+      }),
+    );
+  }
+
   private meta(parts: string[]): void {
     this.ctxMeta.replaceChildren(...parts.map((p) => el('span', 'ctx-chip', p)));
   }
@@ -240,6 +296,7 @@ export class BuildUi {
     const coarse = isCoarse();
     this.context.classList.remove('empty');
     this.context.dataset.mode = t.kind;
+    if (t.kind !== 'inspect') this.detail([]);
     if (t.kind === 'place' || t.kind === 'move') {
       const pv = this.ctl.preview();
       const def = t.kind === 'place' ? t.def : this.buildings.get(t.id)?.def;
@@ -320,8 +377,9 @@ export class BuildUi {
   private renderGuest(g: GuestInfo): void {
     this.context.dataset.mode = 'guest';
     this.ctxTitle.textContent = `遊客 #${g.id}`;
-    this.meta([g.state, `已參觀 ${g.visited}／${g.goal}`]);
-    this.status(`目標：${g.target}${g.note ? `・${g.note}` : ''}`, g.note ? 'warn' : 'info');
+    this.meta([g.state, `已參觀 ${g.visited}／${g.goal}`, `已搭乘 ${g.ridesTaken} 次`, `剩餘 ${fmtMoney(g.money)}`]);
+    const where = g.ride ?? `目標：${g.target}`;
+    this.status(`${where}${g.note ? `・${g.note}` : ''}`, g.note ? 'warn' : 'info');
     this.setActions([{ id: 'close-guest', label: '關閉', aria: '關閉遊客資訊', run: () => this.guestSrc?.clearSelection() }]);
   }
 
@@ -341,10 +399,44 @@ export class BuildUi {
     else this.status(base, 'ok');
   }
 
+  /** 遊樂設施營運面板：狀態、票價、排隊、搭乘、剩餘時間、累計接待與收入、道路連接，以及開放／停止營運 */
+  private renderRide(p: Placement, r: RideInfo, refund: number): void {
+    this.context.dataset.mode = 'ride';
+    this.meta([r.status, `${fmtMoney(r.price)}／人`]);
+    const chip = this.ctxMeta.firstElementChild;
+    chip?.classList.add('ride-status', `st-${r.statusKey}`);
+    this.detail([
+      ['排隊', `${r.queue}／${r.queueMax}`, r.queue >= r.queueMax ? 'warn' : undefined],
+      ['搭乘', `${r.riders}／${r.capacity}`],
+      ['剩餘', r.remaining === null ? '—' : `${Math.ceil(r.remaining)} 秒`],
+      ['道路', r.connected ? '已連接' : '未連接', r.connected ? 'ok' : 'warn'],
+      ['接待', `${r.served} 人`],
+      ['收入', fmtMoney(r.revenue)],
+    ]);
+    if (r.lock) this.status('⚠ 設施內有遊客，暫不可移動或拆除（請先停止營運，等待遊客離開）', 'warn');
+    else if (!r.connected) this.status('⚠ 未連接道路：遊客無法前往，請在藍色箭頭處鋪設道路並連通園區入口', 'warn');
+    else if (!r.open) this.status('已停止營運：不接受新遊客', 'info');
+    else this.status('營運中：遊客排隊並於登乘時付款', 'ok');
+    this.setActions([
+      r.open
+        ? { id: 'ride-close', label: '停止營運', aria: '停止營運此設施', run: () => this.rideSrc?.setOpen(p.id, false) }
+        : { id: 'ride-open', label: '開放營運', aria: '開放營運此設施', tone: 'primary', run: () => this.rideSrc?.setOpen(p.id, true) },
+      { id: 'move', label: '移動', aria: r.lock ? `移動設施（${r.lock}）` : '移動設施', run: () => this.ctl.startMove() },
+      { id: 'demolish', label: `拆除 +${fmtMoney(refund)}`, aria: r.lock ? `拆除（${r.lock}）` : '拆除', tone: 'danger', run: () => this.ctl.requestDemolish() },
+      { id: 'close', label: '關閉', aria: '關閉設施資訊', run: () => this.ctl.cancel() },
+    ]);
+  }
+
   private renderInspect(p: Placement, confirmDemolish: boolean): void {
     const refund = this.buildings.refundFor(p);
     const s = p.rot % 2 === 0 ? p.def.size : { w: p.def.size.d, d: p.def.size.w };
     this.ctxTitle.textContent = p.def.name;
+    const ride = this.rideSrc?.info(p.id) ?? null;
+    if (ride && !confirmDemolish) {
+      this.renderRide(p, ride, refund);
+      return;
+    }
+    this.detail([]);
     this.meta([CATEGORY_LABELS[p.def.category], `${s.w}×${s.d}`, `建造費 ${fmtMoney(p.paid)}`]);
     if (confirmDemolish) {
       this.status(`確定拆除？將退還 ${fmtMoney(refund)}（建造費 50%）`, 'warn');

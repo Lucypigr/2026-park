@@ -793,6 +793,61 @@ body {
 .ctx-status.tone-warn {
   color: #95621c;
 }
+/* 遊樂設施營運數據 */
+.ctx-detail {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, auto));
+  gap: 2px 14px;
+  margin: 3px 0 1px;
+  font-size: 12.5px;
+}
+.ctx-detail[hidden] {
+  display: none;
+}
+.d-item {
+  display: flex;
+  gap: 6px;
+  align-items: baseline;
+  white-space: nowrap;
+}
+.d-k {
+  color: var(--ink-soft);
+  margin: 0;
+}
+.d-v {
+  margin: 0;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.d-item.ok .d-v {
+  color: #2d6b3a;
+}
+.d-item.warn .d-v {
+  color: #95621c;
+}
+.ctx-chip.ride-status {
+  font-weight: 600;
+}
+.ctx-chip.st-closed {
+  background: rgba(120, 110, 100, 0.18);
+  color: #5d554b;
+}
+.ctx-chip.st-idle {
+  background: rgba(45, 107, 58, 0.12);
+  color: #2d6b3a;
+}
+.ctx-chip.st-boarding {
+  background: rgba(196, 150, 60, 0.2);
+  color: #7d5a14;
+}
+.ctx-chip.st-running {
+  background: rgba(47, 109, 181, 0.15);
+  color: #234f86;
+}
+.ctx-chip.st-unloading {
+  background: rgba(140, 90, 160, 0.15);
+  color: #5d3b70;
+}
 .ctx-actions {
   display: flex;
   gap: 6px;
@@ -954,6 +1009,15 @@ body {
   }
   .ctx-status {
     font-size: 12px;
+  }
+  .ctx-detail {
+    grid-template-columns: repeat(6, minmax(0, auto));
+    font-size: 11.5px;
+    gap: 0 10px;
+    margin: 1px 0 0;
+  }
+  .context-bar[data-mode='ride'] .ctx-actions {
+    flex-wrap: nowrap;
   }
   .ctx-btn {
     height: 34px;

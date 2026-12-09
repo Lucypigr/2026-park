@@ -1,6 +1,8 @@
 import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import type { MaterialLibrary } from '../../art/materials';
+import { CAROUSEL, cabinAngle, FERRIS, horseAngle, PIRATE, RIDE_LAYOUTS, type Pt } from '../../rides/rideGeometry';
 import { broadleafCanopy } from '../Scenery';
 import { StaticBatcher } from '../StaticBatcher';
 import type { FacilityMaterials } from './facilityMaterials';
@@ -59,34 +61,95 @@ function plinth(c: Ctx, w: number, d: number, h = 0.08): void {
   box(c.b, c.lib.curbStone, w, h, d, 0, h / 2, 0, { r: 0.03 });
 }
 
+/** 將一組靜態幾何包成可動的群組（子物件以合併網格呈現） */
+function movingGroup(name: string, b: StaticBatcher): THREE.Group {
+  const g = new THREE.Group();
+  g.name = name;
+  g.add(b.build(`${name}-mesh`));
+  return g;
+}
+
+/**
+ * 排隊欄杆：沿排隊路線的直線段兩側設欄杆（重疊者只建一次），兩端留出轉彎缺口。
+ * 只建在占地範圍內（半寬 hx、半深 hz），y0 為地面高度。
+ */
+function queueRails(c: Ctx, pts: readonly Pt[], y0: number, hx: number, hz: number): void {
+  const { b, lib } = c;
+  const seen = new Set<string>();
+  const posts = new Set<string>();
+  const off = 0.115;
+  for (let i = 1; i < pts.length; i++) {
+    const a = pts[i - 1];
+    const e = pts[i];
+    const len = Math.hypot(e.x - a.x, e.z - a.z);
+    if (len < 0.5) continue;
+    const ux = (e.x - a.x) / len;
+    const uz = (e.z - a.z) / len;
+    for (const side of [-1, 1]) {
+      const nx = -uz * off * side;
+      const nz = ux * off * side;
+      const p0 = { x: a.x + nx + ux * 0.1, z: a.z + nz + uz * 0.1 };
+      const p1 = { x: e.x + nx - ux * 0.1, z: e.z + nz - uz * 0.1 };
+      const inside = (p: { x: number; z: number }) => Math.abs(p.x) <= hx - 0.03 && Math.abs(p.z) <= hz - 0.03;
+      if (!inside(p0) || !inside(p1)) continue;
+      const k = (p: { x: number; z: number }) => `${p.x.toFixed(2)},${p.z.toFixed(2)}`;
+      const key = [k(p0), k(p1)].sort().join('|');
+      if (seen.has(key)) continue;
+      seen.add(key);
+      beam(b, lib.brass, { x: p0.x, y: y0 + 0.17, z: p0.z }, { x: p1.x, y: y0 + 0.17, z: p1.z }, 0.007, 5);
+      for (const p of [p0, p1]) {
+        if (posts.has(k(p))) continue;
+        posts.add(k(p));
+        beam(b, lib.ironPaint, { x: p.x, y: y0, z: p.z }, { x: p.x, y: y0 + 0.19, z: p.z }, 0.012, 6);
+        sphere(b, lib.brass, 0.016, p.x, y0 + 0.195, p.z);
+      }
+    }
+  }
+}
+
 // —— 旋轉木馬（4×4） ——
+// 轉盤（含頂棚、立柱、木馬）可旋轉；木馬分奇偶兩組上下起伏。整體縮小後移，前方為排隊區。
 function carousel(c: Ctx): void {
-  const { b, lib, fm } = c;
-  cyl(b, lib.curbStone, 1.9, 1.95, 0.1, 0, 0.05, 0, 56);
-  cyl(b, fm.woodDeck, 1.75, 1.75, 0.06, 0, 0.13, 0, 56);
-  cyl(b, fm.paintCream, 0.3, 0.32, 1.25, 0, 0.78, 0, 28);
-  for (const y of [0.3, 0.95, 1.3]) cyl(b, lib.brass, 0.34, 0.34, 0.05, 0, y, 0, 28);
-  cyl(b, fm.paintRed, 0.5, 0.5, 0.22, 0, 1.46, 0, 28);
+  const { b, lib, fm, group } = c;
+  const base = new StaticBatcher();
+  const rotor = new StaticBatcher();
+  const horsesA = new StaticBatcher();
+  const horsesB = new StaticBatcher();
+  cyl(base, lib.curbStone, 1.9, 1.95, 0.1, 0, 0.05, 0, 56);
+  cyl(rotor, fm.woodDeck, 1.75, 1.75, 0.06, 0, 0.13, 0, 56);
+  cyl(rotor, fm.paintCream, 0.3, 0.32, 1.25, 0, 0.78, 0, 28);
+  for (const y of [0.3, 0.95, 1.3]) cyl(rotor, lib.brass, 0.34, 0.34, 0.05, 0, y, 0, 28);
+  cyl(rotor, fm.paintRed, 0.5, 0.5, 0.22, 0, 1.46, 0, 28);
   // 頂棚與垂邊（條紋帆布）
   const cone = new THREE.ConeGeometry(2.02, 0.72, 48, 1, true);
-  b.addAt(cone, fm.canopyRed, 0, 1.42 + 0.36, 0);
+  rotor.addAt(cone, fm.canopyRed, 0, 1.42 + 0.36, 0);
   cone.dispose();
-  cyl(b, fm.canopyRed, 2.02, 2.02, 0.17, 0, 1.34, 0, 48, true);
-  cyl(b, lib.brass, 2.04, 2.04, 0.025, 0, 1.425, 0, 48);
-  beam(b, lib.brass, { x: 0, y: 2.1, z: 0 }, { x: 0, y: 2.35, z: 0 }, 0.02);
-  sphere(b, lib.brass, 0.06, 0, 2.37, 0);
-  // 立柱與木馬
-  const n = 12;
-  for (let i = 0; i < n; i++) {
-    const a = (i / n) * Math.PI * 2;
-    const r = 1.38;
-    const px = Math.cos(a) * r;
-    const pz = Math.sin(a) * r;
-    beam(b, lib.brass, { x: px, y: 0.16, z: pz }, { x: px, y: 1.3, z: pz }, 0.018, 8);
-    horse(b, i % 2 === 0 ? fm.paintCream : fm.woodBench, fm.paintRed, px, 0.55 + (i % 3) * 0.07, pz, -a + Math.PI / 2);
+  cyl(rotor, fm.canopyRed, 2.02, 2.02, 0.17, 0, 1.34, 0, 48, true);
+  cyl(rotor, lib.brass, 2.04, 2.04, 0.025, 0, 1.425, 0, 48);
+  beam(rotor, lib.brass, { x: 0, y: 2.1, z: 0 }, { x: 0, y: 2.35, z: 0 }, 0.02);
+  sphere(rotor, lib.brass, 0.06, 0, 2.37, 0);
+  // 立柱與木馬（座位）
+  for (let i = 0; i < CAROUSEL.seats; i++) {
+    const a = horseAngle(i);
+    const px = Math.cos(a) * CAROUSEL.horseR;
+    const pz = Math.sin(a) * CAROUSEL.horseR;
+    beam(rotor, lib.brass, { x: px, y: 0.16, z: pz }, { x: px, y: 1.3, z: pz }, 0.018, 8);
+    horse(i % 2 === 0 ? horsesA : horsesB, i % 2 === 0 ? fm.paintCream : fm.woodBench, fm.paintRed, px, CAROUSEL.horseY(i), pz, -a + Math.PI / 2);
   }
-  // 入口台階（朝南）
-  box(b, lib.curbStone, 0.9, 0.05, 0.25, 0, 0.025, 1.95, { r: 0.015 });
+  const body = new THREE.Group();
+  body.name = 'carousel-body';
+  body.position.z = CAROUSEL.offsetZ;
+  body.scale.setScalar(CAROUSEL.scale);
+  body.add(base.build('carousel-base'));
+  const rot = movingGroup('rotor', rotor);
+  rot.add(movingGroup('horsesA', horsesA), movingGroup('horsesB', horsesB));
+  body.add(rot);
+  group.add(body);
+  // 出入口台階與排隊欄杆（占地座標）
+  const L = RIDE_LAYOUTS.carousel;
+  box(b, lib.curbStone, 0.62, 0.04, 0.24, L.exit[L.exit.length - 1].x, 0.02, 1.86, { r: 0.012 });
+  box(b, lib.curbStone, 0.5, 0.025, 0.22, L.queue[0].x, 0.0125, 1.87, { r: 0.01 });
+  queueRails(c, L.queue, 0, 2, 2);
 }
 
 function horse(b: StaticBatcher, body: THREE.Material, saddle: THREE.Material, x: number, y: number, z: number, yaw: number): void {
@@ -110,11 +173,12 @@ function horse(b: StaticBatcher, body: THREE.Material, saddle: THREE.Material, x
 }
 
 // —— 摩天輪（5×3） ——
+// 輪體（輪圈、輪輻、橫桿、輪轂）繞水平軸旋轉；車廂由 RideAnimator 以 InstancedMesh 建立並保持直立。
 function ferrisWheel(c: Ctx): void {
-  const { b, lib, fm } = c;
-  plinth(c, 4.8, 2.8, 0.12);
-  const cy = 2.6;
-  const R = 2.05;
+  const { b, lib, fm, group } = c;
+  plinth(c, 4.8, 2.8, FERRIS.plinth.y);
+  const cy = FERRIS.cy;
+  const R = FERRIS.R;
   const zr = 0.24;
   // A 字支架
   for (const sz of [-1, 1]) {
@@ -125,56 +189,105 @@ function ferrisWheel(c: Ctx): void {
     beam(b, fm.steelWhite, { x: -0.95, y: 0.95, z: sz * 0.62 }, { x: 0.95, y: 0.95, z: sz * 0.62 }, 0.03);
   }
   beam(b, fm.steelWhite, { x: 0, y: cy, z: -0.5 }, { x: 0, y: cy, z: 0.5 }, 0.07, 12);
-  beam(b, fm.paintNavy, { x: 0, y: cy, z: -0.3 }, { x: 0, y: cy, z: 0.3 }, 0.17, 18);
-  // 輪圈、輪輻與橫桿
+  // 輪體（以輪心為原點）
+  const rotor = new StaticBatcher();
+  beam(rotor, fm.paintNavy, { x: 0, y: 0, z: -0.3 }, { x: 0, y: 0, z: 0.3 }, 0.17, 18);
   const torus = new THREE.TorusGeometry(R, 0.04, 8, 96);
   const inner = new THREE.TorusGeometry(R * 0.62, 0.025, 6, 72);
   for (const sz of [-1, 1]) {
-    b.addAt(torus, fm.paintTeal, 0, cy, sz * zr);
-    b.addAt(inner, fm.paintTeal, 0, cy, sz * zr);
+    rotor.addAt(torus, fm.paintTeal, 0, 0, sz * zr);
+    rotor.addAt(inner, fm.paintTeal, 0, 0, sz * zr);
   }
   torus.dispose();
   inner.dispose();
-  const n = 16;
-  const rimPts: THREE.Vector3[] = [];
-  for (let i = 0; i < n; i++) {
-    const a = (i / n) * Math.PI * 2 + Math.PI / n;
+  for (let i = 0; i < FERRIS.cabins; i++) {
+    const a = cabinAngle(i, 0);
     const px = Math.cos(a) * R;
-    const py = cy + Math.sin(a) * R;
-    rimPts.push(new THREE.Vector3(px, py, 0));
-    for (const sz of [-1, 1]) beam(b, fm.steelWhite, { x: 0, y: cy, z: sz * 0.28 }, { x: px, y: py, z: sz * zr }, 0.014, 5);
-    beam(b, fm.steelWhite, { x: px, y: py, z: -zr }, { x: px, y: py, z: zr }, 0.02, 6);
+    const py = Math.sin(a) * R;
+    for (const sz of [-1, 1]) beam(rotor, fm.steelWhite, { x: 0, y: 0, z: sz * 0.28 }, { x: px, y: py, z: sz * zr }, 0.014, 5);
+    beam(rotor, fm.steelWhite, { x: px, y: py, z: -zr }, { x: px, y: py, z: zr }, 0.02, 6);
   }
-  // 車廂（懸掛於輪圈下方）
-  const cabinMats = [fm.paintRed, fm.paintMustard, fm.paintTeal, fm.paintCream];
-  rimPts.forEach((p, i) => {
-    const top = p.y - 0.08;
-    beam(b, lib.ironPaint, { x: p.x, y: p.y, z: 0 }, { x: p.x, y: top - 0.04, z: 0 }, 0.012, 5);
-    box(b, fm.paintCream, 0.34, 0.04, 0.36, p.x, top - 0.04, 0, { r: 0.015 });
-    box(b, cabinMats[i % cabinMats.length], 0.3, 0.24, 0.32, p.x, top - 0.19, 0, { r: 0.04 });
-  });
-  // 登車平台
-  box(b, fm.woodDeck, 1.9, 0.1, 0.6, 0, 0.17, 1.05, { r: 0.02 });
-  box(b, lib.curbStone, 1.6, 0.05, 0.2, 0, 0.025, 1.45, { r: 0.015 });
+  const wheel = movingGroup('rotor', rotor);
+  wheel.position.y = cy;
+  group.add(wheel);
+  for (const m of ferrisCabins(c)) group.add(m);
+  // 登乘平台（延伸到最下方車廂前）與出入口台階
+  const pl = FERRIS.platform;
+  box(b, fm.woodDeck, pl.x1 - pl.x0, 0.1, pl.z1 - pl.z0, (pl.x0 + pl.x1) / 2, pl.y - 0.05, (pl.z0 + pl.z1) / 2, { r: 0.02 });
+  for (const x of [pl.x0 + 0.05, pl.x1 - 0.05]) beam(b, lib.ironPaint, { x, y: pl.y, z: pl.z0 + 0.05 }, { x, y: pl.y + 0.2, z: pl.z0 + 0.05 }, 0.012, 6);
+  const L = RIDE_LAYOUTS['ferris-wheel'];
+  box(b, lib.curbStone, 0.55, 0.05, 0.18, L.queue[0].x, 0.025, 1.45, { r: 0.012 });
+  box(b, lib.curbStone, 0.55, 0.05, 0.18, L.exit[L.exit.length - 1].x, 0.025, 1.45, { r: 0.012 });
+  queueRails(c, L.queue, FERRIS.plinth.y, 2.5, 1.5);
+}
+
+const CABIN_COLORS = ['#9c4338', '#3f7371', '#c39a45', '#4f6478'];
+
+/**
+ * 摩天輪車廂：開放式吊籃（籃身、骨架、頂棚）各一個 InstancedMesh，16 個實例。
+ * 實例原點為輪圈吊點，車廂垂掛其下並保持直立；位置由 RideAnimator 每幀更新。
+ */
+function ferrisCabins(c: Ctx): THREE.InstancedMesh[] {
+  const { fm, lib } = c;
+  const tub = new THREE.CylinderGeometry(0.2, 0.16, 0.17, 18, 1, true);
+  const floor = new THREE.CircleGeometry(0.16, 18).rotateX(-Math.PI / 2).translate(0, -0.085, 0);
+  const tubGeo = mergeGeometries([tub.toNonIndexed(), floor.toNonIndexed()], false)!;
+  tubGeo.translate(0, -0.45, 0);
+  tub.dispose();
+  floor.dispose();
+  const parts: THREE.BufferGeometry[] = [];
+  for (const [x, z] of [[-0.15, -0.15], [0.15, -0.15], [-0.15, 0.15], [0.15, 0.15]]) {
+    parts.push(new THREE.CylinderGeometry(0.008, 0.008, 0.36, 5).translate(x * 0.9, -0.2, z * 0.9).toNonIndexed());
+  }
+  parts.push(new THREE.CylinderGeometry(0.012, 0.012, 0.06, 6).translate(0, -0.01, 0).toNonIndexed());
+  const frameGeo = mergeGeometries(parts, false)!;
+  for (const g of parts) g.dispose();
+  const roofGeo = new THREE.ConeGeometry(0.22, 0.09, 18).translate(0, -0.005, 0);
+  const make = (g: THREE.BufferGeometry, mat: THREE.Material, name: string) => {
+    const m = new THREE.InstancedMesh(g, mat, FERRIS.cabins);
+    m.name = name;
+    m.frustumCulled = false;
+    m.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    return m;
+  };
+  const meshes = [make(tubGeo, fm.cabinShell, 'ferris-cabin-tub'), make(frameGeo, lib.ironPaint, 'ferris-cabin-frame'), make(roofGeo, fm.paintCream, 'ferris-cabin-roof')];
+  const color = new THREE.Color();
+  for (let i = 0; i < FERRIS.cabins; i++) meshes[0].setColorAt(i, color.set(CABIN_COLORS[i % CABIN_COLORS.length]));
+  setFerrisCabins(meshes, 0);
+  return meshes;
+}
+
+const cabinMatrix = new THREE.Matrix4();
+/** 依輪體角度更新車廂位置（車廂不隨輪體旋轉，保持直立） */
+export function setFerrisCabins(meshes: readonly THREE.InstancedMesh[], wheel: number): void {
+  for (let i = 0; i < FERRIS.cabins; i++) {
+    const a = cabinAngle(i, wheel);
+    cabinMatrix.makeTranslation(Math.cos(a) * FERRIS.R, FERRIS.cy + Math.sin(a) * FERRIS.R, 0);
+    for (const m of meshes) m.setMatrixAt(i, cabinMatrix);
+  }
+  for (const m of meshes) m.instanceMatrix.needsUpdate = true;
 }
 
 // —— 海盜船（5×3） ——
+// 船體（含吊臂、座椅、桅杆）繞支點擺動；支架、登船梯與平台固定。整體後移，前方為排隊區與登船梯。
 function pirateShip(c: Ctx): void {
-  const { b, lib, fm } = c;
-  plinth(c, 4.8, 2.8, 0.12);
-  const py = 2.55;
+  const { b, lib, fm, group } = c;
+  plinth(c, 4.8, 2.8, PIRATE.plinth.y);
+  const py = PIRATE.pivotY;
+  const z0 = PIRATE.z0;
   for (const sz of [-1, 1]) {
-    const z = sz * 1.05;
+    const z = z0 + sz * 1.05;
     beam(b, fm.paintNavy, { x: -1.9, y: 0.12, z }, { x: 0, y: py + 0.08, z }, 0.065, 10);
     beam(b, fm.paintNavy, { x: 1.9, y: 0.12, z }, { x: 0, y: py + 0.08, z }, 0.065, 10);
     beam(b, fm.paintNavy, { x: -1.2, y: 0.9, z }, { x: 1.2, y: 0.9, z }, 0.035, 8);
   }
-  beam(b, fm.paintNavy, { x: 0, y: py + 0.08, z: -1.12 }, { x: 0, y: py + 0.08, z: 1.12 }, 0.08, 12);
-  // 吊臂
+  beam(b, fm.paintNavy, { x: 0, y: py + 0.08, z: z0 - 1.12 }, { x: 0, y: py + 0.08, z: z0 + 1.12 }, 0.08, 12);
+  // 擺動部分（以支點為原點）
+  const sw = new StaticBatcher();
+  const dy = -py;
   for (const sz of [-1, 1]) {
-    for (const sx of [-1, 1]) beam(b, fm.steelWhite, { x: 0, y: py, z: sz * 0.4 }, { x: sx * 0.95, y: 1.06, z: sz * 0.4 }, 0.04, 8);
+    for (const sx of [-1, 1]) beam(sw, fm.steelWhite, { x: 0, y: 0, z: sz * 0.4 }, { x: sx * 0.95, y: 1.06 + dy, z: sz * 0.4 }, 0.04, 8);
   }
-  // 船身（側面輪廓擠出，含倒角）
   const s = new THREE.Shape();
   s.moveTo(-2.05, 0.62);
   s.quadraticCurveTo(-1.7, -0.02, -0.85, -0.1);
@@ -186,27 +299,49 @@ function pirateShip(c: Ctx): void {
   s.quadraticCurveTo(-1.6, 0.32, -1.8, 0.62);
   s.lineTo(-2.05, 0.62);
   const hull = new THREE.ExtrudeGeometry(s, { depth: 0.78, bevelEnabled: true, bevelThickness: 0.07, bevelSize: 0.05, bevelSegments: 3, curveSegments: 18 });
-  hull.translate(0, 0.75, -0.39);
-  b.add(hull, fm.hull);
+  hull.translate(0, 0.75 + dy, -0.39);
+  sw.add(hull, fm.hull);
   hull.dispose();
-  box(b, fm.paintMustard, 2.6, 0.06, 0.95, 0, 0.95, 0);
-  box(b, fm.woodDeck, 2.6, 0.04, 0.76, 0, 1.06, 0);
-  for (let i = -2; i <= 2; i++) box(b, fm.paintRed, 0.1, 0.12, 0.7, i * 0.5, 1.13, 0, { r: 0.02 });
-  // 桅杆與帆
-  beam(b, fm.hull, { x: 1.35, y: 1.06, z: 0 }, { x: 1.35, y: 2.0, z: 0 }, 0.03);
-  const sail = new THREE.PlaneGeometry(0.62, 0.5, 8, 4);
+  box(sw, fm.paintMustard, 2.6, 0.06, 0.95, 0, 0.95 + dy, 0);
+  box(sw, fm.woodDeck, 2.6, 0.04, 0.76, 0, PIRATE.deckY + dy, 0);
+  // 6 排座椅（每排兩個座位，乘客面向船中央）
+  for (const x of PIRATE.rows) {
+    box(sw, fm.paintRed, 0.12, 0.1, 0.62, x, 1.13 + dy, 0, { r: 0.02 });
+    const back = x < 0 ? x - 0.075 : x + 0.075;
+    box(sw, fm.paintRed, 0.04, 0.2, 0.62, back, 1.24 + dy, 0, { r: 0.015 });
+  }
+  beam(sw, fm.hull, { x: 1.55, y: 1.06 + dy, z: 0 }, { x: 1.55, y: 2.0 + dy, z: 0 }, 0.03);
+  const sail = new THREE.PlaneGeometry(0.5, 0.45, 8, 4);
   const pos = sail.attributes.position;
-  for (let i = 0; i < pos.count; i++) pos.setZ(i, Math.cos((pos.getX(i) / 0.62) * Math.PI) * 0.06);
+  for (let i = 0; i < pos.count; i++) pos.setZ(i, Math.cos((pos.getX(i) / 0.5) * Math.PI) * 0.05);
   sail.computeVertexNormals();
   sail.rotateY(Math.PI / 2);
-  b.addAt(sail, fm.sail, 1.35, 1.6, 0.04);
+  sw.addAt(sail, fm.sail, 1.55, 1.6 + dy, 0.04);
   sail.dispose();
   const flag = new THREE.PlaneGeometry(0.22, 0.13);
-  b.addAt(flag, lib.flagRed, 1.46, 1.94, 0);
+  sw.addAt(flag, lib.flagRed, 1.66, 1.94 + dy, 0);
   flag.dispose();
-  // 登船平台
-  box(b, fm.woodDeck, 2.0, 0.1, 0.5, 0, 0.17, 1.1, { r: 0.02 });
-  box(b, lib.curbStone, 1.6, 0.05, 0.2, 0, 0.025, 1.45, { r: 0.015 });
+  const swing = movingGroup('swing', sw);
+  swing.position.set(0, py, z0);
+  group.add(swing);
+  // 登船梯（沿 x 方向爬升）與平台
+  const st = PIRATE.stairs;
+  const steps = 7;
+  const run = (st.x1 - st.x0) / steps;
+  for (let k = 0; k < steps; k++) {
+    const top = (st.top * (k + 1)) / steps;
+    const x = st.x1 - run * (k + 0.5);
+    box(b, fm.woodDeck, run + 0.01, top, st.z1 - st.z0, x, top / 2, (st.z0 + st.z1) / 2);
+  }
+  const ld = PIRATE.landing;
+  box(b, fm.woodDeck, ld.x1 - ld.x0, 0.06, st.z1 - st.z0, (ld.x0 + ld.x1) / 2, st.top - 0.03, (st.z0 + st.z1) / 2, { r: 0.01 });
+  for (const x of [ld.x0 + 0.03, ld.x1 - 0.03]) beam(b, lib.ironPaint, { x, y: 0.12, z: st.z1 - 0.03 }, { x, y: st.top, z: st.z1 - 0.03 }, 0.02, 6);
+  beam(b, lib.ironPaint, { x: ld.x0, y: st.top + 0.2, z: st.z1 }, { x: st.x1, y: 0.2 + PIRATE.plinth.y, z: st.z1 }, 0.01, 5);
+  beam(b, lib.ironPaint, { x: ld.x0, y: st.top + 0.2, z: st.z1 }, { x: ld.x1, y: st.top + 0.2, z: st.z1 }, 0.01, 5);
+  const L = RIDE_LAYOUTS['pirate-ship'];
+  box(b, lib.curbStone, 0.55, 0.05, 0.18, L.queue[0].x, 0.025, 1.45, { r: 0.012 });
+  box(b, lib.curbStone, 0.55, 0.05, 0.18, L.exit[L.exit.length - 1].x, 0.025, 1.45, { r: 0.012 });
+  queueRails(c, L.queue, PIRATE.plinth.y, 2.5, 1.5);
 }
 
 // —— 小型店舖共用 ——
