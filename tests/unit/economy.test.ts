@@ -76,8 +76,12 @@ function fullDay(w: World, maxClosing = 400): DayReport {
 
 /** 報表對帳：公式、期初＋淨變化＝期末、與交易紀錄一致 */
 function assertReport(r: DayReport) {
-  assert.equal(r.operatingRevenue, r.ticketRevenue + r.rideRevenue);
-  assert.equal(r.operatingCost, r.rideCosts + r.maintenance);
+  assert.equal(r.operatingRevenue, r.ticketRevenue + r.rideRevenue + r.foodRevenue);
+  assert.equal(r.operatingCost, r.rideCosts + r.maintenance + r.foodCost);
+  assert.equal(r.foodNet, r.foodRevenue - r.foodCost);
+  const svc = r.services.reduce((s, x) => ({ rev: s.rev + x.revenue, cost: s.cost + x.cost }), { rev: 0, cost: 0 });
+  assert.equal(svc.rev, r.foodRevenue, 'per-shop revenue sums');
+  assert.equal(svc.cost, r.foodCost, 'per-shop cost sums');
   assert.equal(r.operatingProfit, r.operatingRevenue - r.operatingCost);
   assert.equal(r.netChange, r.operatingProfit - r.buildSpend + r.refunds);
   assert.equal(r.endMoney, r.startMoney + r.netChange, `day ${r.day}: start + net == end`);
@@ -590,7 +594,10 @@ test('連續 3 個完整營業日：每日報表對帳、期末＝下一日期�
 });
 
 test('財務摘要公式與類型', () => {
-  const t = { ticket: 100, 'ride-fare': 300, 'ride-cost': 120, maintenance: 50, build: 400, refund: 60 };
+  const t = { ticket: 100, 'ride-fare': 300, 'food-sale': 0, 'ride-cost': 120, 'food-cost': 0, maintenance: 50, build: 400, refund: 60 };
   assert.deepEqual(summarize(t), { operatingRevenue: 400, operatingCost: 170, operatingProfit: 230, netChange: -110 });
-  assert.equal(FINANCE_KINDS.length, 6);
+  // M06：營業收入含餐飲收入、營業成本含餐飲商品成本
+  const f = { ...t, 'food-sale': 80, 'food-cost': 24 };
+  assert.deepEqual(summarize(f), { operatingRevenue: 480, operatingCost: 194, operatingProfit: 286, netChange: -54 });
+  assert.equal(FINANCE_KINDS.length, 8);
 });

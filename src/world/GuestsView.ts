@@ -140,6 +140,8 @@ export class GuestsView {
     for (const g of guests) {
       if (i >= this.capacity) break;
       seen.add(g.id);
+      // 在建築內使用中（公共廁所）：不顯示
+      if (g.inside) continue;
       const tx = g.prevX + (g.x - g.prevX) * alpha;
       const tz = g.prevZ + (g.z - g.prevZ) * alpha;
       let a = this.anim.get(g.id);
@@ -181,7 +183,7 @@ export class GuestsView {
         a.lastZ = tz;
       }
       a.blend = Math.min(1, a.blend + dt / SEAT_BLEND);
-      const inRide = g.rideId !== null || g.exitFrom !== null;
+      const inRide = g.rideId !== null || g.exitFrom !== null || g.svcId !== null;
 
       let swing = 0;
       let bob = 0;
@@ -192,7 +194,7 @@ export class GuestsView {
         const dist = Math.hypot(mx, mz);
         let target = a.heading;
         if (dist > 1e-4) target = Math.atan2(mx, mz);
-        else if (g.state === 'visiting') target = Math.atan2([0, 1, 0, -1][g.faceDir], [-1, 0, 1, 0][g.faceDir]);
+        else if (g.state === 'visiting' || g.state === 'service-queue' || g.state === 'service') target = Math.atan2([0, 1, 0, -1][g.faceDir], [-1, 0, 1, 0][g.faceDir]);
         let dh = target - a.heading;
         dh = Math.atan2(Math.sin(dh), Math.cos(dh));
         a.heading += Math.sign(dh) * Math.min(Math.abs(dh), TURN_RATE * dt);

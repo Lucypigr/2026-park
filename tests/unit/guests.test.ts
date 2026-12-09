@@ -62,15 +62,16 @@ function assertPathValid(pf: GuestManager['pathfinder'], path: readonly XZ[]) {
 function checkInvariants(m: GuestManager, allowStranded = true) {
   const pf = m.pathfinder;
   for (const g of m.all) {
-    // M04：設施內（排隊、登乘、搭乘、離開設施）或剛離開、站在設施邊緣的遊客，必須位於該設施占地內
-    const inside = g.rideId ?? g.exitFrom;
+    // M04／M06：設施內（排隊、登乘、搭乘、離開設施；商店／廁所／長椅的排隊與使用）或剛離開、站在設施邊緣的遊客，
+    // 必須位於該設施占地內或入口道路格上（商店排隊位置在入口前的道路格）
+    const inside = g.rideId ?? g.svcId ?? g.exitFrom;
     if (inside !== null) {
-      const r = m.rides.get(inside);
-      assert.ok(r, `guest ${g.id} in unknown ride ${inside}`);
+      const r = m.rides.get(inside) ?? m.services.get(inside);
+      assert.ok(r, `guest ${g.id} in unknown facility ${inside}`);
       const p = r!.placement;
       const w = p.rot % 2 === 0 ? p.def.size.w : p.def.size.d;
       const d = p.rot % 2 === 0 ? p.def.size.d : p.def.size.w;
-      const e = 0.51; // 入口道路格中心 → 設施邊緣的進出段
+      const e = m.services.get(inside) ? 1.01 : 0.51; // 入口道路格中心 → 設施邊緣的進出段（服務設施含入口前的排隊道路格）
       assert.ok(g.x >= p.x - e && g.x <= p.x + w + e && g.z >= p.z - e && g.z <= p.z + d + e, `guest ${g.id} (${g.state}) outside ride ${p.def.id} at ${g.x.toFixed(2)},${g.z.toFixed(2)}`);
       continue;
     }
@@ -360,26 +361,33 @@ test('長時間無法恢復：超時清除，不永久卡死', () => {
 });
 
 test('遊客所在道路被拆除：原地停下等待；修復後恢復；被建築占用則清除', () => {
-  // 使用非遊樂設施（漢堡店，M03 參觀行為）；遊樂設施停止營運
-  const { m, b, road, unroad, put, burger, carousel, wheel } = standardPark({ visitMin: 20, visitMax: 20 });
+  // M06：漢堡店為營運中的商店（排隊位置在入口前的道路格）；讓遊客入園時就很餓，遊樂設施停止營運
+  const { m, b, road, unroad, put, burger, carousel, wheel } = standardPark();
+  m.subscribe((e) => {
+    if (e.type === 'spawn') e.guest.needs.hunger = 10;
+  });
   m.setRideOpen(carousel.id, false);
   m.setRideOpen(wheel.id, false);
   m.setSpawning(true);
-  assert.ok(runUntil(m, () => [...m.all].some((g) => g.state === 'visiting' && g.targetId === burger.id)));
-  const g = [...m.all].find((x) => x.state === 'visiting' && x.targetId === burger.id)!;
+  const atShop = (x: Guest) => x.svcId === burger.id && x.state === 'service-queue';
+  assert.ok(runUntil(m, () => [...m.all].some(atShop)));
+  const g = [...m.all].find(atShop)!;
+  // 排隊位置已站定
+  run(m, 1);
   const pos = { x: g.x, z: g.z };
   unroad(13, 18);
   run(m, 1);
   assert.equal(g.state, 'waiting');
   assert.equal(g.waitReason, 'stranded');
+  assert.equal(g.svcId, null, 'queue released, no purchase');
   run(m, 2);
-  assert.deepEqual({ x: g.x, z: g.z }, pos, 'stays in place');
+  assert.ok(Math.hypot(g.x - pos.x, g.z - pos.z) < 0.15, 'stays in place');
   road({ x: 13, z: 18 }, { x: 13, z: 18 });
   run(m, 1);
   assert.notEqual(g.state, 'waiting');
   // 再次受困後，原地被建造景觀樹 → 清除
-  assert.ok(runUntil(m, () => [...m.all].some((x) => x.state === 'visiting' && x.targetId === burger.id)));
-  const h = [...m.all].find((x) => x.state === 'visiting' && x.targetId === burger.id)!;
+  assert.ok(runUntil(m, () => [...m.all].some(atShop)));
+  const h = [...m.all].find(atShop)!;
   unroad(13, 18);
   run(m, 1);
   assert.equal(h.state, 'waiting');

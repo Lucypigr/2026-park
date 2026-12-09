@@ -15,7 +15,9 @@ import { GameState } from '../state/GameState';
 import { Settings } from '../state/Settings';
 import { fmtMoney } from '../build/ParkBuildings';
 import { RIDE_STATUS_LABELS } from '../rides/rideConfig';
-import { BuildUi, type GuestInfo, type RideInfo } from '../ui/BuildUi';
+import { BuildUi, type GuestInfo, type RideInfo, type ServiceInfo } from '../ui/BuildUi';
+import { NEED_KEYS, NEED_LABELS } from '../guests/needsConfig';
+import { SERVICE_STATUS_LABELS } from '../services/serviceConfig';
 import { ECONOMY, type Speed } from '../economy/economyConfig';
 import { Finance } from '../economy/Finance';
 import { GameClock, ParkOps } from '../economy/ParkOps';
@@ -104,7 +106,7 @@ export class Game {
     this.buildUi = new BuildUi(this.hud, this.build, this.buildings, this.network, () => this.state.money);
     // —— 遊客（沿用同一份道路資料尋路） ——
     this.guests = new GuestManager(this.buildings, this.network, this.park.entrance, DEFAULT_GUEST_CONFIG, (Date.now() & 0x7fffffff) || 1);
-    this.ridePoses = new RidePoses(map, this.guests.rides);
+    this.ridePoses = new RidePoses(map, this.guests.rides, this.guests.services);
     this.ops = new ParkOps(this.clock, this.state, this.finance, this.guests);
     this.opsPanel = new OpsPanel(this.hud.root, this.opsSource());
     this.ops.subscribe(() => this.onOpsChanged());
@@ -116,6 +118,23 @@ export class Game {
       parkHint: () => this.parkHint(),
       selected: () => this.guestInfo(),
       clearSelection: () => this.selectGuest(null),
+    });
+    this.buildUi.setServiceSource({
+      info: (id) => this.serviceInfo(id),
+      setOpen: (id, open) => {
+        if (!this.guests.setServiceOpen(id, open)) return;
+        const name = this.buildings.get(id)?.def.name ?? '設施';
+        this.build.announce(open ? `${name}已開放營運` : `${name}已停止營運：排隊與未完成的服務取消（不收費）`, open ? 'ok' : 'info');
+        this.buildUi.refreshContext();
+      },
+      setPrice: (id, price) => {
+        const p = this.ops.setServicePrice(id, price);
+        if (p !== null) {
+          const name = this.buildings.get(id)?.def.name ?? '商店';
+          this.build.announce(`${name}售價 ${fmtMoney(p)}（之後排隊的遊客適用）`, 'ok');
+        }
+        return p;
+      },
     });
     this.buildUi.setRideSource({
       info: (id) => this.rideInfo(id),
@@ -297,7 +316,58 @@ export class Game {
       else if (g.state === 'riding') ride = `${name}・搭乘中（${GUEST_RIDE_PHASE[this.guests.rides.status(r)] ?? '等待開動'}）`;
       else if (g.state === 'exiting-ride') ride = `${name}・離開設施`;
     }
-    return { id: g.id, state: GUEST_STATE_LABELS[g.state], target, visited: g.visited.length, goal: g.visitGoal, note, money: g.money, ridesTaken: g.ridesTaken, ride };
+    const sv = g.svcId !== null ? this.guests.services.get(g.svcId) : undefined;
+    if (sv) {
+      const name = sv.placement.def.name;
+      if (g.svcPhase === 'queue') {
+        const k = sv.queue.indexOf(g);
+        ride = `${name}・排隊第 ${k + 1} 位（共 ${sv.queue.length} 人），已等候 ${Math.floor(g.svcTime)} 秒`;
+      } else if (g.svcPhase === 'to-slot') ride = `${name}・前往${sv.spec.kind === 'bench' ? '座位' : '櫃台'}`;
+      else ride = `${name}・${sv.spec.action}中`;
+    }
+    return {
+      id: g.id,
+      state: GUEST_STATE_LABELS[g.state],
+      target,
+      visited: g.visited.length,
+      goal: g.visitGoal,
+      note,
+      money: g.money,
+      ridesTaken: g.ridesTaken,
+      ride,
+      needs: NEED_KEYS.map((k) => ({ key: k, label: NEED_LABELS[k], value: g.needs[k] })),
+      satisfaction: g.satisfaction,
+      thoughts: [...g.thoughts].reverse().map((t) => ({ text: t.text, tone: t.tone })),
+    };
+  }
+
+  private serviceInfo(id: number): ServiceInfo | null {
+    const ss = this.guests.services;
+    const s = ss.get(id);
+    if (!s) return null;
+    const st = ss.status(s);
+    const sp = s.spec;
+    const today = this.ops.serviceToday(id);
+    return {
+      kind: sp.kind,
+      open: s.open,
+      status: SERVICE_STATUS_LABELS[st],
+      statusKey: st,
+      item: sp.item,
+      effect: `${NEED_LABELS[sp.need]} +${sp.restore}`,
+      duration: sp.duration,
+      price: s.price,
+      reference: sp.price,
+      unitCost: sp.unitCost,
+      share: sp.price > 0 ? acceptShare(s.price, sp.price, ECONOMY.toleranceMin, ECONOMY.toleranceMax) : 1,
+      queue: s.queue.length,
+      queueMax: sp.queueMax,
+      users: ss.users(s),
+      capacity: sp.capacity,
+      today: today ? { uses: today.uses, revenue: today.revenue, cost: today.cost, net: today.net } : { uses: 0, revenue: 0, cost: 0, net: 0 },
+      connected: s.connected,
+      lock: this.guests.lockReason(id),
+    };
   }
 
   // —— M05：每日營運 ——
@@ -391,6 +461,7 @@ export class Game {
       acceptShare: (p) => acceptShare(p, ECONOMY.ticketPrice, ECONOMY.toleranceMin, ECONOMY.toleranceMax),
       today: () => ops().today,
       todayGuests: () => ops().todayGuests,
+      satisfaction: () => ({ rating: ops().rating, average: ops().parkSatisfaction, leaves: ops().todayLeaves, complaints: ops().complaints(3) }),
       warning: () => (ops().phase === 'settlement' ? null : this.noRideWarning()),
       records: () => this.finance.entries,
       facilityName: (id) => {
@@ -486,7 +557,7 @@ export class Game {
     this.updateClock();
     // 情境列與營運面板即時更新：選取中的遊客、營業中提示、選取中的遊樂設施營運資料
     const bt = this.build.state;
-    const rideOpen = bt.kind === 'inspect' && !bt.confirmDemolish && this.guests.rides.get(bt.id) !== undefined;
+    const rideOpen = bt.kind === 'inspect' && !bt.confirmDemolish && (this.guests.rides.get(bt.id) !== undefined || this.guests.services.get(bt.id) !== undefined);
     const running = this.ops.phase === 'open' || this.ops.phase === 'closing';
     if (this.selectedGuest !== null || running || rideOpen || this.opsPanel.isOpen) {
       this.guestInfoTimer += dt;

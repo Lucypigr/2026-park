@@ -3,6 +3,7 @@ import type { Guest } from '../guests/Guest';
 import type { GridMap } from '../map/GridMap';
 import { heightAt, localToTile, seatPose, tileToLocal, type SeatPose } from '../rides/rideGeometry';
 import type { RideSystem } from '../rides/RideSystem';
+import type { ServiceSystem } from '../services/ServiceSystem';
 
 /** 座位姿勢查詢（GuestsView 使用；只讀取模擬資料） */
 export interface RidePoseSource {
@@ -28,9 +29,19 @@ export class RidePoses implements RidePoseSource {
   constructor(
     private readonly map: GridMap,
     private readonly rides: RideSystem,
+    private readonly services: ServiceSystem | null = null,
   ) {}
 
   seat(g: Guest, alpha: number, pos: THREE.Vector3, quat: THREE.Quaternion): { straddle: boolean } | null {
+    // M06：坐在長椅上休息
+    if (g.svcId !== null && this.services) {
+      const b = this.services.seatPose(g);
+      if (!b) return null;
+      pos.set(this.map.minX + b.x * this.map.tileSize, b.y, this.map.minZ + b.z * this.map.tileSize);
+      quat.setFromAxisAngle(Y, b.yaw);
+      this.result.straddle = false;
+      return this.result;
+    }
     if (g.state !== 'riding' || g.rideId === null || g.seat < 0) return null;
     const r = this.rides.get(g.rideId);
     if (!r) return null;
@@ -46,6 +57,8 @@ export class RidePoses implements RidePoseSource {
   }
 
   groundY(g: Guest, tx: number, tz: number): number {
+    const sid = g.svcId ?? g.exitFrom;
+    if (sid !== null && this.services?.get(sid)) return this.services.groundAt(sid, tx, tz);
     const id = g.rideId ?? g.exitFrom;
     if (id === null) return 0;
     const r = this.rides.get(id);

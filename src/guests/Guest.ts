@@ -1,13 +1,27 @@
 import type { TileCoord } from '../map/GridMap';
+import type { GuestMood, NeedKey, Thought } from './needsConfig';
 
 /**
  * 遊客行為狀態（有限狀態機）：
  *  entering → choosing → walking →（遊樂設施）queuing → boarding → riding → exiting-ride → choosing …
  *                               →（其他設施）visiting → choosing … → leaving → （離園移除）
  *  任何移動中的狀態在路徑失效且無替代方案時 → waiting，道路修復後恢復，超時則清除。
- *  queuing／boarding／riding／exiting-ride 由 rides/RideSystem 控制（設施內移動），其餘由 GuestManager 控制。
+ *  queuing／boarding／riding／exiting-ride 由 rides/RideSystem 控制（設施內移動），
+ *  service-queue／service（商店、廁所、長椅的排隊與使用）由 services/ServiceSystem 控制，其餘由 GuestManager 控制。
  */
-export type GuestState = 'entering' | 'choosing' | 'walking' | 'visiting' | 'queuing' | 'boarding' | 'riding' | 'exiting-ride' | 'leaving' | 'waiting';
+export type GuestState =
+  | 'entering'
+  | 'choosing'
+  | 'walking'
+  | 'visiting'
+  | 'queuing'
+  | 'boarding'
+  | 'riding'
+  | 'exiting-ride'
+  | 'service-queue'
+  | 'service'
+  | 'leaving'
+  | 'waiting';
 
 export const GUEST_STATE_LABELS: Record<GuestState, string> = {
   entering: '進入園區',
@@ -18,12 +32,20 @@ export const GUEST_STATE_LABELS: Record<GuestState, string> = {
   boarding: '登乘中',
   riding: '搭乘中',
   'exiting-ride': '離開設施',
+  'service-queue': '排隊等候',
+  service: '使用服務設施',
   leaving: '返回入口離園',
   waiting: '等待道路',
 };
 
 /** 設施內的狀態（由 RideSystem 控制） */
 export const RIDE_STATES: ReadonlySet<GuestState> = new Set(['queuing', 'boarding', 'riding', 'exiting-ride']);
+
+/** 服務設施內的狀態（由 ServiceSystem 控制） */
+export const SERVICE_STATES: ReadonlySet<GuestState> = new Set(['service-queue', 'service']);
+
+/** 服務設施內的階段：排隊 → 走向服務位置 → 使用中 */
+export type ServicePhase = 'queue' | 'to-slot' | 'using';
 
 /** 移動路線上的點（地格座標系的浮點位置；地格中心 = x + 0.5）。tile 為該點所在的道路格索引（入口外的閘道點為 -1） */
 export interface Waypoint {
@@ -113,6 +135,30 @@ export interface Guest {
   exitFrom: number | null;
   /** 暫時不選擇的設施（離開隊伍後的冷卻；設施 id → 模擬時間） */
   readonly avoid: Map<number, number>;
+  // —— M06：需求、滿意度與服務設施（純資料，可序列化） ——
+  /** 基本需求 0–100（越高越好）：飽食度、水分、如廁舒適度、體力 */
+  readonly needs: Record<NeedKey, number>;
+  /** 滿意度 0–100 */
+  satisfaction: number;
+  /** 近期想法（舊 → 新，最多 thoughtLimit 筆） */
+  readonly thoughts: Thought[];
+  /** 心情評估狀態（冷卻、需求偏低計時、景觀累計、各原因扣除量） */
+  readonly mood: GuestMood;
+  /** 已使用服務設施的次數（購買、如廁、休息） */
+  servicesUsed: number;
+  /** 目前所在的服務設施（排隊或使用中）；null＝不在服務設施 */
+  svcId: number | null;
+  svcPhase: ServicePhase | null;
+  /** 分配到的服務位置（-1＝尚未分配） */
+  svcSlot: number;
+  /** 加入排隊時鎖定的售價（-1＝未排隊） */
+  svcPrice: number;
+  /** 在目前服務階段的秒數（排隊時間或使用時間） */
+  svcTime: number;
+  /** 在建築內使用中（公共廁所）：畫面不顯示 */
+  inside: boolean;
+  /** 因滿意度過低提早離園 */
+  earlyLeave: boolean;
 }
 
 export const tileIndex = (width: number, x: number, z: number) => z * width + x;

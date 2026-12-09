@@ -36,7 +36,7 @@ const balance = (page) =>
   G(page, () => {
     const f = window.__TPT__.ops.finance();
     const t = f.totals;
-    return { m: window.__TPT__.game.state.money, f: t.ticket + t['ride-fare'] - t['ride-cost'] - t.maintenance, fare: t['ride-fare'], n: f.counts['ride-fare'], cost: t['ride-cost'], runs: f.counts['ride-cost'] };
+    return { m: window.__TPT__.game.state.money, f: t.ticket + t['ride-fare'] + t['food-sale'] - t['ride-cost'] - t['food-cost'] - t.maintenance, fare: t['ride-fare'], n: f.counts['ride-fare'], cost: t['ride-cost'], runs: f.counts['ride-cost'] };
   });
 /** 扣除營運收支後的資金（畫面持續運作時可能有新的收支入帳；建造／拆除以外必須不變） */
 const netOf = (b) => b.m - b.f;

@@ -5,11 +5,24 @@ import type { TileCoord } from '../map/GridMap';
 import type { EntranceArea } from '../map/parkLayout';
 import { DEFAULT_RIDE_RULES, type RideRules } from '../rides/rideConfig';
 import { RideSystem, type ReleaseReason, type Ride } from '../rides/RideSystem';
-import { RIDE_STATES, type Guest, type GuestState, type WaitReason, type Waypoint } from './Guest';
+import { RIDE_STATES, SERVICE_STATES, type Guest, type GuestState, type WaitReason, type Waypoint } from './Guest';
 import { createRng, DEFAULT_GUEST_CONFIG, type GuestConfig } from './guestConfig';
 import { Pathfinder, type WalkGraph } from './Pathfinder';
 import { clampPrice } from '../economy/economyConfig';
 import { willingToPay } from '../economy/pricing';
+import {
+  DEFAULT_NEEDS_CONFIG,
+  NEED_KEYS,
+  NEED_LOW_THOUGHTS,
+  NEED_MISSING_THOUGHTS,
+  NEED_URGENT_THOUGHTS,
+  type MoodReason,
+  type NeedKey,
+  type NeedsConfig,
+  type Thought,
+} from './needsConfig';
+import { ServiceSystem, type Service, type ServiceRelease } from '../services/ServiceSystem';
+import { DEFAULT_SERVICE_RULES, SERVICE_SPECS, type ServiceKind, type ServiceRules } from '../services/serviceConfig';
 
 /** 入園規則（M05 正式營運）。未設定時為獨立測試場景：不收門票、不檢查價格。 */
 export interface AdmissionRules {
@@ -34,7 +47,10 @@ export type GuestEvent =
   | { type: 'despawn'; guest: Guest; reason: DespawnReason }
   | { type: 'admit'; guest: Guest; ticket: number }
   | { type: 'reject'; reason: RejectReason }
-  | { type: 'ride-run'; placement: Placement; riders: number; capacity: number; cost: number };
+  | { type: 'ride-run'; placement: Placement; riders: number; capacity: number; cost: number }
+  | { type: 'service'; guest: Guest; placement: Placement; kind: ServiceKind; price: number; cost: number }
+  | { type: 'leave-service'; guest: Guest; placement: Placement; reason: ServiceRelease }
+  | { type: 'early-leave'; guest: Guest };
 
 export type DespawnReason = 'left' | 'timeout' | 'blocked' | 'evacuated';
 
@@ -71,9 +87,16 @@ export class GuestManager {
   private readonly listeners = new Set<(e: GuestEvent) => void>();
   private readonly countListeners = new Set<(count: number) => void>();
   private lastCount = 0;
-  readonly stats = { spawned: 0, left: 0, timedOut: 0, blocked: 0, evacuated: 0, rejected: 0, rechecks: 0, replans: 0 };
+  readonly stats = { spawned: 0, left: 0, timedOut: 0, blocked: 0, evacuated: 0, rejected: 0, rechecks: 0, replans: 0, earlyLeft: 0 };
   /** 遊樂設施營運（排隊、登乘、運轉、下乘、收費） */
   readonly rides: RideSystem;
+  /** 商店與服務設施營運（排隊、服務、交易） */
+  readonly services: ServiceSystem;
+  /** 需求與滿意度設定 */
+  readonly needs: NeedsConfig;
+  /** 景觀：每格周圍的景觀樹數量（建造變更後重新計算，不逐影格檢查） */
+  private scenery: Uint8Array = new Uint8Array(0);
+  private sceneryDirty = true;
 
   constructor(
     buildings: ParkBuildings,
@@ -82,11 +105,14 @@ export class GuestManager {
     config: GuestConfig = DEFAULT_GUEST_CONFIG,
     seed = 20261209,
     rideRules: RideRules = DEFAULT_RIDE_RULES,
+    needs: NeedsConfig = DEFAULT_NEEDS_CONFIG,
+    serviceRules: ServiceRules = DEFAULT_SERVICE_RULES,
   ) {
     this.buildings = buildings;
     this.graph = graph;
     this.entrance = entrance;
     this.config = config;
+    this.needs = needs;
     this.rng = createRng(seed);
     this.pathfinder = new Pathfinder(graph);
     const pf = this.pathfinder;
@@ -106,19 +132,40 @@ export class GuestManager {
       buildings.wallet,
       rideRules,
     );
+    this.services = new ServiceSystem(
+      {
+        isConnected: (p) => this.facilityReachable(p),
+        isWalkableIndex: (i) => pf.isWalkableIndex(i),
+        index: (x, z) => (pf.inBounds(x, z) ? pf.index(x, z) : -1),
+        served: (g, sv, price, cost) => this.onServed(g, sv, price, cost),
+        released: (g, sv, reason, tile) => this.onServiceRelease(g, sv, reason, tile),
+      },
+      buildings.wallet,
+      serviceRules,
+    );
+    this.services.setAccepting(false);
     // 設施內仍有遊客時禁止移動或拆除
     buildings.setGuard((p) => this.lockReason(p.id));
     this.rides.sync(buildings);
+    this.services.sync(buildings);
   }
 
   /** 設施內有遊客（排隊、登乘、搭乘、下乘中或剛離開仍站在設施邊緣）時，不可移動或拆除的原因 */
   lockReason(id: number): string | null {
     const p = this.buildings.get(id);
     if (!p) return null;
-    let n = this.rides.occupancy(id);
-    for (const g of this.guests.values()) if (g.exitFrom === id && g.rideId === null) n++;
+    let n = this.rides.occupancy(id) + this.services.occupancy(id);
+    for (const g of this.guests.values()) if (g.exitFrom === id && g.rideId === null && g.svcId === null) n++;
     if (n === 0) return null;
-    return `${p.def.name}內仍有 ${n} 位遊客（排隊／搭乘中），請先停止營運並等待遊客離開`;
+    const what = this.services.isService(p) ? '排隊／使用中' : '排隊／搭乘中';
+    return `${p.def.name}內仍有 ${n} 位遊客（${what}），請先停止營運並等待遊客離開`;
+  }
+
+  /** 開放／停止商店或服務設施；停止時取消排隊與尚未完成的服務（不收費） */
+  setServiceOpen(id: number, open: boolean): boolean {
+    if (!this.services.setOpen(id, open)) return false;
+    this.worldChanged();
+    return true;
   }
 
   /** 開放／停止設施營運；前往該設施的遊客會重新選擇目標 */
@@ -219,6 +266,8 @@ export class GuestManager {
     if (this.spawningOn === on) return;
     this.spawningOn = on;
     this.spawnTimer = 0;
+    // 商店與服務只在營業中接受顧客；閉園時取消未完成的交易與服務（不收費、不扣商品成本）
+    this.services.setAccepting(on);
     if (!on) {
       for (const g of this.guests.values()) {
         if (g.state === 'walking' || g.state === 'choosing') this.leave(g);
@@ -231,8 +280,10 @@ export class GuestManager {
 
   /** 道路或設施變更後呼叫（RoadNetwork 已重新計算） */
   worldChanged(): void {
-    // 設施紀錄與連通（失去連通的設施讓尚未登乘者退出隊伍）
+    // 設施紀錄與連通（失去連通的設施讓尚未登乘者退出隊伍、取消服務）
     this.rides.sync(this.buildings);
+    this.services.sync(this.buildings);
+    this.sceneryDirty = true;
     for (const g of this.guests.values()) {
       // 正在走向的道路格被拆除：立即處理，絕不走進已拆除的道路
       if (g.nextTile >= 0 && !this.pathfinder.isWalkableIndex(g.nextTile) && (g.state === 'walking' || g.state === 'leaving')) {
@@ -291,7 +342,11 @@ export class GuestManager {
     }
     // 設施營運與設施內移動（與遊客相同的模擬時間）
     this.rides.step(dt);
-    for (const g of this.guests.values()) this.updateGuest(g, dt);
+    this.services.step(dt);
+    for (const g of this.guests.values()) {
+      this.updateNeeds(g, dt);
+      this.updateGuest(g, dt);
+    }
     if (this.guests.size !== this.lastCount) {
       this.lastCount = this.guests.size;
       for (const l of this.countListeners) l(this.lastCount);
@@ -363,7 +418,29 @@ export class GuestManager {
       tolerance,
       ticketPaid: 0,
       queuePrice: -1,
+      needs: { hunger: 0, hydration: 0, bladder: 0, energy: 0 },
+      satisfaction: this.needs.initialSatisfaction,
+      thoughts: [],
+      mood: {
+        timer: this.rng() * this.needs.evalInterval,
+        cooldown: {},
+        lowSince: { hunger: -1, hydration: -1, bladder: -1, energy: -1 },
+        lowNoted: { hunger: false, hydration: false, bladder: false, energy: false },
+        scenery: 0,
+        lost: {},
+      },
+      servicesUsed: 0,
+      svcId: null,
+      svcPhase: null,
+      svcSlot: -1,
+      svcPrice: -1,
+      svcTime: 0,
+      inside: false,
+      earlyLeave: false,
     };
+    // 四種基本需求：入園時的個體差異（固定種子亂數）
+    const nc = this.needs;
+    for (const k of NEED_KEYS) g.needs[k] = nc.initialMin + this.rng() * (nc.initialMax - nc.initialMin);
     if (adm) {
       // 入園交易：扣除遊客金錢 → 增加園區資金並記錄門票收入（免費門票不產生紀錄）
       g.money = money - ticket;
@@ -407,8 +484,8 @@ export class GuestManager {
 
   private updateGuest(g: Guest, dt: number): void {
     g.stateTime += dt;
-    // 設施內（排隊、登乘、搭乘、離開設施）由 RideSystem 處理
-    if (RIDE_STATES.has(g.state)) return;
+    // 設施內（排隊、登乘、搭乘、離開設施）由 RideSystem 處理；商店與服務設施內由 ServiceSystem 處理
+    if (RIDE_STATES.has(g.state) || SERVICE_STATES.has(g.state)) return;
     switch (g.state) {
       case 'entering':
         if (this.move(g, dt)) {
@@ -500,10 +577,22 @@ export class GuestManager {
     g.routeIndex = 0;
   }
 
-  /** 選擇下一個設施；沒有新的可抵達設施時離園 */
+  /**
+   * 選擇下一個目的地（只在思考結束、離開設施等決策時機呼叫，不逐影格重新決策）：
+   *  - 滿意度過低 → 提早離園。
+   *  - 需求低於 considerBelow → 考量能恢復該需求的服務設施；低於 urgentBelow → 只在能恢復迫切需求的設施中選擇。
+   *  - 尚未達到參觀目標 → 可搭乘尚未搭過的遊樂設施。
+   *  - 權重考量需求迫切程度、道路距離、排隊情況；不可抵達、停止營運、排隊已滿、金錢不足或價格超出接受程度者排除。
+   *  - 沒有任何可行選項 → 返回入口離園（不反覆選擇相同的無效目標）。
+   */
   private choose(g: Guest): void {
-    if (!this.spawningOn || g.visited.length >= g.visitGoal) {
+    if (!this.spawningOn) {
       this.leave(g);
+      return;
+    }
+    const nc = this.needs;
+    if (g.satisfaction < nc.earlyLeaveBelow) {
+      this.leaveEarly(g);
       return;
     }
     const a = this.anchor(g);
@@ -512,27 +601,84 @@ export class GuestManager {
       return;
     }
     const from = this.pathfinder.coord(a);
-    const options: { p: Placement; tile: TileCoord; dir: number; w: number }[] = [];
+    const goalDone = g.visited.length >= g.visitGoal;
+    const low = new Set<NeedKey>();
+    const urgent = new Set<NeedKey>();
+    for (const k of NEED_KEYS) {
+      if (g.needs[k] < nc.considerBelow) low.add(k);
+      if (g.needs[k] < nc.urgentBelow) urgent.add(k);
+    }
+    const options: { p: Placement; tile: TileCoord; dir: number; w: number; need: NeedKey | null }[] = [];
+    /** 偏低需求的設施存在但無法使用的原因（價格過高或忙碌） */
+    const blocked = new Map<NeedKey, 'price' | 'busy'>();
+    let ridePrice: Placement | null = null;
     for (const p of this.visitables()) {
-      if (g.visited.includes(p.id)) continue;
+      const sv = this.services.get(p.id);
       const until = g.avoid.get(p.id);
       if (until !== undefined) {
-        if (until > this.simTime) continue;
+        if (until > this.simTime) {
+          if (sv && low.has(sv.spec.need) && !blocked.has(sv.spec.need)) blocked.set(sv.spec.need, 'busy');
+          continue;
+        }
         g.avoid.delete(p.id);
       }
-      // 遊樂設施：開放、連通、有排隊空間、金錢足夠
-      if (this.rides.isRide(p) && this.rides.unavailable(p.id, g)) continue;
+      let w: number;
+      let need: NeedKey | null = null;
+      let crowd = 0;
+      if (this.rides.isRide(p)) {
+        if (goalDone || g.visited.includes(p.id)) continue;
+        // 遊樂設施：開放、連通、有排隊空間、金錢足夠、價格可接受
+        const why = this.rides.unavailable(p.id, g);
+        if (why) {
+          if (why === 'too-expensive' || why === 'no-money') ridePrice ??= p;
+          continue;
+        }
+        const r = this.rides.get(p.id)!;
+        crowd = r.queue.length / r.spec.queueMax;
+        w = this.config.rideWeight;
+      } else if (sv) {
+        need = sv.spec.need;
+        if (!low.has(need)) continue;
+        const why = this.services.unavailable(p.id, g);
+        if (why) {
+          if (why === 'too-expensive' || why === 'no-money') {
+            if (!blocked.has(need)) blocked.set(need, 'price');
+          } else if (why === 'full') blocked.set(need, 'busy');
+          continue;
+        }
+        crowd = sv.spec.queueMax > 0 ? sv.queue.length / sv.spec.queueMax : 0;
+        w = nc.serviceWeight * (1 + (2 * (nc.considerBelow - g.needs[need])) / nc.considerBelow);
+        if (urgent.has(need)) w *= nc.urgentPriority;
+      } else {
+        // 其他可參觀的設施（M03 參觀行為）
+        if (goalDone || g.visited.includes(p.id)) continue;
+        w = 1;
+      }
       const t = this.targetOf(p);
       if (!t || !this.pathfinder.canReach(from, t.tile)) continue;
-      options.push({ p, tile: t.tile, dir: t.dir, w: p.def.category === 'ride' ? this.config.rideWeight : 1 });
+      const dist = Math.abs(t.tile.x - from.x) + Math.abs(t.tile.z - from.z);
+      w = (w / (1 + dist / nc.distanceScale)) * (1 - 0.5 * Math.min(1, crowd));
+      options.push({ p, tile: t.tile, dir: t.dir, w, need });
     }
-    if (options.length === 0) {
+    // 偏低的需求沒有可用設施：價格太高或找不到（有冷卻，不會因重複決策瞬間扣光）
+    for (const k of low) {
+      if (options.some((o) => o.need === k)) continue;
+      const why = blocked.get(k);
+      if (why === 'price') this.penalize(g, 'price', nc.pricePenalty, `price:${k}`, `${itemOf(k)}太貴了`);
+      else if (why === undefined) this.penalize(g, 'missing', nc.missingPenalty, `missing:${k}`, NEED_MISSING_THOUGHTS[k]);
+    }
+    if (!goalDone && ridePrice && !options.some((o) => o.need === null)) {
+      this.penalize(g, 'price', nc.pricePenalty, 'price:ride', `${ridePrice.def.name}太貴了`);
+    }
+    const pressing = options.filter((o) => o.need !== null && urgent.has(o.need));
+    const pool = pressing.length ? pressing : options;
+    if (pool.length === 0) {
       this.leave(g);
       return;
     }
-    let r = this.rng() * options.reduce((s, o) => s + o.w, 0);
-    let pick = options[options.length - 1];
-    for (const o of options) {
+    let r = this.rng() * pool.reduce((sum, o) => sum + o.w, 0);
+    let pick = pool[pool.length - 1];
+    for (const o of pool) {
       r -= o.w;
       if (r < 0) {
         pick = o;
@@ -569,6 +715,19 @@ export class GuestManager {
       this.emit({ type: 'arrive', guest: g, placement: p });
       return;
     }
+    if (this.services.isService(p)) {
+      // 商店／廁所／長椅：加入排隊或直接前往空位；停止營運、排隊已滿、金錢不足時重新選擇
+      const why = this.services.join(p.id, g);
+      if (why) {
+        if (why === 'full') g.avoid.set(p.id, this.simTime + this.services.rules.avoidCooldown);
+        this.think(g);
+        return;
+      }
+      g.waitTime = 0;
+      g.waitReason = null;
+      this.emit({ type: 'arrive', guest: g, placement: p });
+      return;
+    }
     this.setState(g, 'visiting');
     const c = this.config;
     g.duration = c.visitMin + this.rng() * (c.visitMax - c.visitMin);
@@ -592,9 +751,14 @@ export class GuestManager {
     if (reason === 'done') {
       g.visited.push(r.id);
       g.ridesTaken++;
+      // 搭乘完成：消耗少量體力、增加滿意度
+      g.needs.energy = clamp100(g.needs.energy - this.needs.rideEnergyCost);
+      this.adjust(g, this.needs.rideSatisfaction, 'ride');
+      this.think_(g, `ride:${r.id}`, `${r.placement.def.name}很好玩！`, 'good', 0);
       this.emit({ type: 'ride-end', guest: g, placement: r.placement });
     } else if (reason !== 'resume') {
       if (reason !== 'leave' && reason !== 'removed') g.avoid.set(r.id, this.simTime + this.rides.rules.avoidCooldown);
+      if (reason === 'timeout') this.penalize(g, 'queue', this.needs.queueGiveUpPenalty, 'queue-giveup', '排隊時間太久，不排了');
       this.emit({ type: 'leave-ride', guest: g, placement: r.placement, reason });
     }
     g.exitFrom = r.id;
@@ -614,6 +778,162 @@ export class GuestManager {
     }
     if (done) this.leave(g);
     else this.think(g);
+  }
+
+  /** 服務完成（已付款）：恢復需求、增加滿意度 */
+  private onServed(g: Guest, sv: Service, price: number, cost: number): void {
+    const spec = sv.spec;
+    g.needs[spec.need] = clamp100(g.needs[spec.need] + spec.restore);
+    g.servicesUsed++;
+    g.mood.lowSince[spec.need] = -1;
+    this.adjust(g, this.needs.serviceSatisfaction, 'service');
+    this.think_(g, `served:${spec.kind}:${spec.need}`, spec.thought, 'good', 0);
+    this.emit({ type: 'service', guest: g, placement: sv.placement, kind: spec.kind, price, cost });
+  }
+
+  /** ServiceSystem 交回遊客（完成、逾時、取消）：回到入口道路格後繼續決策或離園 */
+  private onServiceRelease(g: Guest, sv: Service, reason: ServiceRelease, outTile: number): void {
+    if (reason === 'timeout') {
+      g.avoid.set(sv.id, this.simTime + this.services.rules.avoidCooldown);
+      this.penalize(g, 'queue', this.needs.queueGiveUpPenalty, 'queue-giveup', '排隊時間太久，不排了');
+    } else if (reason === 'no-money') this.think_(g, 'no-money', '錢不夠了', 'bad');
+    if (reason !== 'done') this.emit({ type: 'leave-service', guest: g, placement: sv.placement, reason });
+    g.targetId = null;
+    g.targetTile = null;
+    g.route = [];
+    g.routeIndex = 0;
+    g.nextTile = -1;
+    g.tile = outTile;
+    g.waitTime = 0;
+    g.waitReason = null;
+    const done = !this.spawningOn || reason === 'park-closed';
+    if (outTile < 0) {
+      // 入口道路已不存在：停在原地等待道路修復（M03 受困機制）
+      this.wait(g, 'stranded', done ? 'leave' : 'visit');
+      return;
+    }
+    if (done) this.leave(g);
+    else this.think(g);
+  }
+
+  /** 滿意度過低：提早離園 */
+  private leaveEarly(g: Guest): void {
+    if (!g.earlyLeave) {
+      g.earlyLeave = true;
+      this.stats.earlyLeft++;
+      this.think_(g, 'early-leave', '不太開心，先回家了', 'bad', 0);
+      this.emit({ type: 'early-leave', guest: g });
+    }
+    this.leave(g);
+  }
+
+  // —— 需求與滿意度 ——
+
+  /** 每個模擬步：依模擬時間消耗需求（暫停、背景分頁時不呼叫）；每 evalInterval 秒評估一次想法與滿意度 */
+  private updateNeeds(g: Guest, dt: number): void {
+    const d = this.needs.decay;
+    const n = g.needs;
+    n.hunger = Math.max(0, n.hunger - d.hunger * dt);
+    n.hydration = Math.max(0, n.hydration - d.hydration * dt);
+    n.bladder = Math.max(0, n.bladder - d.bladder * dt);
+    // 體力只在步行期間消耗；坐在長椅上不消耗
+    if (g.moving && (g.state === 'walking' || g.state === 'leaving' || g.state === 'entering')) n.energy = Math.max(0, n.energy - d.energy * dt);
+    g.mood.timer -= dt;
+    if (g.mood.timer <= 0) {
+      g.mood.timer += this.needs.evalInterval;
+      this.evaluate(g, this.needs.evalInterval);
+    }
+  }
+
+  private evaluate(g: Guest, dt: number): void {
+    const nc = this.needs;
+    const m = g.mood;
+    for (const k of NEED_KEYS) {
+      const v = g.needs[k];
+      if (v < nc.considerBelow) {
+        if (!m.lowNoted[k]) {
+          m.lowNoted[k] = true;
+          this.think_(g, `low:${k}`, NEED_LOW_THOUGHTS[k], 'info');
+        }
+      } else m.lowNoted[k] = false;
+      if (v < nc.urgentBelow) {
+        if (m.lowSince[k] < 0) m.lowSince[k] = this.simTime;
+        else if (this.simTime - m.lowSince[k] >= nc.lowGrace) {
+          // 需求長期不足：持續小幅降低滿意度
+          this.adjust(g, -nc.lowPenaltyPerSecond * dt, k);
+          this.think_(g, `urgent:${k}`, NEED_URGENT_THOUGHTS[k], 'bad', nc.penaltyCooldown);
+        }
+      } else m.lowSince[k] = -1;
+    }
+    if (g.state === 'waiting') {
+      this.adjust(g, -nc.strandedPerSecond * dt, 'stranded');
+      this.think_(g, 'stranded', '道路不通，走不了', 'bad', nc.penaltyCooldown);
+    } else if (g.state === 'queuing' && g.queueTime >= nc.queueLongAfter) {
+      this.penalize(g, 'queue', nc.queuePenalty, 'queue-long', '排隊時間太久');
+    }
+    // 景觀：周圍景觀樹提供少量滿意度（棵數與每位遊客累計皆有上限）
+    if (m.scenery < nc.sceneryCap && g.satisfaction < 100) {
+      const trees = this.sceneryAt(g.x, g.z);
+      if (trees > 0) {
+        const gain = Math.min(nc.sceneryCap - m.scenery, Math.min(trees, nc.sceneryMaxTrees) * nc.sceneryPerTree * dt);
+        m.scenery += gain;
+        this.adjust(g, gain, 'scenery');
+        this.think_(g, 'scenery', '園區景觀很漂亮', 'good', 300);
+      }
+    }
+  }
+
+  /** 調整滿意度（限制 0–100），記錄負面原因的扣除量 */
+  private adjust(g: Guest, delta: number, reason: MoodReason): void {
+    const before = g.satisfaction;
+    g.satisfaction = clamp100(before + delta);
+    const d = g.satisfaction - before;
+    if (d < 0) g.mood.lost[reason] = (g.mood.lost[reason] ?? 0) - d;
+  }
+
+  /** 一次性的負面事件：同一 key 在冷卻期間不重複扣除 */
+  private penalize(g: Guest, reason: MoodReason, amount: number, key: string, text: string): void {
+    const k = `p:${key}`;
+    if ((g.mood.cooldown[k] ?? -Infinity) > this.simTime) return;
+    g.mood.cooldown[k] = this.simTime + this.needs.penaltyCooldown;
+    this.adjust(g, -amount, reason);
+    this.think_(g, key, text, 'bad', 0);
+  }
+
+  /** 新增想法（同一想法在冷卻期間不重複新增） */
+  private think_(g: Guest, key: string, text: string, tone: Thought['tone'], cooldown = this.needs.thoughtCooldown): void {
+    const k = `t:${key}`;
+    if ((g.mood.cooldown[k] ?? -Infinity) > this.simTime) return;
+    g.mood.cooldown[k] = this.simTime + cooldown;
+    g.thoughts.push({ key, text, tone, time: this.simTime });
+    while (g.thoughts.length > this.needs.thoughtLimit) g.thoughts.shift();
+  }
+
+  /** 位置周圍的景觀樹數量（以格線預先計算；建造變更後重建） */
+  sceneryAt(x: number, z: number): number {
+    if (this.sceneryDirty) this.rebuildScenery();
+    const tx = Math.floor(x);
+    const tz = Math.floor(z);
+    if (!this.pathfinder.inBounds(tx, tz)) return 0;
+    return this.scenery[this.pathfinder.index(tx, tz)];
+  }
+
+  private rebuildScenery(): void {
+    this.sceneryDirty = false;
+    const w = this.pathfinder.width;
+    const d = this.graph.depth;
+    const grid = new Uint8Array(w * d);
+    const rad = this.needs.sceneryRadius;
+    for (const p of this.buildings.all) {
+      if (p.def.category !== 'scenery') continue;
+      for (let z = Math.max(0, p.z - rad); z <= Math.min(d - 1, p.z + rad); z++) {
+        for (let x = Math.max(0, p.x - rad); x <= Math.min(w - 1, p.x + rad); x++) {
+          const i = z * w + x;
+          if (grid[i] < 255) grid[i]++;
+        }
+      }
+    }
+    this.scenery = grid;
   }
 
   /** 返回入口：沿道路到入口內側，再穿過閘道離園 */
@@ -683,8 +1003,9 @@ export class GuestManager {
   private despawn(g: Guest, reason: DespawnReason): void {
     if (!this.guests.delete(g.id)) return;
     this.queued.delete(g.id);
-    // 同步清除排隊、座位等設施紀錄
+    // 同步清除排隊、座位、服務位置等設施紀錄
     this.rides.forget(g);
+    this.services.forget(g);
     g.exitFrom = null;
     if (reason === 'left') this.stats.left++;
     else if (reason === 'timeout') this.stats.timedOut++;
@@ -725,10 +1046,14 @@ export class GuestManager {
         if (g.waitRevision === this.graph.revision) break;
         if (this.anchor(g) < 0 && g.exitFrom !== null) {
           // 站在設施邊緣：出入口道路恢復後由該處踏上道路
-          const t = this.rides.resume(g);
+          const t = this.services.get(g.exitFrom) ? this.services.resume(g) : this.rides.resume(g);
           if (t === -2) break;
           if (t < 0) {
-            g.waitRevision = this.graph.revision;
+            // 所在位置（例如入口前的排隊道路格）被其他建築占用：無法恢復，清除
+            const here = this.tileAt(g);
+            const occ = here ? this.buildings.occupantAt(here.x, here.z) : undefined;
+            if (occ && !occ.def.isPath && occ.id !== g.exitFrom) this.despawn(g, 'blocked');
+            else g.waitRevision = this.graph.revision;
             break;
           }
           g.tile = t;
@@ -756,6 +1081,10 @@ export class GuestManager {
     if (p && this.rides.isRide(p)) {
       const r = this.rides.get(p.id);
       if (!r || !this.rides.accepting(r)) return false;
+    }
+    if (p && this.services.isService(p)) {
+      const sv = this.services.get(p.id);
+      if (!sv || !this.services.accepting(sv)) return false;
     }
     return !!t && t.tile.x === g.targetTile.x && t.tile.z === g.targetTile.z;
   }
@@ -826,4 +1155,12 @@ export class GuestManager {
   private emit(e: GuestEvent): void {
     for (const l of this.listeners) l(e);
   }
+}
+
+const clamp100 = (v: number) => Math.min(100, Math.max(0, v));
+
+/** 能恢復該需求的商品名稱（價格過高的想法） */
+function itemOf(need: NeedKey): string {
+  for (const spec of Object.values(SERVICE_SPECS)) if (spec.need === need) return spec.item;
+  return '設施';
 }

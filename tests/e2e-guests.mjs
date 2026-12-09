@@ -34,7 +34,7 @@ const money = (page) => G(page, () => window.__TPT__.game.state.money);
 const balance = (page) =>
   G(page, () => {
     const t = window.__TPT__.ops.finance().totals;
-    return { m: window.__TPT__.game.state.money, f: t.ticket + t['ride-fare'] - t['ride-cost'] - t.maintenance, fare: t['ride-fare'], ticket: t.ticket };
+    return { m: window.__TPT__.game.state.money, f: t.ticket + t['ride-fare'] + t['food-sale'] - t['ride-cost'] - t['food-cost'] - t.maintenance, fare: t['ride-fare'], ticket: t.ticket };
   });
 const phase = (page) => G(page, () => window.__TPT__.ops.state().phase);
 /** 開始營業（結算中先進入下一日） */
@@ -87,8 +87,8 @@ const offRoad = (page) =>
       .filter((x) => {
         const tx = Math.floor(x.x);
         const tz = Math.floor(x.z);
-        // 遊樂設施內（排隊、搭乘、下乘）由設施負責移動，不在道路上屬正常
-        const inRide = x.rideId !== null || x.exitFrom !== null;
+        // 遊樂設施內（排隊、搭乘、下乘）與商店／廁所／長椅（排隊、使用）由設施負責移動，不在道路上屬正常
+        const inRide = x.rideId !== null || x.svcId !== null || x.exitFrom !== null;
         return pf.inBounds(tx, tz) && !pf.isWalkable(tx, tz) && !inRide && !(x.state === 'waiting' && x.waitReason === 'stranded');
       })
       .map((x) => `${x.id}:${x.state}@${x.x.toFixed(2)},${x.z.toFixed(2)}`);
@@ -120,7 +120,8 @@ async function visibleVisitor(page, anyState = false) {
     const onCanvas = (x, y) => document.elementFromPoint(x, y)?.classList.contains('game-canvas');
     for (const pass of anyState ? ['visiting', 'any'] : ['visiting']) {
       for (const g of api.list()) {
-        if (pass === 'visiting' && g.state !== 'visiting') continue;
+        // M06 起商店／廁所／長椅改為服務設施（排隊與使用），測試園區中不再有一般「參觀中」狀態：改找參觀或步行前往設施的遊客（測試時已暫停）
+        if (pass === 'visiting' && g.state !== 'visiting' && g.state !== 'walking') continue;
         const s = api.screenOf(g.id);
         if (!s || s.x < r.left + m || s.y < r.top + m || s.x > r.right - m || s.y > r.bottom - m) continue;
         if (![[0, 0], [16, 0], [-16, 0], [0, 16], [0, -16]].every(([dx, dy]) => onCanvas(s.x + dx, s.y + dy))) continue;
@@ -182,13 +183,15 @@ if (only('desktop')) {
 
   await simulate(page, 70);
   const balB = await balance(page);
-  check(`[${L}] 遊客活動期間資金變化 = 門票 + 票價 − 營運成本（無其他收支）`, balB.m - balA.m === balB.f - balA.f && balB.ticket > balA.ticket, `${balA.m} → ${balB.m}，營運收支 ${balB.f - balA.f}`);
+  check(`[${L}] 遊客活動期間資金變化 = 門票 + 票價 + 餐飲 − 營運成本 − 商品成本（無其他收支）`, balB.m - balA.m === balB.f - balA.f && balB.ticket > balA.ticket, `${balA.m} → ${balB.m}，營運收支 ${balB.f - balA.f}`);
   gl = await list(page);
   const states = new Set(gl.map((g) => g.state));
   check(`[${L}] 遊客有多種行為狀態`, states.size >= 3, [...states].join(','));
   check(`[${L}] 所有遊客都在道路上（不走草地）`, (await offRoad(page)).length === 0, (await offRoad(page)).join(' '));
   check(`[${L}] 遊客速度 1.2–1.8 格／秒`, gl.every((g) => g.speed >= 1.2 && g.speed <= 1.8));
-  check(`[${L}] 畫面繪製的遊客數等於資料數`, (await G(page, () => window.__TPT__.guests.drawn())) === gl.length || (await sleep(300), (await G(page, () => window.__TPT__.guests.drawn())) === (await count(page))));
+  // 公共廁所內使用中的遊客不繪製
+  const visibleCount = () => G(page, () => window.__TPT__.guests.list().filter((g) => !g.inside).length);
+  check(`[${L}] 畫面繪製的遊客數等於資料數（廁所內除外）`, (await G(page, () => window.__TPT__.guests.drawn())) === (await visibleCount()) || (await sleep(300), (await G(page, () => window.__TPT__.guests.drawn())) === (await visibleCount())));
   // 遊客需參觀 2–4 個設施（含排隊搭乘）才離園：最多再等 60 秒讓第一位遊客離園
   for (let t = 0; t < 60 && (await G(page, () => window.__TPT__.guests.stats())).left === 0; t += 2) await simulate(page, 2);
   const stats = await G(page, () => window.__TPT__.guests.stats());
@@ -206,7 +209,7 @@ if (only('desktop')) {
     await sleep(150);
     v = await visibleVisitor(page);
   }
-  check(`[${L}] 找到可點選的參觀中遊客`, !!v);
+  check(`[${L}] 找到可點選的遊客（參觀或前往設施中）`, !!v);
   if (v) {
     await page.mouse.click(v.x, v.y);
     await sleep(250);

@@ -848,6 +848,67 @@ body {
   background: rgba(140, 90, 160, 0.15);
   color: #5d3b70;
 }
+.ctx-chip.st-busy {
+  background: rgba(47, 109, 181, 0.15);
+  color: #234f86;
+}
+.ctx-chip.st-disconnected {
+  background: rgba(196, 120, 50, 0.18);
+  color: #8a4f17;
+}
+/* M06：遊客需求量條與近期想法 */
+.ctx-detail.meters {
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 3px 12px;
+}
+.d-item.d-meter {
+  display: grid;
+  grid-template-columns: auto auto;
+  justify-content: space-between;
+  column-gap: 6px;
+  row-gap: 2px;
+}
+.d-bar {
+  grid-column: 1 / -1;
+  height: 4px;
+  border-radius: 2px;
+  background: rgba(31, 59, 51, 0.12);
+  overflow: hidden;
+}
+.d-fill {
+  display: block;
+  height: 100%;
+  border-radius: 2px;
+  background: #4f8a5b;
+}
+.d-item.low .d-fill {
+  background: #c49a3c;
+}
+.d-item.low .d-v {
+  color: #8a6a1c;
+}
+.d-item.warn .d-fill {
+  background: #c0553f;
+}
+.ctx-thoughts {
+  list-style: none;
+  margin: 2px 0 0;
+  padding: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 10px;
+  font-size: 12px;
+  color: var(--ink-soft);
+}
+.ctx-thoughts[hidden] {
+  display: none;
+}
+.thought.tone-good {
+  color: #2d6b3a;
+}
+.thought.tone-bad {
+  color: #9a4a2c;
+}
 .ctx-actions {
   display: flex;
   gap: 6px;
@@ -974,6 +1035,9 @@ body {
   .ctx-actions {
     width: 100%;
   }
+  .ctx-detail.meters {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
   .ctx-btn {
     flex: 1 1 0;
     justify-content: center;
@@ -1018,6 +1082,19 @@ body {
   }
   .context-bar[data-mode='ride'] .ctx-actions {
     flex-wrap: nowrap;
+  }
+  .context-bar[data-mode='service'] .ctx-actions {
+    flex-wrap: nowrap;
+  }
+  /* 商店面板項目較長：改為 3 欄，欄寬依內容，避免與按鈕重疊 */
+  .context-bar[data-mode='service'] .ctx-detail {
+    grid-template-columns: repeat(3, max-content);
+  }
+  .ctx-detail.meters {
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+  }
+  .ctx-thoughts {
+    font-size: 11.5px;
   }
   .ctx-btn {
     height: 34px;
@@ -1655,4 +1732,32 @@ body {
   .phase-short {
     display: inline;
   }
+}
+
+/* M06：園區評價星等 */
+.rating {
+  white-space: nowrap;
+}
+.rating.none {
+  color: var(--ink-soft);
+}
+.stars {
+  position: relative;
+  display: inline-block;
+  color: rgba(31, 59, 51, 0.25);
+  letter-spacing: 1px;
+  line-height: 1;
+}
+.stars-on {
+  position: absolute;
+  left: 0;
+  top: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  color: #c4932c;
+}
+.sat-table small,
+.ops-table small {
+  color: var(--ink-soft);
+  font-weight: 400;
 }

@@ -2,14 +2,16 @@ import type { Wallet, WalletMemo } from '../build/ParkBuildings';
 import type { GameState } from '../state/GameState';
 
 /** 交易類型 */
-export type FinanceKind = 'ticket' | 'ride-fare' | 'ride-cost' | 'maintenance' | 'build' | 'refund';
+export type FinanceKind = 'ticket' | 'ride-fare' | 'ride-cost' | 'maintenance' | 'build' | 'refund' | 'food-sale' | 'food-cost';
 
-export const FINANCE_KINDS: readonly FinanceKind[] = ['ticket', 'ride-fare', 'ride-cost', 'maintenance', 'build', 'refund'];
+export const FINANCE_KINDS: readonly FinanceKind[] = ['ticket', 'ride-fare', 'food-sale', 'ride-cost', 'food-cost', 'maintenance', 'build', 'refund'];
 
 export const FINANCE_LABELS: Record<FinanceKind, string> = {
   ticket: '門票收入',
   'ride-fare': '設施收入',
+  'food-sale': '餐飲收入',
   'ride-cost': '設施營運成本',
+  'food-cost': '餐飲商品成本',
   maintenance: '園區維護費',
   build: '建造支出',
   refund: '拆除退款',
@@ -31,10 +33,10 @@ export interface FinanceRecord {
 /** 依類型累計的金額（皆為正數） */
 export type KindTotals = Record<FinanceKind, number>;
 
-const zeroTotals = (): KindTotals => ({ ticket: 0, 'ride-fare': 0, 'ride-cost': 0, maintenance: 0, build: 0, refund: 0 });
+export const zeroTotals = (): KindTotals => ({ ticket: 0, 'ride-fare': 0, 'food-sale': 0, 'ride-cost': 0, 'food-cost': 0, maintenance: 0, build: 0, refund: 0 });
 
 /** 收入類型（資金增加）；其餘為支出 */
-const INCOME: ReadonlySet<FinanceKind> = new Set(['ticket', 'ride-fare', 'refund']);
+const INCOME: ReadonlySet<FinanceKind> = new Set(['ticket', 'ride-fare', 'food-sale', 'refund']);
 
 export interface FinanceClock {
   /** 交易歸屬的營業日（結算後的交易歸入下一日） */
@@ -46,7 +48,8 @@ export interface FinanceClock {
  * 統一財務：唯一的資金餘額仍由 GameState 保存，所有資金變動都經過這裡並寫入紀錄。
  *  - 建造（spend，資金不足拒絕）／退款（credit）／門票與設施收入（credit）／營運成本與維護費（charge，可為負數）。
  *  - 金額為 0 不建立紀錄（免費設施不產生假收入）。
- *  - 每日累計依類型分開；最近紀錄只保留固定筆數，長時間遊玩不會無限成長。
+ *  - 每日與全部時間的累計依類型分開保存（與紀錄清單無關）；最近紀錄只保留固定筆數，
+ *    舊紀錄淘汰不影響當日、歷史報表與累計金額。
  */
 export class Finance implements Wallet {
   private readonly state: GameState;
@@ -77,7 +80,7 @@ export class Finance implements Wallet {
     return true;
   }
 
-  /** 收入（門票、設施票價、拆除退款） */
+  /** 收入（門票、設施票價、餐飲收入、拆除退款） */
   credit(amount: number, memo?: WalletMemo): void {
     if (!Number.isFinite(amount) || amount <= 0) return;
     this.state.credit(amount);
@@ -162,8 +165,8 @@ export class Finance implements Wallet {
 
 /** 營業收入、成本、利潤與淨現金變化（依規格公式） */
 export function summarize(t: Readonly<KindTotals>) {
-  const operatingRevenue = t.ticket + t['ride-fare'];
-  const operatingCost = t['ride-cost'] + t.maintenance;
+  const operatingRevenue = t.ticket + t['ride-fare'] + t['food-sale'];
+  const operatingCost = t['ride-cost'] + t.maintenance + t['food-cost'];
   const operatingProfit = operatingRevenue - operatingCost;
   const netChange = operatingProfit - t.build + t.refund;
   return { operatingRevenue, operatingCost, operatingProfit, netChange };

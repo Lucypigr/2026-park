@@ -1,5 +1,6 @@
 import './ui/styles.css';
 import { Game } from './core/Game';
+import { FINANCE_KINDS } from './economy/Finance';
 import { WebGLUnavailableError } from './render/RenderSystem';
 import { showFatalError } from './ui/Hud';
 
@@ -97,7 +98,22 @@ function boot(): void {
           tolerance: g.tolerance,
           ticketPaid: g.ticketPaid,
           queuePrice: g.queuePrice,
+          needs: { ...g.needs },
+          satisfaction: g.satisfaction,
+          svcId: g.svcId,
+          svcPhase: g.svcPhase,
+          svcPrice: g.svcPrice,
+          inside: g.inside,
+          servicesUsed: g.servicesUsed,
+          thoughts: g.thoughts.map((t) => t.text),
         })),
+      /** 設定遊客需求（測試用：例如讓遊客飢餓） */
+      setNeeds: (id: number, needs: Partial<Record<'hunger' | 'hydration' | 'bladder' | 'energy', number>>) => {
+        const g = game.guests.get(id);
+        if (!g) return false;
+        Object.assign(g.needs, needs);
+        return true;
+      },
       /** 設定遊客金額（測試金錢不足情境用） */
       setMoney: (id: number, money: number) => {
         const g = game.guests.get(id);
@@ -145,6 +161,33 @@ function boot(): void {
       ledger: () => ({ total: game.finance.totalOf('ride-fare'), count: game.finance.countOf('ride-fare'), cost: game.finance.totalOf('ride-cost'), runs: game.finance.countOf('ride-cost') }),
       money: () => game.state.money,
     },
+    /** M06：商店與服務設施（測試用） */
+    services: {
+      list: () => {
+        const ss = game.guests.services;
+        return [...ss.all].map((s) => ({
+          id: s.id,
+          def: s.placement.def.id,
+          kind: s.spec.kind,
+          status: ss.status(s),
+          open: s.open,
+          connected: s.connected,
+          price: s.price,
+          unitCost: s.spec.unitCost,
+          queue: s.queue.length,
+          queueMax: s.spec.queueMax,
+          users: ss.users(s),
+          capacity: s.spec.capacity,
+          uses: s.uses,
+          revenue: s.revenue,
+          cost: s.cost,
+        }));
+      },
+      setOpen: (id: number, open: boolean) => game.guests.setServiceOpen(id, open),
+      setPrice: (id: number, price: number) => game.ops.setServicePrice(id, price),
+      today: (id: number) => game.ops.serviceToday(id),
+      rating: () => ({ rating: game.ops.rating, average: game.ops.parkSatisfaction, leaves: game.ops.todayLeaves, complaints: game.ops.complaints(5) }),
+    },
     /** 每日營運與財務（測試用） */
     ops: {
       state: () => ({ day: game.ops.day, minute: game.ops.minute, phase: game.ops.phase, speed: game.ops.speed, ticket: game.ops.ticketPrice, money: game.state.money, guests: game.guests.count, ...game.ops.todayGuests, today: game.ops.today }),
@@ -162,8 +205,8 @@ function boot(): void {
       finance: () => ({
         net: game.finance.net,
         count: game.finance.count,
-        totals: Object.fromEntries((['ticket', 'ride-fare', 'ride-cost', 'maintenance', 'build', 'refund'] as const).map((k) => [k, game.finance.totalOf(k)])),
-        counts: Object.fromEntries((['ticket', 'ride-fare', 'ride-cost', 'maintenance', 'build', 'refund'] as const).map((k) => [k, game.finance.countOf(k)])),
+        totals: Object.fromEntries(FINANCE_KINDS.map((k) => [k, game.finance.totalOf(k)])),
+        counts: Object.fromEntries(FINANCE_KINDS.map((k) => [k, game.finance.countOf(k)])),
         recent: game.finance.entries.slice(-20),
       }),
       panel: () => ({ open: game.opsPanel.isOpen, tab: game.opsPanel.activeTab }),

@@ -59,8 +59,9 @@ async function buildPark(page) {
 /** 報表對帳（公式與期初＋淨變化＝期末） */
 function reconciled(r) {
   return (
-    r.operatingRevenue === r.ticketRevenue + r.rideRevenue &&
-    r.operatingCost === r.rideCosts + r.maintenance &&
+    r.operatingRevenue === r.ticketRevenue + r.rideRevenue + r.foodRevenue &&
+    r.operatingCost === r.rideCosts + r.maintenance + r.foodCost &&
+    r.foodNet === r.foodRevenue - r.foodCost &&
     r.operatingProfit === r.operatingRevenue - r.operatingCost &&
     r.netChange === r.operatingProfit - r.buildSpend + r.refunds &&
     r.endMoney === r.startMoney + r.netChange &&

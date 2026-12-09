@@ -1,6 +1,6 @@
 import { fmtClock } from '../economy/economyConfig';
 import { FINANCE_KINDS, FINANCE_LABELS, type FinanceKind, type FinanceRecord, type KindTotals } from '../economy/Finance';
-import { PHASE_LABELS, type DayReport, type ParkPhase, type RideReport } from '../economy/ParkOps';
+import { PHASE_LABELS, type ComplaintStat, type DayReport, type ParkPhase, type ParkRating, type RideReport, type ServiceReport } from '../economy/ParkOps';
 import { el, fmtSigned } from './Hud';
 import { PriceStepper } from './PriceStepper';
 
@@ -20,6 +20,8 @@ export interface OpsSource {
   acceptShare(price: number): number;
   today(): { totals: Readonly<KindTotals>; operatingRevenue: number; operatingCost: number; operatingProfit: number; netChange: number; startMoney: number };
   todayGuests(): { admissions: number; rejected: number; ridesCompleted: number };
+  /** M06：園區評價、園內平均滿意度、今日離園統計與主要不滿原因 */
+  satisfaction(): { rating: ParkRating; average: number | null; leaves: { left: number; early: number; abnormal: number }; complaints: readonly ComplaintStat[] };
   /** 沒有可遊玩設施等提醒（無則 null） */
   warning(): string | null;
   records(): readonly FinanceRecord[];
@@ -198,7 +200,9 @@ export class OpsPanel {
     const t = s.today();
     const g = s.todayGuests();
     const warn = s.warning();
-    const key = JSON.stringify([s.phase, s.day, fmtClock(s.minute), s.money, s.guestsInPark, t, g, warn]);
+    const sat = s.satisfaction();
+    const avg = sat.average === null ? null : Math.round(sat.average);
+    const key = JSON.stringify([s.phase, s.day, fmtClock(s.minute), s.money, s.guestsInPark, t, g, warn, sat.rating, avg, sat.leaves, sat.complaints.map((c) => [c.reason, c.guests])]);
     if (key === this.dynKey) return;
     this.dynKey = key;
     const row = (k: string, v: string, cls = '') => `<tr class="${cls}"><th scope="row">${k}</th><td>${v}</td></tr>`;
@@ -212,7 +216,9 @@ export class OpsPanel {
       row('完成搭乘', `${g.ridesCompleted} 次`) +
       row('門票收入', money(t.totals.ticket), 'inc') +
       row('設施收入', money(t.totals['ride-fare']), 'inc') +
+      row('餐飲收入', money(t.totals['food-sale']), 'inc') +
       row('設施營運成本', money(-t.totals['ride-cost']), 'exp') +
+      row('餐飲商品成本', money(-t.totals['food-cost']), 'exp') +
       row('園區維護費', t.totals.maintenance ? money(-t.totals.maintenance) : `結算時扣除 ${money(s.maintenance)}`, 'exp') +
       row('營業利潤', fmtSigned(t.operatingProfit), `sum ${t.operatingProfit < 0 ? 'neg' : 'pos'}`) +
       row('建造支出', money(-t.totals.build), 'exp') +
@@ -221,7 +227,15 @@ export class OpsPanel {
       row('期初資金', money(t.startMoney)) +
       row(settled ? '期末資金' : '目前資金', money(settled ? t.startMoney + t.netChange : s.money), s.money < 0 ? 'neg' : '') +
       `</tbody></table>` +
-      (s.money < 0 ? `<p class="ops-warn">⚠ 資金為負數：無法建造新設施（可繼續營運，沒有貸款或破產）</p>` : '');
+      (s.money < 0 ? `<p class="ops-warn">⚠ 資金為負數：無法建造新設施（可繼續營運，沒有貸款或破產）</p>` : '') +
+      `<h3>遊客滿意度</h3>` +
+      `<table class="ops-table sat-table"><tbody>` +
+      row('園區評價', ratingHtml(sat.rating)) +
+      row('園內平均滿意度', avg === null ? '園內沒有遊客' : `${avg}／100`) +
+      row('今日離園', `${sat.leaves.left} 人${sat.leaves.early ? `（提早離園 ${sat.leaves.early}）` : ''}${sat.leaves.abnormal ? `・異常清除 ${sat.leaves.abnormal}` : ''}`) +
+      row('主要不滿', complaintText(sat.complaints)) +
+      `</tbody></table>` +
+      `<p class="ops-note">評價＝今日正常離園遊客的平均最終滿意度（異常清除不計入）；目前不影響入園人數</p>`;
   }
 
   private renderRecords(): void {
@@ -294,8 +308,10 @@ export class OpsPanel {
       line('完成搭乘', `${r.ridesCompleted} 次`) +
       line('門票收入', money(r.ticketRevenue), 'inc') +
       line('設施收入', money(r.rideRevenue), 'inc') +
+      line('餐飲收入', money(r.foodRevenue), 'inc') +
       line('營業收入', money(r.operatingRevenue), 'sum') +
       line('設施營運成本', money(-r.rideCosts), 'exp') +
+      line('餐飲商品成本', money(-r.foodCost), 'exp') +
       line('園區維護費', money(-r.maintenance), 'exp') +
       line('營業成本', money(-r.operatingCost), 'sum') +
       line('營業利潤', fmtSigned(r.operatingProfit), `sum ${profitCls}`) +
@@ -307,11 +323,19 @@ export class OpsPanel {
       line('期初資金', money(r.startMoney)) +
       line('期末資金', money(r.endMoney), r.endMoney < 0 ? 'neg' : '') +
       `</tbody></table>` +
+      `<table class="ops-table sat-table"><tbody>` +
+      line('園區評價', ratingHtml(r.rating)) +
+      line('平均滿意度', r.rating.score === null ? '尚無資料' : `${Math.round(r.rating.score)}／100（${r.rating.samples} 人）`) +
+      line('提早離園', `${r.earlyLeaves} 人${r.abnormalLeaves ? `・異常清除 ${r.abnormalLeaves}` : ''}`) +
+      line('主要不滿', complaintText(r.complaints)) +
+      line('餐飲淨額', fmtSigned(r.foodNet), r.foodNet < 0 ? 'neg' : '') +
+      `</tbody></table>` +
       `<table class="ops-table cmp-table"><caption>與前一日比較</caption><tbody>` +
       (prev
         ? line('入園人數', delta(r.admissions, prev.admissions, plain)) +
           line('營業收入', delta(r.operatingRevenue, prev.operatingRevenue, m)) +
           line('營業利潤', delta(r.operatingProfit, prev.operatingProfit, m)) +
+          line('餐飲收入', delta(r.foodRevenue, prev.foodRevenue, m)) +
           line('完成搭乘', delta(r.ridesCompleted, prev.ridesCompleted, plain))
         : `<tr><td colspan="2" class="ops-note">${hist[0].day === r.day && r.day > 1 ? '前一日資料已超出保留範圍' : '首日，沒有前一日資料'}</td></tr>`) +
       `</tbody></table>` +
@@ -322,6 +346,12 @@ export class OpsPanel {
         : `<div class="table-scroll"><table class="ops-table ride-table"><thead><tr><th>#</th><th>設施</th><th>搭乘</th><th>運轉</th><th>收入</th><th>成本</th><th>淨額</th><th>載客率</th></tr></thead><tbody>` +
           ranked.map((x, i) => rideRow(x, i + 1)).join('') +
           `</tbody></table></div>`) +
+      `<h3>商店與服務設施</h3>` +
+      (r.services.length === 0
+        ? `<p class="ops-empty">沒有商店或服務設施</p>`
+        : `<div class="table-scroll"><table class="ops-table svc-table"><thead><tr><th>設施</th><th>使用</th><th>收入</th><th>商品成本</th><th>淨額</th></tr></thead><tbody>` +
+          [...r.services].sort((a, b) => b.net - a.net || b.uses - a.uses).map(serviceRow).join('') +
+          `</tbody></table></div>`) +
       `<h3>近 ${hist.length} 日趨勢</h3>` +
       trendChart(hist, r.day) +
       `<div class="rep-actions">` +
@@ -329,6 +359,26 @@ export class OpsPanel {
       `<button type="button" class="ctx-btn" data-action="report-close" aria-label="關閉報表">關閉</button>` +
       `</div>`;
   }
+}
+
+function serviceRow(x: ServiceReport): string {
+  const free = x.kind !== 'food';
+  return `<tr class="${x.net < 0 ? 'neg' : ''}"><td class="who">${esc(x.name)} <small>#${x.id}</small></td><td>${x.uses}${free ? ' 人次' : ' 份'}</td><td>${free ? '免費' : money(x.revenue)}</td><td>${free ? '—' : money(-x.cost)}</td><td>${free ? '—' : fmtSigned(x.net)}</td></tr>`;
+}
+
+/** 評價：0–100 分與星等（0.5 顆為單位）；沒有樣本時顯示「尚無評價」 */
+function ratingHtml(r: ParkRating): string {
+  if (r.score === null || r.stars === null) return '<span class="rating none">尚無評價</span>';
+  const label = `${r.stars} 顆星，${Math.round(r.score)} 分（${r.samples} 位遊客）`;
+  return `<span class="rating" role="img" aria-label="${label}"><span class="stars" aria-hidden="true"><span class="stars-on" style="width:${(r.stars / 5) * 100}%">★★★★★</span>☆☆☆☆☆</span> <b>${r.stars.toFixed(1)}</b> <small>${Math.round(r.score)} 分・${r.samples} 人</small></span>`;
+}
+
+function complaintText(list: readonly ComplaintStat[]): string {
+  if (list.length === 0) return '無';
+  return list
+    .slice(0, 3)
+    .map((c) => `${esc(c.label)}${c.guests ? ` <small>(${c.guests} 人)</small>` : ''}`)
+    .join('、');
 }
 
 function rideRow(x: RideReport, rank: number): string {

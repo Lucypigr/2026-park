@@ -2,6 +2,8 @@ import type { GuestEvent, GuestManager, RejectReason } from '../guests/GuestMana
 import type { GameState } from '../state/GameState';
 import { ECONOMY, minutesPerSecond, type EconomyConfig, type Speed } from './economyConfig';
 import { summarize, type Finance, type FinanceClock, type KindTotals } from './Finance';
+import { MOOD_REASON_LABELS, type MoodReason } from '../guests/needsConfig';
+import type { ServiceKind } from '../services/serviceConfig';
 
 /** 園區營運階段：準備中 → 營業中 → 閉園清場 → 結算 →（下一日）準備中 */
 export type ParkPhase = 'preparing' | 'open' | 'closing' | 'settlement';
@@ -58,6 +60,42 @@ export interface RideReport {
   readonly load: number | null;
 }
 
+/** 單一商店／服務設施的當日營運 */
+export interface ServiceReport {
+  readonly id: number;
+  readonly defId: string;
+  readonly name: string;
+  readonly kind: ServiceKind;
+  /** 成功交易（商店）或使用（廁所、長椅）次數 */
+  readonly uses: number;
+  readonly revenue: number;
+  readonly cost: number;
+  readonly net: number;
+}
+
+/** 不滿原因（當日離園遊客累計扣除的滿意度） */
+export interface ComplaintStat {
+  readonly reason: MoodReason;
+  readonly label: string;
+  /** 累計扣除的滿意度 */
+  readonly points: number;
+  /** 以此為最主要不滿原因的遊客數 */
+  readonly guests: number;
+}
+
+/** 園區評價：當日正常離園遊客最終滿意度的平均（0–100）與星級（0.5 顆一級）；沒有樣本時為 null（尚無評價） */
+export interface ParkRating {
+  readonly score: number | null;
+  readonly stars: number | null;
+  readonly samples: number;
+}
+
+export function ratingOf(sum: number, samples: number): ParkRating {
+  if (samples <= 0) return { score: null, stars: null, samples: 0 };
+  const score = sum / samples;
+  return { score, stars: Math.max(0.5, Math.round((score / 20) * 2) / 2), samples };
+}
+
 /** 每日結算報表 */
 export interface DayReport {
   readonly day: number;
@@ -79,6 +117,21 @@ export interface DayReport {
   readonly endMoney: number;
   readonly evacuated: number;
   readonly rides: readonly RideReport[];
+  // —— M06：餐飲、滿意度、評價 ——
+  /** 依類型的完整累計（含餐飲） */
+  readonly totals: Readonly<KindTotals>;
+  readonly foodRevenue: number;
+  readonly foodCost: number;
+  readonly foodNet: number;
+  /** 正常離園人數（含提早離園）與其中提早離園人數；異常清除（受困逾時、建築占用、清場逾時）另計 */
+  readonly guestsLeft: number;
+  readonly earlyLeaves: number;
+  readonly abnormalLeaves: number;
+  /** 園區評價（平均滿意度） */
+  readonly rating: ParkRating;
+  /** 主要不滿原因（依累計扣除量排序，最多 3 項） */
+  readonly complaints: readonly ComplaintStat[];
+  readonly services: readonly ServiceReport[];
 }
 
 export const loadOf = (s: { riders: number; seats: number; runs: number }): number | null => (s.runs > 0 && s.seats > 0 ? s.riders / s.seats : null);
@@ -110,6 +163,12 @@ export class ParkOps {
   private ridesCompleted = 0;
   private evacuated = 0;
   private rideStats = new Map<number, RideDayStats>();
+  private serviceStats = new Map<number, { id: number; defId: string; name: string; kind: ServiceKind; uses: number; revenue: number; cost: number }>();
+  private guestsLeft = 0;
+  private earlyLeaves = 0;
+  private abnormalLeaves = 0;
+  private satisfactionSum = 0;
+  private lost = new Map<MoodReason, { points: number; guests: number }>();
   private readonly reports: DayReport[] = [];
   private readonly listeners = new Set<() => void>();
 
@@ -171,11 +230,53 @@ export class ParkOps {
   get today(): ReturnType<typeof summarize> & { totals: Readonly<KindTotals>; startMoney: number } {
     if (this.phase === 'settlement' && this.lastReport) {
       const r = this.lastReport;
-      const totals: KindTotals = { ticket: r.ticketRevenue, 'ride-fare': r.rideRevenue, 'ride-cost': r.rideCosts, maintenance: r.maintenance, build: r.buildSpend, refund: r.refunds };
-      return { ...summarize(totals), totals, startMoney: r.startMoney };
+      return { ...summarize(r.totals), totals: r.totals, startMoney: r.startMoney };
     }
     const totals = this.finance.todayTotals;
     return { ...summarize(totals), totals, startMoney: this.startMoney };
+  }
+
+  /** 今日園區評價：已正常離園遊客的平均最終滿意度（結算畫面時為剛結算的那一天） */
+  get rating(): ParkRating {
+    if (this.phase === 'settlement' && this.lastReport) return this.lastReport.rating;
+    return ratingOf(this.satisfactionSum, this.guestsLeft);
+  }
+
+  /** 今日離園統計（結算畫面時為剛結算的那一天） */
+  get todayLeaves(): { left: number; early: number; abnormal: number } {
+    if (this.phase === 'settlement' && this.lastReport) {
+      const r = this.lastReport;
+      return { left: r.guestsLeft, early: r.earlyLeaves, abnormal: r.abnormalLeaves };
+    }
+    return { left: this.guestsLeft, early: this.earlyLeaves, abnormal: this.abnormalLeaves };
+  }
+
+  /** 目前園內遊客的平均滿意度（沒有遊客時為 null） */
+  get parkSatisfaction(): number | null {
+    let sum = 0;
+    let n = 0;
+    for (const g of this.guests.all) {
+      sum += g.satisfaction;
+      n++;
+    }
+    return n ? sum / n : null;
+  }
+
+  /** 今日主要不滿原因（依累計扣除量排序） */
+  complaints(limit = 3): ComplaintStat[] {
+    if (this.phase === 'settlement' && this.lastReport) return [...this.lastReport.complaints];
+    return topComplaints(this.lost, limit);
+  }
+
+  /** 商店／服務設施今日營運（未營運時為 0） */
+  serviceToday(id: number): ServiceReport | null {
+    const sv = this.guests.services.get(id);
+    if (!sv) return null;
+    const s = this.serviceStats.get(id);
+    const uses = s?.uses ?? 0;
+    const revenue = s?.revenue ?? 0;
+    const cost = s?.cost ?? 0;
+    return { id, defId: sv.placement.def.id, name: sv.placement.def.name, kind: sv.spec.kind, uses, revenue, cost, net: revenue - cost };
   }
 
   /** 遊樂設施今日營運（未營運時為 0） */
@@ -220,6 +321,13 @@ export class ParkOps {
 
   setRidePrice(id: number, price: number): number | null {
     const p = this.guests.rides.setPrice(id, price);
+    if (p !== null) this.emit();
+    return p;
+  }
+
+  /** 商店售價（$0–100；只影響之後排隊的顧客） */
+  setServicePrice(id: number, price: number): number | null {
+    const p = this.guests.services.setPrice(id, price);
     if (p !== null) this.emit();
     return p;
   }
@@ -337,6 +445,20 @@ export class ParkOps {
       endMoney: this.state.money,
       evacuated: this.evacuated,
       rides: [...this.rideStats.values()].map(toRideReport),
+      totals: { ...totals },
+      foodRevenue: totals['food-sale'],
+      foodCost: totals['food-cost'],
+      foodNet: totals['food-sale'] - totals['food-cost'],
+      guestsLeft: this.guestsLeft,
+      earlyLeaves: this.earlyLeaves,
+      abnormalLeaves: this.abnormalLeaves,
+      rating: ratingOf(this.satisfactionSum, this.guestsLeft),
+      complaints: topComplaints(this.lost, 3),
+      // 現有設施＋今日曾營業但已拆除的設施（與遊樂設施相同，確保逐店加總＝餐飲總額）
+      services: [
+        ...[...this.guests.services.all].map((sv) => this.serviceToday(sv.id)!),
+        ...[...this.serviceStats.values()].filter((x) => !this.guests.services.get(x.id)).map((x) => ({ ...x, net: x.revenue - x.cost })),
+      ],
     };
     this.reports.push(report);
     while (this.reports.length > this.config.historyDays) this.reports.shift();
@@ -348,6 +470,12 @@ export class ParkOps {
     this.ridesCompleted = 0;
     this.evacuated = 0;
     this.rideStats = new Map();
+    this.serviceStats = new Map();
+    this.guestsLeft = 0;
+    this.earlyLeaves = 0;
+    this.abnormalLeaves = 0;
+    this.satisfactionSum = 0;
+    this.lost = new Map();
     this.clock.phase = 'settlement';
     this.emit();
   }
@@ -368,6 +496,37 @@ export class ParkOps {
         const s = this.statsFor(e.placement.id, e.placement.def.id, e.placement.def.name);
         s.riders++;
         s.revenue += e.amount;
+        break;
+      }
+      case 'service': {
+        const p = e.placement;
+        let st = this.serviceStats.get(p.id);
+        if (!st) {
+          st = { id: p.id, defId: p.def.id, name: p.def.name, kind: e.kind, uses: 0, revenue: 0, cost: 0 };
+          this.serviceStats.set(p.id, st);
+        }
+        st.uses++;
+        st.revenue += e.price;
+        st.cost += e.cost;
+        break;
+      }
+      case 'despawn': {
+        // 正常離園計入評價；異常清除另計，不重複計入離園統計
+        const g = e.guest;
+        if (e.reason === 'left') {
+          this.guestsLeft++;
+          this.satisfactionSum += g.satisfaction;
+          if (g.earlyLeave) this.earlyLeaves++;
+        } else this.abnormalLeaves++;
+        let top: MoodReason | null = null;
+        for (const [k, v] of Object.entries(g.mood.lost) as [MoodReason, number][]) {
+          if (v <= 0) continue;
+          const t = this.lost.get(k) ?? { points: 0, guests: 0 };
+          t.points += v;
+          this.lost.set(k, t);
+          if (top === null || v > (g.mood.lost[top] ?? 0)) top = k;
+        }
+        if (top) this.lost.get(top)!.guests++;
         break;
       }
       case 'ride-run': {
@@ -402,4 +561,12 @@ export class ParkOps {
 
 function toRideReport(s: RideDayStats): RideReport {
   return { id: s.id, defId: s.defId, name: s.name, riders: s.riders, runs: s.runs, revenue: s.revenue, cost: s.cost, net: s.revenue - s.cost, load: loadOf(s) };
+}
+
+function topComplaints(lost: ReadonlyMap<MoodReason, { points: number; guests: number }>, limit: number): ComplaintStat[] {
+  return [...lost.entries()]
+    .filter(([, v]) => v.points >= 0.5)
+    .sort((a, b) => b[1].points - a[1].points)
+    .slice(0, limit)
+    .map(([reason, v]) => ({ reason, label: MOOD_REASON_LABELS[reason], points: Math.round(v.points), guests: v.guests }));
 }

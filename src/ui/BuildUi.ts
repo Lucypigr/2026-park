@@ -34,8 +34,49 @@ export interface GuestInfo {
   readonly money: number;
   /** 已搭乘遊樂設施次數 */
   readonly ridesTaken: number;
-  /** 排隊／搭乘狀態說明（不在設施內時為 null） */
+  /** 排隊／搭乘／使用服務設施的狀態說明（不在設施內時為 null） */
   readonly ride: string | null;
+  /** M06：四項需求（0–100，越高越好） */
+  readonly needs: readonly { readonly key: string; readonly label: string; readonly value: number }[];
+  /** M06：滿意度（0–100） */
+  readonly satisfaction: number;
+  /** M06：近期想法（新到舊） */
+  readonly thoughts: readonly { readonly text: string; readonly tone: 'good' | 'bad' | 'info' }[];
+}
+
+/** M06：選取商店／廁所／長椅時顯示的營運資料 */
+export interface ServiceInfo {
+  readonly kind: 'food' | 'restroom' | 'bench';
+  readonly open: boolean;
+  readonly status: string;
+  readonly statusKey: string;
+  /** 商品名稱（例：漢堡）與恢復效果說明（例：飽食度 +60） */
+  readonly item: string;
+  readonly effect: string;
+  /** 每次服務秒數 */
+  readonly duration: number;
+  /** 售價、參考價與商品成本（廁所／長椅為 0） */
+  readonly price: number;
+  readonly reference: number;
+  readonly unitCost: number;
+  /** 目前售價下願意購買的遊客比例估計（0–1） */
+  readonly share: number;
+  readonly queue: number;
+  readonly queueMax: number;
+  readonly users: number;
+  readonly capacity: number;
+  /** 今日：使用（銷售）次數、收入、商品成本、淨額 */
+  readonly today: { uses: number; revenue: number; cost: number; net: number };
+  readonly connected: boolean;
+  readonly lock: string | null;
+}
+
+/** 商店／服務設施資料來源（由 Game 實作） */
+export interface ServiceUiSource {
+  info(id: number): ServiceInfo | null;
+  setOpen(id: number, open: boolean): void;
+  /** 設定售價（只限商店），回傳實際套用的價格 */
+  setPrice(id: number, price: number): number | null;
 }
 
 /** 選取遊樂設施時顯示的營運資料 */
@@ -117,9 +158,16 @@ export class BuildUi {
   private selectedTile: Tile | null = null;
   private guestSrc: GuestUiSource | null = null;
   private rideSrc: RideUiSource | null = null;
+  private serviceSrc: ServiceUiSource | null = null;
   private detailKey = '';
+  private thoughtsKey = '';
+  private detailUsed = false;
+  private thoughtsUsed = false;
+  private readonly ctxThoughts: HTMLElement;
   private readonly ridePrice: PriceStepper;
   private priceRideId: number | null = null;
+  private readonly shopPrice: PriceStepper;
+  private priceShopId: number | null = null;
 
   constructor(hud: Hud, ctl: BuildController, buildings: ParkBuildings, network: RoadNetwork, money: () => number) {
     this.ctl = ctl;
@@ -151,8 +199,26 @@ export class BuildUi {
       },
     });
     this.ridePrice.root.hidden = true;
-    head.append(this.ctxTitle, this.ctxMeta, this.ridePrice.root);
-    main.append(head, this.ctxDetail, this.ctxStatus);
+    // 商店售價（只在檢視商店時顯示）
+    this.shopPrice = new PriceStepper({
+      label: '售價',
+      aria: '商品售價',
+      min: 0,
+      max: 100,
+      onChange: (v) => {
+        if (this.priceShopId === null || !this.serviceSrc) return null;
+        const p = this.serviceSrc.setPrice(this.priceShopId, v);
+        this.refreshContext();
+        return p;
+      },
+    });
+    this.shopPrice.root.hidden = true;
+    this.shopPrice.root.dataset.price = 'shop';
+    this.ctxThoughts = el('ul', 'ctx-thoughts');
+    this.ctxThoughts.setAttribute('aria-label', '近期想法');
+    this.ctxThoughts.hidden = true;
+    head.append(this.ctxTitle, this.ctxMeta, this.ridePrice.root, this.shopPrice.root);
+    main.append(head, this.ctxDetail, this.ctxThoughts, this.ctxStatus);
     this.ctxActions = el('div', 'ctx-actions');
     this.context.append(main, this.ctxActions);
 
@@ -193,6 +259,11 @@ export class BuildUi {
 
   setRideSource(src: RideUiSource): void {
     this.rideSrc = src;
+    this.render();
+  }
+
+  setServiceSource(src: ServiceUiSource): void {
+    this.serviceSrc = src;
     this.render();
   }
 
@@ -307,17 +378,45 @@ export class BuildUi {
     this.ctxStatus.hidden = !text;
   }
 
-  /** 數據格（設施營運／遊客資訊）；內容不變時不重建 DOM */
-  private detail(rows: [string, string, string?][]): void {
+  /** 數據格（設施營運／遊客資訊）；第 4 欄為 0–100 時顯示量條。內容不變時不重建 DOM */
+  private detail(rows: [string, string, (string | undefined)?, number?][]): void {
     const key = rows.map((r) => r.join('|')).join(',');
+    this.detailUsed = rows.length > 0;
     if (key === this.detailKey) return;
     this.detailKey = key;
     this.ctxDetail.hidden = rows.length === 0;
+    this.ctxDetail.classList.toggle('meters', rows.some((r) => r[3] !== undefined));
     this.ctxDetail.replaceChildren(
-      ...rows.map(([k, v, cls]) => {
-        const d = el('div', `d-item${cls ? ` ${cls}` : ''}`);
-        d.append(el('dt', 'd-k', k), el('dd', 'd-v', v));
+      ...rows.map(([k, v, cls, bar]) => {
+        const d = el('div', `d-item${cls ? ` ${cls}` : ''}${bar !== undefined ? ' d-meter' : ''}`);
+        const dd = el('dd', 'd-v');
+        dd.textContent = v;
+        d.append(el('dt', 'd-k', k), dd);
+        if (bar !== undefined) {
+          const m = el('span', 'd-bar');
+          m.setAttribute('aria-hidden', 'true');
+          const f = el('span', 'd-fill');
+          f.style.width = `${Math.max(0, Math.min(100, bar))}%`;
+          m.append(f);
+          d.append(m);
+        }
         return d;
+      }),
+    );
+  }
+
+  /** 遊客近期想法；內容不變時不重建 DOM */
+  private thoughts(list: readonly { text: string; tone: string }[]): void {
+    const key = list.map((t) => `${t.tone}:${t.text}`).join('|');
+    this.thoughtsUsed = list.length > 0;
+    if (key === this.thoughtsKey) return;
+    this.thoughtsKey = key;
+    this.ctxThoughts.hidden = list.length === 0;
+    this.ctxThoughts.replaceChildren(
+      ...list.map((t) => {
+        const li = el('li', `thought tone-${t.tone}`);
+        li.textContent = `「${t.text}」`;
+        return li;
       }),
     );
   }
@@ -327,12 +426,21 @@ export class BuildUi {
   }
 
   private renderContext(): void {
+    this.detailUsed = false;
+    this.thoughtsUsed = false;
+    this.renderContextBody();
+    // 未使用的區塊清空（先畫後清，避免同一內容每次刷新都重建 DOM）
+    if (!this.detailUsed) this.detail([]);
+    if (!this.thoughtsUsed) this.thoughts([]);
+  }
+
+  private renderContextBody(): void {
     const t = this.ctl.state;
     const coarse = isCoarse();
     this.context.classList.remove('empty');
     this.context.dataset.mode = t.kind;
-    if (t.kind !== 'inspect') this.detail([]);
     this.ridePrice.root.hidden = true;
+    this.shopPrice.root.hidden = true;
     if (t.kind === 'place' || t.kind === 'move') {
       const pv = this.ctl.preview();
       const def = t.kind === 'place' ? t.def : this.buildings.get(t.id)?.def;
@@ -414,6 +522,12 @@ export class BuildUi {
     this.context.dataset.mode = 'guest';
     this.ctxTitle.textContent = `遊客 #${g.id}`;
     this.meta([g.state, `已參觀 ${g.visited}／${g.goal}`, `已搭乘 ${g.ridesTaken} 次`, `剩餘 ${fmtMoney(g.money)}`]);
+    const tone = (v: number) => (v < 20 ? 'warn' : v < 40 ? 'low' : undefined);
+    this.detail([
+      ...g.needs.map((n): [string, string, string | undefined, number] => [n.label, String(Math.round(n.value)), tone(n.value), n.value]),
+      ['滿意度', String(Math.round(g.satisfaction)), g.satisfaction < 25 ? 'warn' : g.satisfaction >= 70 ? 'ok' : undefined, g.satisfaction],
+    ]);
+    this.thoughts(g.thoughts.slice(0, isCompact() ? 2 : 3));
     const where = g.ride ?? `目標：${g.target}`;
     this.status(`${where}${g.note ? `・${g.note}` : ''}`, g.note ? 'warn' : 'info');
     this.setActions([{ id: 'close-guest', label: '關閉', aria: '關閉遊客資訊', run: () => this.guestSrc?.clearSelection() }]);
@@ -474,6 +588,55 @@ export class BuildUi {
     ]);
   }
 
+  /** M06：商店／廁所／長椅面板：狀態、售價（商店）、商品成本、排隊、使用人數與容量、今日銷售與收支、開放／停止營運 */
+  private renderService(p: Placement, s: ServiceInfo, refund: number): void {
+    this.context.dataset.mode = 'service';
+    this.meta([s.status]);
+    this.ctxMeta.firstElementChild?.classList.add('ride-status', `st-${s.statusKey}`);
+    const shop = s.kind === 'food';
+    if (shop) {
+      this.priceShopId = p.id;
+      this.shopPrice.root.hidden = false;
+      this.shopPrice.set(s.price);
+      this.shopPrice.root.title = `參考價 ${fmtMoney(s.reference)}；商品成本 ${fmtMoney(s.unitCost)}／份；調價只影響之後排隊的遊客`;
+    }
+    const t = s.today;
+    const use = s.kind === 'bench' ? '休息' : s.kind === 'restroom' ? '使用' : '服務';
+    const rows: [string, string, string?][] = [
+      [use, `${s.users}／${s.capacity}`, s.users >= s.capacity ? 'warn' : undefined],
+      ...(s.queueMax > 0 ? [['排隊', `${s.queue}／${s.queueMax}`, s.queue >= s.queueMax ? 'warn' : undefined] as [string, string, string?]] : []),
+      ['效果', `${s.effect}・${s.duration} 秒`],
+      ['道路', s.connected ? '已連接' : '未連接', s.connected ? 'ok' : 'warn'],
+    ];
+    if (shop) {
+      rows.push(
+        ['成本', `${fmtMoney(s.unitCost)}／份`],
+        ['今日', `售出 ${t.uses} 份`],
+        ['收入', fmtMoney(t.revenue)],
+        ['商品成本', fmtMoney(t.cost)],
+        ['淨額', fmtSigned(t.net), t.net < 0 ? 'warn' : t.net > 0 ? 'ok' : undefined],
+      );
+    } else {
+      rows.push(['今日', `${t.uses} 人次`], ['費用', '免費']);
+    }
+    this.detail(rows);
+    if (s.lock) this.status('⚠ 設施內有遊客，暫不可移動或拆除（請先停止營運，等待遊客離開）', 'warn');
+    else if (!s.connected) this.status('⚠ 未連接道路：遊客無法前往，請在藍色箭頭處鋪設道路並連通園區入口', 'warn');
+    else if (!s.open) this.status('已停止營運：不接受新遊客', 'info');
+    else if (shop && s.share <= 0) this.status(`售價遠高於參考價 ${fmtMoney(s.reference)}：沒有遊客願意購買`, 'warn');
+    else if (shop && s.share < 0.6) this.status(`售價偏高：約 ${Math.round(s.share * 100)}% 遊客願意購買（參考價 ${fmtMoney(s.reference)}）`, 'warn');
+    else if (shop) this.status(`販售${s.item}：排隊時鎖定售價、完成購買時付款；每份成本 ${fmtMoney(s.unitCost)}`, 'ok');
+    else this.status(s.kind === 'bench' ? '免費：體力不足的遊客會坐下休息' : '免費：需要如廁的遊客會前來使用', 'ok');
+    this.setActions([
+      s.open
+        ? { id: 'service-close', label: '停止營運', aria: '停止營運此設施', run: () => this.serviceSrc?.setOpen(p.id, false) }
+        : { id: 'service-open', label: '開放營運', aria: '開放營運此設施', tone: 'primary', run: () => this.serviceSrc?.setOpen(p.id, true) },
+      { id: 'move', label: '移動', aria: s.lock ? `移動設施（${s.lock}）` : '移動設施', run: () => this.ctl.startMove() },
+      { id: 'demolish', label: `拆除 +${fmtMoney(refund)}`, aria: s.lock ? `拆除（${s.lock}）` : '拆除', tone: 'danger', run: () => this.ctl.requestDemolish() },
+      { id: 'close', label: '關閉', aria: '關閉設施資訊', run: () => this.ctl.cancel() },
+    ]);
+  }
+
   private renderInspect(p: Placement, confirmDemolish: boolean): void {
     const refund = this.buildings.refundFor(p);
     const s = p.rot % 2 === 0 ? p.def.size : { w: p.def.size.d, d: p.def.size.w };
@@ -481,6 +644,11 @@ export class BuildUi {
     const ride = this.rideSrc?.info(p.id) ?? null;
     if (ride && !confirmDemolish) {
       this.renderRide(p, ride, refund);
+      return;
+    }
+    const svc = this.serviceSrc?.info(p.id) ?? null;
+    if (svc && !confirmDemolish) {
+      this.renderService(p, svc, refund);
       return;
     }
     this.detail([]);
