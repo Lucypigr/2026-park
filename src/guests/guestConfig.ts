@@ -49,14 +49,25 @@ export const DEFAULT_GUEST_CONFIG: GuestConfig = {
   recheckBudget: 12,
 };
 
-/** 可重現的亂數（mulberry32）；測試以固定種子取得相同結果 */
-export function createRng(seed: number): () => number {
+/** 可重現的亂數（mulberry32）；測試以固定種子取得相同結果。狀態可讀寫（存檔保存亂數狀態） */
+export interface Rng {
+  (): number;
+  getState(): number;
+  setState(state: number): void;
+}
+
+export function createRng(seed: number): Rng {
   let a = seed >>> 0;
-  return () => {
+  const rng = (() => {
     a = (a + 0x6d2b79f5) >>> 0;
     let t = a;
     t = Math.imul(t ^ (t >>> 15), t | 1);
     t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
     return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  }) as Rng;
+  rng.getState = () => a;
+  rng.setState = (s: number) => {
+    a = s >>> 0;
   };
+  return rng;
 }

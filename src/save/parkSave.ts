@@ -1,0 +1,82 @@
+import { getFacility } from '../build/catalog';
+import type { ParkBuildings } from '../build/ParkBuildings';
+import type { RoadNetwork } from '../build/RoadNetwork';
+import type { Finance } from '../economy/Finance';
+import type { ParkOps } from '../economy/ParkOps';
+import type { GuestManager } from '../guests/GuestManager';
+import type { GameState } from '../state/GameState';
+import { STARTING_MONEY } from '../state/GameState';
+import type { ParkSave } from './saveFormat';
+
+/** 存檔讀寫的遊戲核心（皆不依賴 Three.js） */
+export interface SaveTarget {
+  readonly state: GameState;
+  readonly finance: Finance;
+  readonly buildings: ParkBuildings;
+  readonly network: RoadNetwork;
+  readonly guests: GuestManager;
+  readonly ops: ParkOps;
+}
+
+/** 擷取目前遊戲資料（只在安全時點：準備中或結算、園內沒有遊客） */
+export function capturePark(t: SaveTarget): ParkSave {
+  if (!t.ops.safeToSave) throw new Error('只能在準備中或結算時存檔');
+  const { map } = t.buildings;
+  const placements = [...t.buildings.all]
+    .map((p) => ({ id: p.id, type: p.def.id, x: p.x, z: p.z, rot: p.rot, paid: p.paid }))
+    .sort((a, b) => a.id - b.id);
+  const rides = [...t.guests.rides.all].map((r) => ({ id: r.id, open: r.open, price: r.price, served: r.served, revenue: r.revenue, runs: r.runs, cost: r.cost })).sort((a, b) => a.id - b.id);
+  const services = [...t.guests.services.all].map((s) => ({ id: s.id, open: s.open, price: s.price, uses: s.uses, revenue: s.revenue, cost: s.cost })).sort((a, b) => a.id - b.id);
+  return {
+    land: { width: map.width, depth: map.depth },
+    startingMoney: STARTING_MONEY,
+    money: t.state.money,
+    nextFacilityId: t.buildings.nextPlacementId,
+    placements,
+    rides,
+    services,
+    finance: t.finance.snapshot(),
+    ops: t.ops.snapshot(),
+    guests: t.guests.snapshot(),
+  };
+}
+
+/**
+ * 以已驗證的存檔資料取代目前遊戲狀態（不扣款、不退款、不產生交易，不重複結算）。
+ * 道路連通、占用格與設施紀錄由建築資料重建；所有遊客、隊伍與運轉狀態清除。
+ * 呼叫前必須先以 validateSave／parseSave 驗證。
+ */
+export function applyPark(t: SaveTarget, park: ParkSave): void {
+  t.guests.reset(park.guests);
+  const r = t.buildings.restore(
+    park.placements.map((p) => ({ id: p.id, def: getFacility(p.type), x: p.x, z: p.z, rot: p.rot, paid: p.paid })),
+    park.nextFacilityId,
+  );
+  if (!r.ok) throw new Error(r.reason);
+  t.network.recompute();
+  t.guests.worldChanged();
+  for (const s of park.rides) {
+    const ride = t.guests.rides.get(s.id);
+    if (!ride) continue;
+    ride.open = s.open;
+    ride.price = s.price;
+    ride.served = s.served;
+    ride.revenue = s.revenue;
+    ride.runs = s.runs;
+    ride.cost = s.cost;
+  }
+  for (const s of park.services) {
+    const sv = t.guests.services.get(s.id);
+    if (!sv) continue;
+    sv.open = s.open;
+    sv.price = s.price;
+    sv.uses = s.uses;
+    sv.revenue = s.revenue;
+    sv.cost = s.cost;
+  }
+  // 開放狀態改變後重新判斷可接受遊客
+  t.guests.worldChanged();
+  t.finance.restore(park.finance);
+  t.state.restore(park.money, park.ops.day);
+  t.ops.restore(park.ops);
+}

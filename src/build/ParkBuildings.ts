@@ -43,7 +43,19 @@ export interface PlaceCheck {
 export type BuildEvent =
   | { type: 'add'; placement: Placement }
   | { type: 'remove'; placement: Placement; refund: number }
-  | { type: 'move'; placement: Placement; from: { x: number; z: number; rot: Rotation } };
+  | { type: 'move'; placement: Placement; from: { x: number; z: number; rot: Rotation } }
+  /** 讀檔／新遊戲：整份建築資料被替換（不收費、不退款） */
+  | { type: 'reset' };
+
+/** 存檔中的建築（純資料） */
+export interface PlacementData {
+  readonly id: number;
+  readonly def: FacilityDef;
+  readonly x: number;
+  readonly z: number;
+  readonly rot: Rotation;
+  readonly paid: number;
+}
 
 export interface PathLinePlan {
   /** 依順序的路線格與狀態 */
@@ -219,6 +231,42 @@ export class ParkBuildings {
     this.wallet.credit(refund, { kind: 'refund', facilityId: p.id });
     this.emit({ type: 'remove', placement: p, refund });
     return { ok: true, refund };
+  }
+
+  /** 下一個設施編號（存檔用） */
+  get nextPlacementId(): number {
+    return this.nextId;
+  }
+
+  /**
+   * 讀檔／新遊戲：以存檔資料取代全部建築，不經過錢包（不收費、不退款）。
+   * 逐一以與建造相同的規則驗證（土地範圍、入口、重疊、入口通道）；任何一筆失敗時完全不變更並回傳原因。
+   * 編號必須唯一且小於 nextId。成功後只發出一次 reset 事件，由訂閱者重建道路連通、占用與模型。
+   */
+  restore(list: readonly PlacementData[], nextId: number): { ok: true } | { ok: false; reason: string } {
+    const prev = { placements: new Map(this.placements), occupant: this.occupant.slice(), nextId: this.nextId };
+    const fail = (reason: string) => {
+      this.placements.clear();
+      for (const [k, v] of prev.placements) this.placements.set(k, v);
+      this.occupant.set(prev.occupant);
+      this.nextId = prev.nextId;
+      return { ok: false as const, reason };
+    };
+    if (!Number.isInteger(nextId) || nextId < 1) return fail('下一個設施編號不正確');
+    this.placements.clear();
+    this.occupant.fill(0);
+    for (const d of list) {
+      if (!Number.isInteger(d.id) || d.id < 1 || d.id >= nextId) return fail(`設施編號 ${d.id} 不正確`);
+      if (this.placements.has(d.id)) return fail(`設施編號 ${d.id} 重複`);
+      if (!Number.isFinite(d.paid) || d.paid < 0) return fail(`設施 #${d.id} 的建造費不正確`);
+      const c = this.check(d.def, d.x, d.z, d.rot, { checkFunds: false });
+      if (!c.ok) return fail(`設施 #${d.id}（${d.def.name}）位置不正確：${c.reason}`);
+      this.placements.set(d.id, { id: d.id, def: d.def, x: d.x, z: d.z, rot: d.rot, paid: d.paid });
+      this.writeCells(c.cells, d.id);
+    }
+    this.nextId = nextId;
+    this.emit({ type: 'reset' });
+    return { ok: true };
   }
 
   /** 規劃一段連續道路（已有道路不重複收費，無法鋪設的格子標示為 blocked） */

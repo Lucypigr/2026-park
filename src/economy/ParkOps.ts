@@ -358,6 +358,58 @@ export class ParkOps {
     return true;
   }
 
+  // —— 存檔 ——
+
+  /** 是否為可存檔的安全時點（準備中或結算；園內沒有遊客、設施皆停止） */
+  get safeToSave(): boolean {
+    return (this.phase === 'preparing' || this.phase === 'settlement') && this.guests.count === 0;
+  }
+
+  /** 存檔用：時鐘、結算狀態、期初資金與最近報表（只在安全時點呼叫；當日遊客統計此時必為 0） */
+  snapshot(): OpsSnapshot {
+    return {
+      day: this.clock.day,
+      phase: this.clock.phase as SafePhase,
+      minute: this.clock.minute,
+      speed: this.clock.speed,
+      settledDay: this.settledDay,
+      startMoney: this.startMoney,
+      ticketPrice: this.ticketPrice,
+      reports: this.reports.map((r) => structuredCloneReport(r)),
+    };
+  }
+
+  /** 讀檔／新遊戲：還原時鐘與報表；當日統計歸零（安全時點沒有進行中的營運） */
+  restore(s: OpsSnapshot): void {
+    this.clock.day = s.day;
+    this.clock.phase = s.phase;
+    this.clock.minute = s.minute;
+    this.clock.speed = s.speed;
+    this.acc = 0;
+    this.openTime = 0;
+    this.closingTime = 0;
+    this.settledDay = s.settledDay;
+    this.startMoney = s.startMoney;
+    this.admissions = 0;
+    this.rejected = 0;
+    this.rejectReasons = zeroReasons();
+    this.ridesCompleted = 0;
+    this.evacuated = 0;
+    this.rideStats = new Map();
+    this.serviceStats = new Map();
+    this.guestsLeft = 0;
+    this.earlyLeaves = 0;
+    this.abnormalLeaves = 0;
+    this.satisfactionSum = 0;
+    this.lost = new Map();
+    this.reports.length = 0;
+    this.reports.push(...s.reports.map((r) => structuredCloneReport(r)));
+    this.guests.setSpawning(false);
+    this.guests.setTicketPrice(s.ticketPrice);
+    this.state.setDay(s.day);
+    this.emit();
+  }
+
   // —— 時間推進 ——
 
   /** 每個影格呼叫：現實秒數 × 速度倍率，以固定步長推進（影格過長時只推進上限，不追趕） */
@@ -557,6 +609,27 @@ export class ParkOps {
   private emit(): void {
     for (const l of this.listeners) l();
   }
+}
+
+/** 可存檔的階段 */
+export type SafePhase = 'preparing' | 'settlement';
+
+export interface OpsSnapshot {
+  readonly day: number;
+  readonly phase: SafePhase;
+  readonly minute: number;
+  readonly speed: Speed;
+  /** 最後一個已結算的營業日（防止重複結算與重複扣維護費） */
+  readonly settledDay: number;
+  /** 目前記帳日的期初資金 */
+  readonly startMoney: number;
+  readonly ticketPrice: number;
+  readonly reports: DayReport[];
+}
+
+/** 報表為純資料（數字、字串、陣列），以 JSON 深拷貝避免共用參照 */
+function structuredCloneReport(r: DayReport): DayReport {
+  return JSON.parse(JSON.stringify(r)) as DayReport;
 }
 
 function toRideReport(s: RideDayStats): RideReport {

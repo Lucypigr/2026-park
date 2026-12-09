@@ -130,7 +130,7 @@ export class BuildingsView {
   private readonly lib: MaterialLibrary;
   private readonly fm: FacilityMaterials;
   private readonly models: FacilityModelLibrary;
-  private readonly objects = new Map<number, { obj: THREE.Object3D; key: string; parts?: RideParts }>();
+  private readonly objects = new Map<number, { obj: THREE.Object3D; key: string; def: string; parts?: RideParts }>();
   private readonly warnings = new Map<number, THREE.Sprite>();
   private readonly warningMat: THREE.SpriteMaterial;
   private pathMesh: THREE.Group | null = null;
@@ -194,12 +194,18 @@ export class BuildingsView {
       seen.add(p.id);
       const key = `${p.x},${p.z},${p.rot}`;
       let entry = this.objects.get(p.id);
+      // 讀檔後同一編號可能是不同設施：模型不同時重建
+      if (entry && entry.def !== p.def.id) {
+        this.root.remove(entry.obj);
+        this.objects.delete(p.id);
+        entry = undefined;
+      }
       if (!entry) {
         const obj = this.models.get(p.def.model).object.clone();
         obj.userData.placementId = p.id;
         obj.name = `facility-${p.def.id}-${p.id}`;
         this.root.add(obj);
-        entry = { obj, key: '' };
+        entry = { obj, key: '', def: p.def.id };
         this.objects.set(p.id, entry);
       }
       if (entry.key !== key) {

@@ -66,7 +66,11 @@ export async function setupE2E({ build = true, port = 4321 } = {}) {
   }
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-  async function openPage(contextOpts, label) {
+  /**
+   * 開啟新的瀏覽器環境（獨立的 localStorage）。M06-B 起遊戲先顯示主選單：
+   * menu＝'new'（預設）點選「開始新遊戲」進入遊戲；'keep' 停留在主選單。
+   */
+  async function openPage(contextOpts, label, { menu = 'new' } = {}) {
     const context = await browser.newContext(contextOpts);
     const page = await context.newPage();
     const errors = [];
@@ -82,6 +86,11 @@ export async function setupE2E({ build = true, port = 4321 } = {}) {
     await page.goto(URL_BASE);
     await page.waitForFunction(() => window.__TPT__?.ready === true, null, { timeout: 30000 });
     await sleep(1500);
+    if (menu === 'new') {
+      await page.click('[data-action="menu-new"]');
+      await page.waitForFunction(() => window.__TPT__.save.menuOpen() === false, null, { timeout: 10000 });
+      await sleep(300);
+    }
     return { context, page, errors, bad, label };
   }
 
@@ -99,7 +108,7 @@ export async function setupE2E({ build = true, port = 4321 } = {}) {
       const vh = innerHeight;
       // 操作說明與營運面板為置中對話框，允許覆蓋其他面板，只檢查是否超出畫面
       const all = [...document.querySelectorAll('.hud .panel')];
-      const isModal = (e) => e.classList.contains('help-card') || e.classList.contains('ops-card');
+      const isModal = (e) => e.classList.contains('help-card') || e.classList.contains('ops-card') || e.classList.contains('save-card');
       const rects = all
         .filter((e) => !isModal(e))
         .filter((e) => !e.hidden && getComputedStyle(e).display !== 'none')

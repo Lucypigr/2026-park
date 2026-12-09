@@ -8,7 +8,7 @@
 - 必須維持純靜態網站：不依賴 localhost、後端 API 或絕對根路徑資源。資源一律透過 Vite 匯入或 `public/` + `import.meta.env.BASE_URL`。
 - 美術：寫實微縮模型風，**不採用 Low Poly**。自然低飽和色彩、平滑曲面、柔和日光陰影，避免強烈景深與過度後製。
 - 外部素材必須確認授權並記錄於 `README.md` 的「素材與授權」。目前所有模型與貼圖皆為程式生成。
-- 只實作當前里程碑範圍，不提前實作後續系統（存檔與讀檔〔M06-B〕、員工與薪資、清潔與垃圾、故障與維修、補貨、聲望與解鎖、貸款、升級與研究、土地擴建、離線收益…）。
+- 只實作當前里程碑範圍，不提前實作後續系統（員工與薪資、清潔與垃圾、故障與維修、補貨、聲望與解鎖、貸款、升級與研究、土地擴建、離線收益…）。
 - 不執行未授權的破壞性 Git 操作。
 
 ## 架構（src/）
@@ -21,6 +21,7 @@
 | `rides/` | 設施營運（**不依賴 Three.js**）：`rideConfig`（集中數值：容量、運轉時間、排隊上限、預設票價、每輪營運成本、登乘／逾時規則）、`rideGeometry`（排隊線、登乘／下乘路線、座位公式，模型與模擬共用）、`RideSystem`（停止營運／等待／登乘／運轉／下乘狀態機、FIFO 排隊、排隊時鎖定票價、登乘時付款、開始運轉時扣營運成本、設施內遊客移動、交回道路） |
 | `services/` | 商店與服務設施（**不依賴 Three.js**）：`serviceConfig`（集中數值：售價、商品成本、恢復量、服務秒數、容量、排隊上限）、`ServiceSystem`（漢堡店／飲料店／公共廁所／長椅的 FIFO 排隊、服務位置與座位、排隊時鎖價、完成時一次收入＋一次商品成本、停止營運／斷路／拆除／閉園的取消與交回道路） |
 | `economy/` | 經濟與每日營運（**不依賴 Three.js**）：`economyConfig`（集中數值：營業時間、1× 360 秒、速度、門票、價格範圍、維護費、接受程度、清場逾時、保留天數）、`pricing`（價格接受模型）、`Finance`（實作 `Wallet`：唯一餘額仍在 `GameState`，所有資金變動在此記帳）、`ParkOps`（`GameClock`、準備中／營業中／閉園清場／結算、固定步長 × 速度推進、每日報表與設施／商店日統計、園區評價與主要不滿、最近 7 日） |
+| `save/` | 存檔（**不依賴 Three.js**）：`saveFormat`（存檔格式 v1、完整驗證、版本遷移 `MIGRATIONS`、新遊戲資料）、`SaveStore`（localStorage 主存檔＋備份、寫入前驗證與寫入後讀回、容量不足／儲存受限、多分頁衝突 saveId、匯入匯出）、`parkSave`（`capturePark`／`applyPark`：擷取與還原，不扣款、不重複結算）。流程與介面在 `core/SaveFlow.ts`（主選單、存檔面板、對話框、自動存檔檢查點） |
 | `camera/CameraRig.ts` | 正交斜俯視鏡頭：焦點、偏航、俯角、縮放與限制；地面射線 |
 | `input/InputController.ts` | Pointer Events 統一處理滑鼠／觸控／鍵盤，區分點擊、拖曳、雙指手勢 |
 | `render/` | WebGLRenderer、光照、畫質設定、效能統計 |
@@ -44,6 +45,8 @@
 - 設施營運只由 `RideSystem` 推進（與遊客同一固定步長）：動畫只讀 `anim／prevAnim` 插值，模型可動部件需與 `rideGeometry` 的座位公式一致。設施內有遊客時 `ParkBuildings` 的 guard 會阻止移動／拆除。
 - 商店／廁所／長椅只由 `ServiceSystem` 推進（與遊客同一固定步長）；需求只依模擬時間變化，決策每 `evalInterval` 秒一次或在抵達／離開設施時，不得每幀搜尋目的地。滿意度扣分一律經 `GuestManager.penalize`（冷卻）或 `adjust`，並記錄原因供報表統計。
 - 情境列與營運面板以內容 key 判斷是否重建 DOM（`detail()`、`thoughts()`、`setActions()`），定期刷新不得替換按鈕。
+- 存檔只在安全時點（`ParkOps.safeToSave`：準備中或結算、園內沒有遊客）；只保存純資料，不保存遊客、隊伍、運轉狀態、Three.js 物件、DOM 或快取。新增需要延續的遊戲資料時：加到 `saveFormat` 的型別與驗證、`capturePark`／`applyPark`、各系統的 `snapshot()`／`restore()`，並升級 `SAVE_VERSION` 與 `MIGRATIONS`（舊存檔須可遷移）。讀檔一律先 `parseSave` 完整驗證再 `applyPark`，驗證失敗不得變更狀態。
+- 自動存檔檢查點：新遊戲、開園前（`SaveFlow.beforeOpen`，失敗需玩家確認）、結算後、下一日、準備中／結算時的建造與價格／開放設定變更（`SaveFlow.changed()`，延遲合併）。新增會改變存檔內容的操作時呼叫 `saves.changed()`。存檔 key 必須為專案專屬（`tiny-park-tycoon/2026-park:save:*`），不得自動覆寫其他分頁較新的存檔。
 - 新增 UI 按鈕必須有實際功能與 `aria-label`。
 - 保持手機直向／橫向排版無重疊、無溢出。
 
@@ -51,9 +54,9 @@
 ```bash
 npm run typecheck   # TypeScript 檢查
 npm run build       # 型別檢查 + production build
-npm run test:unit   # 建造資料、資金、道路連通、尋路、遊客狀態機、設施營運與收費、時間／開閉園／定價／財務／結算、需求／商店／服務設施／滿意度／評價（node:test，tests/unit/）
-npm run test:e2e    # Playwright：子路徑建置、M01 桌面/手機操作 + M02 建造流程（e2e-build）+ M03 遊客（e2e-guests，含 10/25/50 人效能）+ M04 設施營運（e2e-rides）+ M05 經濟與每日營運（e2e-economy）+ M06-A 需求／商店／評價（e2e-services）、排版、404（截圖輸出到 screenshots/）
+npm run test:unit   # 建造資料、資金、道路連通、尋路、遊客狀態機、設施營運與收費、時間／開閉園／定價／財務／結算、需求／商店／服務設施／滿意度／評價、存檔格式／驗證／還原／備份／多分頁（node:test，tests/unit/）
+npm run test:e2e    # Playwright：子路徑建置、M01 桌面/手機操作 + M02 建造流程（e2e-build）+ M03 遊客（e2e-guests，含 10/25/50 人效能）+ M04 設施營運（e2e-rides）+ M05 經濟與每日營運（e2e-economy）+ M06-A 需求／商店／評價（e2e-services）+ M06-B 存檔與完整 MVP 流程（e2e-save）、排版、404（截圖輸出到 screenshots/）。所有 e2e 經主選單「開始新遊戲」進入（`openPage(…, { menu: 'keep' })` 停留在主選單），每個情境使用獨立的瀏覽器儲存空間
 ```
 每次修改後至少執行 `npm run build` 與 `npm run test:unit`；涉及輸入、鏡頭、UI、建造互動、遊客或資源路徑時執行 `npm run test:e2e`。
-測試用除錯介面為 `window.__TPT__`（含 `build.*`、`guests.*`：`simulate(秒)` 以固定步長推進模擬；`rides.*`：設施列表、開放／停止、票價、鎖定原因；`ops.*`：營運狀態、開始營業、速度、門票、`simulateUntil`、`setClock`（只改時鐘）、報表、財務；`services.*`：商店／服務設施列表、開放／停止、售價、今日統計、評價；`guests.setNeeds` 測試注入需求），只供測試使用。
+測試用除錯介面為 `window.__TPT__`（含 `build.*`、`guests.*`：`simulate(秒)` 以固定步長推進模擬；`rides.*`：設施列表、開放／停止、票價、鎖定原因；`ops.*`：營運狀態、開始營業、速度、門票、`simulateUntil`、`setClock`（只改時鐘）、報表、財務；`services.*`：商店／服務設施列表、開放／停止、售價、今日統計、評價；`guests.setNeeds` 測試注入需求；`save.*`：存檔狀態、讀取存檔位置、檢查點、主選單／對話框狀態、場景物件計數），只供測試使用。
 手機模擬測試不等同真機測試，回報時須區分。

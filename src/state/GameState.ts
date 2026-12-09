@@ -53,6 +53,11 @@ export class GameState {
     this.update({ money: this.status.money + amount });
   }
 
+  /** 讀檔／新遊戲：直接設定資金與營業日（不經過記帳，不屬於收支） */
+  restore(money: number, day: number): void {
+    this.update({ money, day, guests: 0 });
+  }
+
   private update(patch: Partial<ParkStatus>): void {
     this.status = { ...this.status, ...patch };
     for (const l of this.listeners) l(this.status);

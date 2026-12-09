@@ -1,6 +1,7 @@
 import './ui/styles.css';
 import { Game } from './core/Game';
 import { FINANCE_KINDS } from './economy/Finance';
+import { SAVE_KEYS } from './save/SaveStore';
 import { WebGLUnavailableError } from './render/RenderSystem';
 import { showFatalError } from './ui/Hud';
 
@@ -28,6 +29,7 @@ function boot(): void {
     return;
   }
   game.start();
+  game.saves.showMenu();
   document.body.classList.add('booted');
 
   window.__TPT__ = {
@@ -187,6 +189,41 @@ function boot(): void {
       setPrice: (id: number, price: number) => game.ops.setServicePrice(id, price),
       today: (id: number) => game.ops.serviceToday(id),
       rating: () => ({ rating: game.ops.rating, average: game.ops.parkSatisfaction, leaves: game.ops.todayLeaves, complaints: game.ops.complaints(5) }),
+    },
+    /** M06-B：存檔（測試用；正式操作請經由主選單與存檔面板） */
+    save: {
+      status: () => game.saves.status(),
+      keys: () => ({ ...SAVE_KEYS }),
+      read: (slot: 'main' | 'backup') => {
+        const r = game.saves.store.read(slot);
+        return r.status === 'ok' ? { status: 'ok', file: r.file, bytes: r.raw.length } : r;
+      },
+      raw: (slot: 'main' | 'backup') => localStorage.getItem(SAVE_KEYS[slot]),
+      checkpoint: () => {
+        const r = game.saves.checkpoint('manual');
+        return r ? (r.ok ? { ok: true, bytes: r.bytes, ms: r.ms, revision: r.file.revision } : { ok: false, reason: r.reason, message: r.message }) : null;
+      },
+      menuOpen: () => game.saves.menuOpen,
+      panelOpen: () => game.saves.panel.isOpen,
+      dialog: () => document.querySelector<HTMLElement>('.dialog-card')?.dataset.dialog ?? (document.querySelector('.dialog-card') ? 'unnamed' : null),
+      /** 場景物件與監聽器計數（重複讀檔不應增加） */
+      sceneStats: () => {
+        let objects = 0;
+        game.render.scene.traverse(() => objects++);
+        return {
+          objects,
+          facilities: game.world.buildings.objectCount,
+          rides: [...game.guests.rides.all].length,
+          services: [...game.guests.services.all].length,
+          placements: game.buildings.count,
+          menuLayers: document.querySelectorAll('.menu-layer').length,
+          saveCards: document.querySelectorAll('.save-card').length,
+          canvases: document.querySelectorAll('canvas').length,
+          programs: game.render.renderer.info.programs?.length ?? 0,
+          geometries: game.render.renderer.info.memory.geometries,
+        };
+      },
+      frames: () => game.frameCount,
     },
     /** 每日營運與財務（測試用） */
     ops: {

@@ -193,6 +193,12 @@ export class RideSystem {
 
   // —— 資料同步 ——
 
+  /** 讀檔／新遊戲：移除所有設施紀錄（遊客已由 GuestManager 清除） */
+  clear(): void {
+    this.rides.clear();
+    this.exitInfo.clear();
+  }
+
   /** 建造資料變更：新增／移除設施紀錄、更新位置，並重新判斷道路連通 */
   sync(buildings: ParkBuildings): void {
     const seen = new Set<number>();

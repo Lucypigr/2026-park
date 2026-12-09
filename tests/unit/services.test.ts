@@ -709,3 +709,50 @@ test('連續 3 日（含商店、廁所、長椅）：報表含餐飲收支並�
   const reasons = new Set(none.reports.flatMap((r) => r.complaints.map((c) => c.reason)));
   assert.ok(reasons.has('missing') || reasons.has('hydration'));
 });
+
+test('M06-B 長椅平衡：自然遊玩（不注入體力）有遊客休息；不連續往返長椅；排隊時體力每秒 −0.15；搭乘不受明顯影響', () => {
+  const nc = DEFAULT_NEEDS_CONFIG;
+  assert.equal(nc.queueEnergyDecay, 0.15);
+  assert.equal(nc.rideEnergyCost, 8);
+  assert.equal(nc.energyConsiderBelow, 55);
+  assert.equal(nc.energyUrgentBelow, 25);
+  assert.equal(SERVICE_SPECS.bench.restore, 40);
+  // 排隊中的體力消耗（遊樂設施隊伍）
+  const q = park({ services: [] });
+  q.ops.open();
+  let checked = false;
+  run(q, 120, () => {
+    if (checked) return;
+    const g = [...q.m.all].find((x) => x.state === 'queuing' && x.queueTime > 1);
+    if (!g) return;
+    const e0 = g.needs.energy;
+    q.ops.step(STEP);
+    if (g.state === 'queuing') {
+      assert.ok(Math.abs(e0 - g.needs.energy - nc.queueEnergyDecay * STEP) < 1e-9, 'queue drain 0.15/s');
+      checked = true;
+    }
+  });
+  assert.ok(checked, 'observed a queuing guest');
+
+  const day = (benches: boolean) => {
+    const w = park({ services: benches ? ALL_SVC : ['burger', 'drink', 'restroom'] });
+    const seq = new Map<number, string[]>();
+    w.m.subscribe((e) => {
+      if (e.type === 'service') seq.set(e.guest.id, [...(seq.get(e.guest.id) ?? []), e.kind === 'bench' ? 'B' : 'S']);
+      if (e.type === 'ride-end') seq.set(e.guest.id, [...(seq.get(e.guest.id) ?? []), 'R']);
+    });
+    const r = fullDay(w);
+    return { r, seq: [...seq.values()] };
+  };
+  const a = day(true);
+  const b = day(false);
+  const benchUses = a.r.services.filter((s) => s.defId === 'bench').reduce((s, x) => s + x.uses, 0);
+  assert.ok(benchUses >= 10, `natural bench uses ${benchUses}`);
+  assert.ok(a.seq.every((s) => !s.some((x, i) => x === 'B' && s[i + 1] === 'B')), 'no back-to-back bench visits');
+  assert.ok(a.seq.filter((s) => s.filter((x) => x === 'B').length >= 2).length <= 2, 'repeat resting is rare');
+  // 搭乘次數與無長椅相比差距在 10% 內
+  assert.ok(Math.abs(a.r.ridesCompleted - b.r.ridesCompleted) <= b.r.ridesCompleted * 0.1, `rides ${a.r.ridesCompleted} vs ${b.r.ridesCompleted}`);
+  assert.ok(a.r.foodRevenue > 0 && a.r.services.find((s) => s.defId === 'restroom')!.uses > 0);
+  // 沒有長椅：疲累的遊客找不到休息處
+  assert.ok(b.r.complaints.some((c) => c.reason === 'missing'));
+});

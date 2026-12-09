@@ -109,6 +109,15 @@ export class BuildController {
     this.emit();
   }
 
+  /** 讀檔／新遊戲：結束所有建造操作並清除提示 */
+  reset(): void {
+    this.tool = { kind: 'none' };
+    this.lastNotice = null;
+    if (this.noticeTimer) clearTimeout(this.noticeTimer);
+    this.noticeTimer = null;
+    this.emit();
+  }
+
   /** 取消目前操作；移動中取消會保留原位置 */
   cancel(): void {
     const t = this.tool;

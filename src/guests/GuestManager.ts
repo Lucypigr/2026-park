@@ -6,16 +6,18 @@ import type { EntranceArea } from '../map/parkLayout';
 import { DEFAULT_RIDE_RULES, type RideRules } from '../rides/rideConfig';
 import { RideSystem, type ReleaseReason, type Ride } from '../rides/RideSystem';
 import { RIDE_STATES, SERVICE_STATES, type Guest, type GuestState, type WaitReason, type Waypoint } from './Guest';
-import { createRng, DEFAULT_GUEST_CONFIG, type GuestConfig } from './guestConfig';
+import { createRng, DEFAULT_GUEST_CONFIG, type GuestConfig, type Rng } from './guestConfig';
 import { Pathfinder, type WalkGraph } from './Pathfinder';
 import { clampPrice } from '../economy/economyConfig';
 import { willingToPay } from '../economy/pricing';
 import {
+  considerBelow,
   DEFAULT_NEEDS_CONFIG,
   NEED_KEYS,
   NEED_LOW_THOUGHTS,
   NEED_MISSING_THOUGHTS,
   NEED_URGENT_THOUGHTS,
+  urgentBelow,
   type MoodReason,
   type NeedKey,
   type NeedsConfig,
@@ -72,7 +74,7 @@ export class GuestManager {
   private readonly graph: WalkGraph;
   private readonly entrance: EntranceArea;
   private readonly guests = new Map<number, Guest>();
-  private readonly rng: () => number;
+  private readonly rng: Rng;
   private nextId = 1;
   private simTime = 0;
   private acc = 0;
@@ -276,6 +278,35 @@ export class GuestManager {
         else if (g.state === 'queuing') this.rides.dequeue(g, 'leave');
       }
     }
+  }
+
+  /** 存檔用：亂數狀態、下一個遊客編號與模擬時間（只在沒有遊客的安全時點保存） */
+  snapshot(): { rngState: number; nextGuestId: number; simTime: number } {
+    return { rngState: this.rng.getState(), nextGuestId: this.nextId, simTime: this.simTime };
+  }
+
+  /**
+   * 讀檔／新遊戲：清除所有遊客、隊伍與設施紀錄（不產生任何事件或交易），還原亂數與編號。
+   * 之後由建築資料重建設施紀錄（worldChanged）。
+   */
+  reset(s: { rngState: number; nextGuestId: number; simTime: number }): void {
+    this.guests.clear();
+    this.recheck.length = 0;
+    this.queued.clear();
+    this.rides.clear();
+    this.services.clear();
+    this.spawningOn = false;
+    this.services.setAccepting(false);
+    this.spawnTimer = 0;
+    this.acc = 0;
+    this.simTime = s.simTime;
+    this.nextId = s.nextGuestId;
+    this.rng.setState(s.rngState);
+    this.spawnableRev = -1;
+    this.sceneryDirty = true;
+    for (const k of Object.keys(this.stats) as (keyof typeof this.stats)[]) this.stats[k] = 0;
+    this.lastCount = 0;
+    for (const l of this.countListeners) l(0);
   }
 
   /** 道路或設施變更後呼叫（RoadNetwork 已重新計算） */
@@ -605,8 +636,8 @@ export class GuestManager {
     const low = new Set<NeedKey>();
     const urgent = new Set<NeedKey>();
     for (const k of NEED_KEYS) {
-      if (g.needs[k] < nc.considerBelow) low.add(k);
-      if (g.needs[k] < nc.urgentBelow) urgent.add(k);
+      if (g.needs[k] < considerBelow(nc, k)) low.add(k);
+      if (g.needs[k] < urgentBelow(nc, k)) urgent.add(k);
     }
     const options: { p: Placement; tile: TileCoord; dir: number; w: number; need: NeedKey | null }[] = [];
     /** 偏低需求的設施存在但無法使用的原因（價格過高或忙碌） */
@@ -647,7 +678,8 @@ export class GuestManager {
           continue;
         }
         crowd = sv.spec.queueMax > 0 ? sv.queue.length / sv.spec.queueMax : 0;
-        w = nc.serviceWeight * (1 + (2 * (nc.considerBelow - g.needs[need])) / nc.considerBelow);
+        const th = considerBelow(nc, need);
+        w = nc.serviceWeight * (1 + (2 * (th - g.needs[need])) / th);
         if (urgent.has(need)) w *= nc.urgentPriority;
       } else {
         // 其他可參觀的設施（M03 參觀行為）
@@ -838,6 +870,8 @@ export class GuestManager {
     n.bladder = Math.max(0, n.bladder - d.bladder * dt);
     // 體力只在步行期間消耗；坐在長椅上不消耗
     if (g.moving && (g.state === 'walking' || g.state === 'leaving' || g.state === 'entering')) n.energy = Math.max(0, n.energy - d.energy * dt);
+    // 排隊站立也會累（遊樂設施、商店、廁所的隊伍）
+    else if (g.state === 'queuing' || g.state === 'service-queue') n.energy = Math.max(0, n.energy - this.needs.queueEnergyDecay * dt);
     g.mood.timer -= dt;
     if (g.mood.timer <= 0) {
       g.mood.timer += this.needs.evalInterval;
@@ -850,13 +884,13 @@ export class GuestManager {
     const m = g.mood;
     for (const k of NEED_KEYS) {
       const v = g.needs[k];
-      if (v < nc.considerBelow) {
+      if (v < considerBelow(nc, k)) {
         if (!m.lowNoted[k]) {
           m.lowNoted[k] = true;
           this.think_(g, `low:${k}`, NEED_LOW_THOUGHTS[k], 'info');
         }
       } else m.lowNoted[k] = false;
-      if (v < nc.urgentBelow) {
+      if (v < urgentBelow(nc, k)) {
         if (m.lowSince[k] < 0) m.lowSince[k] = this.simTime;
         else if (this.simTime - m.lowSince[k] >= nc.lowGrace) {
           // 需求長期不足：持續小幅降低滿意度

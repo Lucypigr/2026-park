@@ -157,11 +157,46 @@ export class Finance implements Wallet {
     return this.nextId - 1;
   }
 
+  /** 存檔用：最近紀錄、累計與下一個交易編號（純資料） */
+  snapshot(): FinanceSnapshot {
+    return {
+      nextId: this.nextId,
+      lifetime: { ...this.lifetime },
+      lifetimeCount: { ...this.lifetimeCount },
+      today: { ...this.today },
+      todayCount: { ...this.todayCount },
+      recent: this.recent.map((r) => ({ ...r })),
+    };
+  }
+
+  /** 讀檔／新遊戲：還原記帳資料（資金餘額由 GameState 另外還原，不產生交易） */
+  restore(s: FinanceSnapshot): void {
+    this.nextId = s.nextId;
+    Object.assign(this.lifetime, s.lifetime);
+    Object.assign(this.lifetimeCount, s.lifetimeCount);
+    this.today = { ...s.today };
+    this.todayCount = { ...s.todayCount };
+    this.recent.length = 0;
+    this.recent.push(...s.recent.slice(-this.limit).map((r) => ({ ...r })));
+  }
+
   /** 最近的紀錄（舊 → 新） */
   get entries(): readonly FinanceRecord[] {
     return this.recent;
   }
 }
+
+export interface FinanceSnapshot {
+  readonly nextId: number;
+  readonly lifetime: KindTotals;
+  readonly lifetimeCount: KindTotals;
+  readonly today: KindTotals;
+  readonly todayCount: KindTotals;
+  readonly recent: FinanceRecord[];
+}
+
+/** 收入類型判斷（存檔驗證：紀錄的正負號必須與類型一致） */
+export const isIncomeKind = (k: FinanceKind): boolean => INCOME.has(k);
 
 /** 營業收入、成本、利潤與淨現金變化（依規格公式） */
 export function summarize(t: Readonly<KindTotals>) {

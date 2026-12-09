@@ -50,6 +50,8 @@ export interface NeedsConfig {
   readonly initialSatisfaction: number;
   /** 每模擬秒消耗（體力只在步行期間消耗） */
   readonly decay: Readonly<Record<NeedKey, number>>;
+  /** 排隊（遊樂設施、商店、廁所）期間每模擬秒消耗的體力（M06-B 平衡：讓長椅在自然遊玩中有人使用） */
+  readonly queueEnergyDecay: number;
   /** 完成一次遊樂設施搭乘：額外消耗體力、增加滿意度 */
   readonly rideEnergyCost: number;
   readonly rideSatisfaction: number;
@@ -59,6 +61,9 @@ export interface NeedsConfig {
   readonly considerBelow: number;
   /** 低於此值為迫切需求：優先前往能恢復的設施，持續過久會降低滿意度 */
   readonly urgentBelow: number;
+  /** 體力使用獨立門檻（休息的需求較早出現）：低於 energyConsiderBelow 考慮長椅，低於 energyUrgentBelow 優先休息 */
+  readonly energyConsiderBelow: number;
+  readonly energyUrgentBelow: number;
   /** 選擇權重：遊樂設施基礎權重沿用 guestConfig.rideWeight；服務設施基礎權重與迫切倍率 */
   readonly serviceWeight: number;
   readonly urgentPriority: number;
@@ -99,11 +104,14 @@ export const DEFAULT_NEEDS_CONFIG: NeedsConfig = {
   initialMax: 100,
   initialSatisfaction: 70,
   decay: { hunger: 0.35, hydration: 0.5, bladder: 0.25, energy: 0.35 },
-  rideEnergyCost: 4,
+  queueEnergyDecay: 0.15,
+  rideEnergyCost: 8,
   rideSatisfaction: 8,
   serviceSatisfaction: 5,
   considerBelow: 40,
   urgentBelow: 20,
+  energyConsiderBelow: 55,
+  energyUrgentBelow: 25,
   serviceWeight: 3,
   urgentPriority: 3,
   distanceScale: 20,
@@ -173,4 +181,14 @@ export interface GuestMood {
   scenery: number;
   /** 各原因累計扣除的滿意度（正數） */
   readonly lost: Partial<Record<MoodReason, number>>;
+}
+
+/** 需求的考量門檻（低於此值會考慮對應服務設施） */
+export function considerBelow(c: NeedsConfig, k: NeedKey): number {
+  return k === 'energy' ? c.energyConsiderBelow : c.considerBelow;
+}
+
+/** 需求的迫切門檻（低於此值優先處理，持續過久降低滿意度） */
+export function urgentBelow(c: NeedsConfig, k: NeedKey): number {
+  return k === 'energy' ? c.energyUrgentBelow : c.urgentBelow;
 }

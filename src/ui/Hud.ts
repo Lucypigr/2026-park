@@ -13,6 +13,7 @@ const ICONS = {
   ops: `<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="5" width="17" height="14" rx="2" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M7 15l3-3.5 2.5 2 4.5-5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>`,
   pause: `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.5v13M16 5.5v13" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"/></svg>`,
   guests: `<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="6.5" r="2.6" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M4.5 20v-5.2a4.5 4.5 0 0 1 9 0V20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/><circle cx="16.8" cy="8.5" r="2.1" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M15.6 13.2a3.7 3.7 0 0 1 4.9 3.5V20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>`,
+  save: `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4h11l3 3v12a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/><path d="M8 4v5h7V4M8 20v-6h8v6" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>`,
   quality: `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l2.6 5.6 6 .7-4.5 4.1 1.2 6L12 16.4 6.7 19.4l1.2-6L3.4 9.3l6-.7z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>`,
 };
 
@@ -33,6 +34,8 @@ export interface HudActions {
   setSpeed(speed: Speed): void;
   /** 查看結算報表 */
   showReport(): void;
+  /** 存檔面板（手動存檔、匯出、返回主選單） */
+  openSave(): void;
 }
 
 /** 頂部狀態列的時間資訊 */
@@ -73,6 +76,7 @@ export class Hud {
   private readonly perfBtn: HTMLButtonElement;
   private readonly helpBtn: HTMLButtonElement;
   private readonly opsBtn: HTMLButtonElement;
+  private readonly saveBtn: HTMLButtonElement;
   private readonly qualityBtns: Record<Quality, HTMLButtonElement>;
 
   constructor(container: HTMLElement, settings: Settings, actions: HudActions) {
@@ -161,6 +165,11 @@ export class Hud {
     bar.append(qualityGroup);
     this.perfBtn = btn(ICONS.perf, '效能', '顯示／隱藏效能資訊（開發用）', settings.value.showPerf);
     this.helpBtn = btn(ICONS.help, '說明', '操作說明', false);
+    this.saveBtn = btn(ICONS.save, '存檔', '存檔與選單：手動存檔、匯出存檔、返回主選單', false);
+    this.saveBtn.classList.add('save-btn');
+    this.saveBtn.setAttribute('aria-label', '存檔與選單');
+    this.saveBtn.dataset.action = 'open-save';
+    this.saveBtn.addEventListener('click', () => actions.openSave());
 
     this.gridBtn.addEventListener('click', () => settings.set('showGrid', !settings.value.showGrid));
     this.perfBtn.addEventListener('click', () => settings.set('showPerf', !settings.value.showPerf));
@@ -245,6 +254,15 @@ export class Hud {
     for (const [sp, b] of this.speedBtns) b.setAttribute('aria-pressed', String(sp === c.speed));
     this.root.dataset.phase = c.phase;
     this.root.classList.toggle('paused', c.speed === 0 && (c.phase === 'open' || c.phase === 'closing'));
+  }
+
+  /** 存檔狀態（工具列存檔按鈕的標記：未保存、失敗、衝突） */
+  setSaveState(state: 'saved' | 'unsaved' | 'error' | 'conflict' | 'off', panelOpen: boolean): void {
+    this.saveBtn.dataset.save = state;
+    this.saveBtn.setAttribute('aria-pressed', String(panelOpen));
+    const label = { saved: '已存檔', unsaved: '有未保存的進度', error: '存檔失敗', conflict: '存檔衝突', off: '' }[state];
+    this.saveBtn.setAttribute('aria-label', label ? `存檔與選單（${label}）` : '存檔與選單');
+    this.saveBtn.title = label ? `存檔與選單：${label}` : '存檔與選單';
   }
 
   toggleHelp(force?: boolean): void {
