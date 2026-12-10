@@ -190,6 +190,65 @@ function boot(): void {
       today: (id: number) => game.ops.serviceToday(id),
       rating: () => ({ rating: game.ops.rating, average: game.ops.parkSatisfaction, leaves: game.ops.todayLeaves, complaints: game.ops.complaints(5) }),
     },
+    /** M07-A：員工與清潔（測試用；正式操作請經由員工管理面板） */
+    staff: {
+      list: () =>
+        [...game.guests.staff.all].map((m) => ({
+          id: m.id,
+          kind: m.kind,
+          roomId: m.roomId,
+          onDuty: m.onDuty,
+          state: m.state,
+          task: m.task ? { kind: m.task.kind, targetId: m.task.targetId, tile: m.task.tile, key: m.task.key } : null,
+          tile: m.tile,
+          x: m.x,
+          z: m.z,
+          stranded: m.stranded,
+          jobsToday: m.jobsToday,
+          jobsTotal: m.jobsTotal,
+        })),
+      hire: (roomId?: number) => {
+        const r = game.guests.staff.hire('janitor', roomId);
+        if (r.ok) game.saves.changed();
+        return r.ok ? { ok: true, id: r.staff!.id } : { ok: false, reason: r.reason };
+      },
+      fire: (id: number) => {
+        const r = game.guests.staff.fire(id);
+        if (r.ok) game.saves.changed();
+        return r;
+      },
+      hireBlocked: () => game.guests.staff.hireBlocked(),
+      manageable: () => game.guests.staff.manageable,
+      pendingTasks: () => game.guests.staff.pendingTasks,
+      wages: () => game.ops.wagesToday,
+      select: (id: number | null) => game.selectStaff(id),
+      selected: () => game.selectedStaffId,
+      screen: (id: number) => game.world.staff.screenPosition(id, game.render.canvas.getBoundingClientRect(), game.rig.camera),
+      drawn: () => game.world.staff.count,
+      panelOpen: () => game.staffPanel.isOpen,
+    },
+    cleaning: {
+      state: () => ({
+        litter: game.guests.cleaning.litterCount,
+        fullBins: game.guests.cleaning.fullBins,
+        bins: [...game.guests.cleaning.allBins].map((b) => ({ id: b.id, fill: b.fill, connected: b.connected, roadTile: b.roadTile })),
+        restrooms: [...game.guests.services.restrooms()].map((r) => ({ id: r.id, clean: r.clean, hold: r.cleanHold })),
+        detail: game.guests.cleanlinessDetail(),
+        today: game.ops.cleaningToday,
+        drawnLitter: game.world.litter.count,
+      }),
+      /** 在道路格放置垃圾（測試注入） */
+      drop: (x: number, z: number, n = 1) => {
+        let k = 0;
+        for (let i = 0; i < n; i++) if (game.guests.cleaning.drop(z * game.park.map.width + x)) k++;
+        return k;
+      },
+      setBinFill: (id: number, fill: number) => game.guests.cleaning.setFill(id, fill),
+      setRestroomClean: (id: number, v: number) => {
+        const s = game.guests.services.get(id);
+        if (s && s.spec.kind === 'restroom') s.clean = Math.max(0, Math.min(100, v));
+      },
+    },
     /** M06-B：存檔（測試用；正式操作請經由主選單與存檔面板） */
     save: {
       status: () => game.saves.status(),

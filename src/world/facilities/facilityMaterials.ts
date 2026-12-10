@@ -8,6 +8,7 @@ export interface FacilityMaterials {
   paintTeal: THREE.MeshStandardMaterial;
   paintMustard: THREE.MeshStandardMaterial;
   paintNavy: THREE.MeshStandardMaterial;
+  binGreen: THREE.MeshStandardMaterial;
   steelWhite: THREE.MeshStandardMaterial;
   woodBench: THREE.MeshStandardMaterial;
   woodDeck: THREE.MeshStandardMaterial;
@@ -40,6 +41,7 @@ export function createFacilityMaterials(): FacilityMaterials {
     paintTeal: std({ color: '#3f7371', roughness: 0.55, metalness: 0.1 }),
     paintMustard: std({ color: '#c39a45', roughness: 0.55, metalness: 0.1 }),
     paintNavy: std({ color: '#33445c', roughness: 0.5, metalness: 0.25 }),
+    binGreen: std({ color: '#2f4a3c', roughness: 0.5, metalness: 0.3 }),
     steelWhite: std({ color: '#dedbd3', roughness: 0.4, metalness: 0.45 }),
     woodBench: std({ color: '#8b6443', roughness: 0.75 }),
     woodDeck: std({ color: '#9a7a58', roughness: 0.8 }),

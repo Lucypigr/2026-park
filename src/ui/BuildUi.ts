@@ -69,6 +69,50 @@ export interface ServiceInfo {
   readonly today: { uses: number; revenue: number; cost: number; net: number };
   readonly connected: boolean;
   readonly lock: string | null;
+  /** M07-A：廁所清潔度（0–100；其他設施為 null）與前往清潔中的員工 */
+  readonly clean: number | null;
+  readonly cleanBy: number | null;
+}
+
+/** M07-A：選取清潔人員時顯示的資訊 */
+export interface StaffInfo {
+  readonly id: number;
+  readonly kind: string;
+  readonly state: string;
+  readonly task: string | null;
+  readonly room: string;
+  readonly jobsToday: number;
+  readonly jobsTotal: number;
+  readonly wage: number;
+  readonly stranded: boolean;
+  /** 正在現場工作（清理／清空／清潔） */
+  readonly working: boolean;
+}
+
+/** M07-A：垃圾桶資訊 */
+export interface BinInfo {
+  readonly fill: number;
+  readonly capacity: number;
+  readonly connected: boolean;
+  /** 前往清空中的清潔人員（無則 null） */
+  readonly reservedBy: number | null;
+}
+
+/** M07-A：員工休息室資訊 */
+export interface StaffRoomInfo {
+  readonly members: readonly { id: number; state: string }[];
+  readonly capacity: number;
+  readonly connected: boolean;
+  readonly lock: string | null;
+}
+
+/** M07-A：清潔與員工資料來源（由 Game 實作） */
+export interface CleaningUiSource {
+  bin(id: number): BinInfo | null;
+  room(id: number): StaffRoomInfo | null;
+  selectedStaff(): StaffInfo | null;
+  clearStaff(): void;
+  openStaffPanel(): void;
 }
 
 /** 商店／服務設施資料來源（由 Game 實作） */
@@ -159,6 +203,7 @@ export class BuildUi {
   private guestSrc: GuestUiSource | null = null;
   private rideSrc: RideUiSource | null = null;
   private serviceSrc: ServiceUiSource | null = null;
+  private cleanSrc: CleaningUiSource | null = null;
   private detailKey = '';
   private thoughtsKey = '';
   private detailUsed = false;
@@ -259,6 +304,11 @@ export class BuildUi {
 
   setRideSource(src: RideUiSource): void {
     this.rideSrc = src;
+    this.render();
+  }
+
+  setCleaningSource(src: CleaningUiSource): void {
+    this.cleanSrc = src;
     this.render();
   }
 
@@ -485,6 +535,12 @@ export class BuildUi {
       this.renderInspect(p, t.confirmDemolish);
       return;
     }
+    // 選取中的清潔人員
+    const staff = this.cleanSrc?.selectedStaff() ?? null;
+    if (staff) {
+      this.renderStaff(staff);
+      return;
+    }
     // 選取中的遊客
     const guest = this.guestSrc?.selected() ?? null;
     if (guest) {
@@ -531,6 +587,66 @@ export class BuildUi {
     const where = g.ride ?? `目標：${g.target}`;
     this.status(`${where}${g.note ? `・${g.note}` : ''}`, g.note ? 'warn' : 'info');
     this.setActions([{ id: 'close-guest', label: '關閉', aria: '關閉遊客資訊', run: () => this.guestSrc?.clearSelection() }]);
+  }
+
+  private renderStaff(s: StaffInfo): void {
+    this.context.dataset.mode = 'staff';
+    this.ctxTitle.textContent = `${s.kind} #${s.id}`;
+    this.meta([s.state, s.room, `薪資 ${fmtMoney(s.wage)}／日`]);
+    this.detail([
+      ['目前工作', s.task ?? '無'],
+      ['今日完成', `${s.jobsToday} 項`],
+      ['累計完成', `${s.jobsTotal} 項`],
+    ]);
+    if (s.stranded) this.status('⚠ 所在位置或休息室門口沒有可行走道路：原地待命，修復道路後會重新出發', 'warn');
+    else this.status(s.task ? (s.working ? '工作中：完成後立即尋找下一項工作' : '沿道路前往工作地點（不穿越建築與草地）') : '沒有待處理的清潔工作：返回休息室待命', s.task ? 'ok' : 'info');
+    this.setActions([
+      { id: 'open-staff', label: '員工管理', aria: '開啟員工管理', run: () => this.cleanSrc?.openStaffPanel() },
+      { id: 'close-staff', label: '關閉', aria: '關閉員工資訊', run: () => this.cleanSrc?.clearStaff() },
+    ]);
+  }
+
+  /** M07-A：垃圾桶（容量與使用量）與員工休息室（隸屬員工） */
+  private renderCleaningFacility(p: Placement, refund: number): boolean {
+    const bin = this.cleanSrc?.bin(p.id) ?? null;
+    const room = bin ? null : (this.cleanSrc?.room(p.id) ?? null);
+    if (!bin && !room) return false;
+    const actions: Action[] = [];
+    if (bin) {
+      this.context.dataset.mode = 'bin';
+      const full = bin.fill >= bin.capacity;
+      const near = bin.fill >= bin.capacity * 0.75;
+      this.meta([full ? '已滿' : near ? '接近滿載' : '使用中', `容量 ${bin.capacity}`]);
+      this.ctxMeta.firstElementChild?.classList.add('ride-status', `st-${full ? 'full' : near ? 'warn' : 'open'}`);
+      const pctv = Math.round((bin.fill / bin.capacity) * 100);
+      this.detail([
+        ['使用量', `${bin.fill}／${bin.capacity}`, full ? 'warn' : near ? 'low' : undefined, pctv],
+        ['道路', bin.connected ? '已連接' : '未連接', bin.connected ? 'ok' : 'warn'],
+        ['員工', bin.reservedBy !== null ? `#${bin.reservedBy} 前往` : '—'],
+      ]);
+      if (!bin.connected) this.status('⚠ 未連接道路：遊客與清潔人員無法使用，請在藍色箭頭處鋪設道路', 'warn');
+      else if (full) this.status('⚠ 垃圾桶已滿：遊客會把垃圾丟在道路上，附近遊客會不滿；聘僱清潔人員清空', 'warn');
+      else this.status('遊客購買餐飲後會把垃圾丟進 3 格內可抵達的垃圾桶', 'ok');
+    } else if (room) {
+      this.context.dataset.mode = 'staff-room';
+      this.meta([`員工 ${room.members.length}／${room.capacity}`]);
+      this.detail([
+        ['員工', `${room.members.length}／${room.capacity} 人`],
+        ['道路', room.connected ? '已連接' : '未連接', room.connected ? 'ok' : 'warn'],
+        ...room.members.slice(0, 4).map((m): [string, string] => [`#${m.id}`, m.state]),
+      ]);
+      if (!room.connected) this.status('⚠ 入口未連接道路：清潔人員無法出勤，請在藍色箭頭處鋪設道路', 'warn');
+      else if (room.lock) this.status(`⚠ ${room.lock}`, 'warn');
+      else this.status('清潔人員開園時從這裡出發，沒有工作時返回待命', 'ok');
+      actions.push({ id: 'open-staff', label: '員工管理', aria: '開啟員工管理', run: () => this.cleanSrc?.openStaffPanel() });
+    }
+    this.setActions([
+      ...actions,
+      { id: 'move', label: '移動', aria: '移動設施', run: () => this.ctl.startMove() },
+      { id: 'demolish', label: `拆除 +${fmtMoney(refund)}`, aria: room?.lock ? `拆除（${room.lock}）` : '拆除', tone: 'danger', run: () => this.ctl.requestDemolish() },
+      { id: 'close', label: '關閉', aria: '關閉設施資訊', run: () => this.ctl.cancel() },
+    ]);
+    return true;
   }
 
   private facilityStatus(pv: Preview | null, coarse: boolean, moving: boolean): void {
@@ -619,12 +735,21 @@ export class BuildUi {
     } else {
       rows.push(['今日', `${t.uses} 人次`], ['費用', '免費']);
     }
-    this.detail(rows);
+    const meter: [string, string, string?, number?][] = rows;
+    if (s.clean !== null) {
+      const c = Math.round(s.clean);
+      meter.splice(1, 0, ['清潔度', `${c}／100${c < 20 ? '・嚴重髒污' : c < 50 ? '・需要清潔' : ''}`, c < 20 ? 'warn' : c < 50 ? 'low' : 'ok', c]);
+      if (s.cleanBy !== null) meter.push(['員工', `#${s.cleanBy} ${s.statusKey === 'cleaning' ? '清潔中' : '前往'}`]);
+    }
+    this.detail(meter);
     if (s.lock) this.status('⚠ 設施內有遊客，暫不可移動或拆除（請先停止營運，等待遊客離開）', 'warn');
     else if (!s.connected) this.status('⚠ 未連接道路：遊客無法前往，請在藍色箭頭處鋪設道路並連通園區入口', 'warn');
     else if (!s.open) this.status('已停止營運：不接受新遊客', 'info');
     else if (shop && s.share <= 0) this.status(`售價遠高於參考價 ${fmtMoney(s.reference)}：沒有遊客願意購買`, 'warn');
     else if (shop && s.share < 0.6) this.status(`售價偏高：約 ${Math.round(s.share * 100)}% 遊客願意購買（參考價 ${fmtMoney(s.reference)}）`, 'warn');
+    else if (s.statusKey === 'cleaning') this.status('清潔中：暫停接受新遊客，目前使用者完成後開始清潔', 'info');
+    else if (s.clean !== null && s.clean < 20) this.status('⚠ 廁所嚴重髒污：遊客會改用其他廁所，使用後滿意度大幅下降；需要清潔人員', 'warn');
+    else if (s.clean !== null && s.clean < 50) this.status('廁所需要清潔：使用後滿意度下降；清潔人員有空時會前來清潔', 'warn');
     else if (shop) this.status(`販售${s.item}：排隊時鎖定售價、完成購買時付款；每份成本 ${fmtMoney(s.unitCost)}`, 'ok');
     else this.status(s.kind === 'bench' ? '免費：體力不足的遊客會坐下休息' : '免費：需要如廁的遊客會前來使用', 'ok');
     this.setActions([
@@ -651,6 +776,7 @@ export class BuildUi {
       this.renderService(p, svc, refund);
       return;
     }
+    if (!confirmDemolish && this.renderCleaningFacility(p, refund)) return;
     this.detail([]);
     this.meta([CATEGORY_LABELS[p.def.category], `${s.w}×${s.d}`, `建造費 ${fmtMoney(p.paid)}`]);
     if (confirmDemolish) {

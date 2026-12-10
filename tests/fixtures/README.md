@@ -1,0 +1,8 @@
+# 測試用存檔（M07-A 舊存檔相容性）
+
+| 檔案 | 來源 |
+| --- | --- |
+| `save-v0.1.0-day3.json` | 以 `v0.1.0` 標籤的原始程式碼產生（`git archive v0.1.0 src tests/register-ts.mjs package.json` 解壓後執行 `make-v0.1.0-save.ts.txt`）：測試園區營運 2 日（含 2 份結算報表、漢堡店售價 $14），存檔時為 Day 3 準備中。存檔格式 v1、`gameVersion` 0.1.0，並已通過 v0.1.0 自身的 `parseSave` 驗證。 |
+| `save-v0.1.0-browser-day1.json` | M06-B 驗收時由 v0.1.0 瀏覽器版本（`tests/e2e-save.mjs`）「匯出存檔」下載的檔案：Day 1 準備中、門票 $12。 |
+
+這兩個檔案是舊版本的真實輸出，**不可手動修改**；`tests/unit/staff.test.ts` 以它們驗證 v1 → v2 遷移（無員工、無垃圾、廁所清潔度 100、新統計為 0、不重複扣薪）。

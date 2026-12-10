@@ -15,7 +15,10 @@ import { GameState } from '../state/GameState';
 import { Settings } from '../state/Settings';
 import { fmtMoney } from '../build/ParkBuildings';
 import { RIDE_STATUS_LABELS } from '../rides/rideConfig';
-import { BuildUi, type GuestInfo, type RideInfo, type ServiceInfo } from '../ui/BuildUi';
+import { BuildUi, type BinInfo, type GuestInfo, type RideInfo, type ServiceInfo, type StaffInfo, type StaffRoomInfo } from '../ui/BuildUi';
+import { StaffPanel, type StaffPanelSource } from '../ui/StaffPanel';
+import { STAFF_KINDS, STAFF_RULES, STAFF_STATE_LABELS, TASK_LABELS } from '../staff/staffConfig';
+import type { Staff } from '../staff/StaffSystem';
 import { NEED_KEYS, NEED_LABELS } from '../guests/needsConfig';
 import { SERVICE_STATUS_LABELS } from '../services/serviceConfig';
 import { ECONOMY, type Speed } from '../economy/economyConfig';
@@ -57,6 +60,9 @@ export class Game implements SaveHost {
   readonly finance: Finance;
   readonly ops: ParkOps;
   readonly opsPanel: OpsPanel;
+  /** M07-A：員工管理 */
+  readonly staffPanel: StaffPanel;
+  private selectedStaff: number | null = null;
   /** M06-B：存檔、主選單與自動存檔 */
   readonly saves: SaveFlow;
   private loadingSave = false;
@@ -75,7 +81,7 @@ export class Game implements SaveHost {
 
   constructor(private readonly container: HTMLElement) {
     this.park = createInitialPark();
-    this.world = new ParkWorld(this.park, DEFAULT_GUEST_CONFIG.maxGuests);
+    this.world = new ParkWorld(this.park, DEFAULT_GUEST_CONFIG.maxGuests, STAFF_RULES.maxJanitors);
     this.render = new RenderSystem(container, this.world.extent + 1);
     this.render.scene.add(this.world.root);
 
@@ -98,14 +104,24 @@ export class Game implements SaveHost {
 
     this.hud = new Hud(container, this.settings, {
       resetView: () => this.rig.reset(),
-      openOps: () => (this.opsPanel.isOpen && this.opsPanel.activeTab === 'ops' ? this.opsPanel.close() : this.opsPanel.show('ops')),
+      openOps: () => {
+        if (this.opsPanel.isOpen && this.opsPanel.activeTab === 'ops') this.opsPanel.close();
+        else {
+          this.staffPanel.close();
+          this.opsPanel.show('ops');
+        }
+      },
       startDay: () => this.startDay(),
       setSpeed: (sp) => this.setSpeed(sp),
       showReport: () => this.opsPanel.show('report', this.ops.lastReport?.day ?? null),
       openSave: () => {
-        if (!this.saves.panel.isOpen) this.opsPanel.close();
+        if (!this.saves.panel.isOpen) {
+          this.opsPanel.close();
+          this.staffPanel.close();
+        }
         this.saves.panel.toggle();
       },
+      openStaff: () => this.toggleStaffPanel(),
     });
 
     // —— 建造系統（資料 → 道路網 → 互動 → 視圖／UI）；所有資金變動經由 Finance 記帳 ——
@@ -119,6 +135,7 @@ export class Game implements SaveHost {
     this.ridePoses = new RidePoses(map, this.guests.rides, this.guests.services);
     this.ops = new ParkOps(this.clock, this.state, this.finance, this.guests);
     this.opsPanel = new OpsPanel(this.hud.root, this.opsSource());
+    this.staffPanel = new StaffPanel(this.hud.root, this.staffSource());
     this.ops.subscribe(() => this.onOpsChanged());
     this.guests.onCountChange((n) => this.state.setGuests(n));
     this.guests.subscribe((e) => {
@@ -128,6 +145,16 @@ export class Game implements SaveHost {
       parkHint: () => this.parkHint(),
       selected: () => this.guestInfo(),
       clearSelection: () => this.selectGuest(null),
+    });
+    this.buildUi.setCleaningSource({
+      bin: (id) => this.binInfo(id),
+      room: (id) => this.roomInfo(id),
+      selectedStaff: () => this.staffInfo(),
+      clearStaff: () => this.selectStaff(null),
+      openStaffPanel: () => {
+        this.opsPanel.close();
+        this.staffPanel.show();
+      },
     });
     this.buildUi.setServiceSource({
       info: (id) => this.serviceInfo(id),
@@ -257,7 +284,14 @@ export class Game implements SaveHost {
     const rect = this.render.canvas.getBoundingClientRect();
     const cx = rect.left + ((ndc.x + 1) / 2) * rect.width;
     const cy = rect.top + ((1 - ndc.y) / 2) * rect.height;
-    const gid = this.world.guests.pick(cx, cy, rect, this.rig.camera, pointerType === 'touch' ? 30 : 20);
+    const radius = pointerType === 'touch' ? 30 : 20;
+    const sid = this.world.staff.pick(cx, cy, rect, this.rig.camera, radius);
+    if (sid !== null) {
+      this.selectStaff(sid);
+      return;
+    }
+    if (this.selectedStaff !== null) this.selectStaff(null, false);
+    const gid = this.world.guests.pick(cx, cy, rect, this.rig.camera, radius);
     if (gid !== null) {
       this.selectGuest(gid);
       return;
@@ -277,11 +311,30 @@ export class Game implements SaveHost {
     if (tile && this.park.map.get(tile.x, tile.z)?.kind === 'entrance') this.opsPanel.show('ops');
   }
 
+  /** M07-A：選取／取消選取清潔人員（營業中才在場景中） */
+  selectStaff(id: number | null, render = true): void {
+    const s = id !== null ? this.guests.staff.get(id) : undefined;
+    if (!s || !s.onDuty) id = null;
+    this.selectedStaff = id;
+    if (id !== null) {
+      this.selectedGuest = null;
+      if (this.build.state.kind === 'inspect') this.build.cancel();
+      this.selected = null;
+      this.world.selection.set(null);
+      this.buildUi.setSelectedTile(null);
+    } else if (render) this.buildUi.refreshContext();
+  }
+
+  get selectedStaffId(): number | null {
+    return this.selectedStaff;
+  }
+
   /** 選取／取消選取遊客；選取遊客時清除地格與設施選取 */
   selectGuest(id: number | null, render = true): void {
     if (id !== null && !this.guests.get(id)) id = null;
     this.selectedGuest = id;
     if (id !== null) {
+      this.selectedStaff = null;
       if (this.build.state.kind === 'inspect') this.build.cancel();
       this.selected = null;
       this.world.selection.set(null);
@@ -386,6 +439,116 @@ export class Game implements SaveHost {
       today: today ? { uses: today.uses, revenue: today.revenue, cost: today.cost, net: today.net } : { uses: 0, revenue: 0, cost: 0, net: 0 },
       connected: s.connected,
       lock: this.guests.lockReason(id),
+      clean: sp.kind === 'restroom' ? s.clean : null,
+      cleanBy: sp.kind === 'restroom' ? this.guests.staff.reservedBy(`restroom:${id}`) : null,
+    };
+  }
+
+  // —— M07-A：員工與清潔 ——
+
+  /** 員工目前工作的說明（例：清空垃圾桶 #12） */
+  private taskText(s: Staff): string | null {
+    const t = s.task;
+    if (!t) return null;
+    if (t.kind === 'litter') {
+      const tx = t.tile % this.park.map.width;
+      return `${TASK_LABELS.litter}（${tx}, ${(t.tile - tx) / this.park.map.width}）`;
+    }
+    const name = this.buildings.get(t.targetId)?.def.name ?? '設施';
+    return `${TASK_LABELS[t.kind]}：${name} #${t.targetId}`;
+  }
+
+  private staffStateLabel(s: Staff): string {
+    return s.onDuty ? STAFF_STATE_LABELS[s.state] : this.ops.phase === 'settlement' ? '已下班' : '待命（開園時出勤）';
+  }
+
+  private roomName(id: number): string {
+    const r = this.buildings.get(id);
+    return r ? `${r.def.name} #${id}` : `休息室 #${id}`;
+  }
+
+  private staffInfo(): StaffInfo | null {
+    const s = this.selectedStaff !== null ? this.guests.staff.get(this.selectedStaff) : undefined;
+    if (!s || !s.onDuty) return null;
+    return {
+      id: s.id,
+      kind: STAFF_KINDS[s.kind].label,
+      state: this.staffStateLabel(s),
+      task: this.taskText(s),
+      room: this.roomName(s.roomId),
+      jobsToday: s.jobsToday,
+      jobsTotal: s.jobsTotal,
+      wage: s.wage,
+      stranded: s.stranded,
+      working: s.state === 'cleaning' || s.state === 'emptying-bin' || s.state === 'cleaning-restroom',
+    };
+  }
+
+  private binInfo(id: number): BinInfo | null {
+    const b = this.guests.cleaning.bin(id);
+    if (!b) return null;
+    return { fill: b.fill, capacity: this.guests.cleaning.capacity, connected: b.connected, reservedBy: this.guests.staff.reservedBy(`bin:${id}`) };
+  }
+
+  private roomInfo(id: number): StaffRoomInfo | null {
+    const p = this.buildings.get(id);
+    if (!p || p.def.role !== 'staff-room') return null;
+    const members = [...this.guests.staff.all].filter((m) => m.roomId === id).map((m) => ({ id: m.id, state: this.staffStateLabel(m) }));
+    return { members, capacity: STAFF_RULES.roomCapacity, connected: this.network.isFacilityConnected(p), lock: this.guests.staff.removeLockReason(p) };
+  }
+
+  private toggleStaffPanel(): void {
+    if (this.staffPanel.isOpen) this.staffPanel.close();
+    else {
+      this.opsPanel.close();
+      this.saves.panel.close();
+      this.staffPanel.show();
+    }
+  }
+
+  private staffSource(): StaffPanelSource {
+    const st = () => this.guests.staff;
+    const after = (r: { ok: boolean; reason?: string }, ok: string) => {
+      if (r.ok) {
+        this.saves.changed();
+        this.build.announce(ok, 'ok');
+      } else this.build.announce(`✗ ${r.reason ?? '無法執行'}`, 'error');
+      this.staffPanel.refresh(true);
+      this.buildUi.refreshContext();
+    };
+    return {
+      manageable: () => st().manageable,
+      onDuty: () => st().onDuty,
+      staff: () =>
+        [...st().all].map((s) => ({
+          id: s.id,
+          kind: STAFF_KINDS[s.kind].label,
+          state: this.staffStateLabel(s),
+          stateKey: s.onDuty ? s.state : 'off',
+          task: this.taskText(s),
+          roomId: s.roomId,
+          roomName: this.roomName(s.roomId),
+          jobsToday: s.jobsToday,
+          jobsTotal: s.jobsTotal,
+          wage: s.wage,
+          stranded: s.onDuty && s.stranded,
+        })),
+      rooms: () => st().rooms().map((r) => ({ id: r.id, name: r.def.name, members: st().members(r.id), capacity: STAFF_RULES.roomCapacity, connected: this.network.isFacilityConnected(r) })),
+      wage: STAFF_KINDS.janitor.wage,
+      maxStaff: STAFF_RULES.maxJanitors,
+      roomCapacity: STAFF_RULES.roomCapacity,
+      hireBlocked: () => st().hireBlocked(),
+      pendingTasks: () => st().pendingTasks,
+      hire: () => {
+        const r = st().hire('janitor');
+        after(r, r.ok && r.staff ? `已聘僱清潔人員 #${r.staff.id}（${this.roomName(r.staff.roomId)}，每日薪資 ${fmtMoney(r.staff.wage)}）` : '');
+      },
+      fire: (id) => after(st().fire(id), `已解僱清潔人員 #${id}`),
+      assign: (id, roomId) => after(st().assign(id, roomId), `清潔人員 #${id} 分配到${this.roomName(roomId)}`),
+      focus: (id) => {
+        this.staffPanel.close();
+        this.selectStaff(id);
+      },
     };
   }
 
@@ -495,6 +658,22 @@ export class Game implements SaveHost {
       todayGuests: () => ops().todayGuests,
       satisfaction: () => ({ rating: ops().rating, average: ops().parkSatisfaction, leaves: ops().todayLeaves, complaints: ops().complaints(3) }),
       warning: () => (ops().phase === 'settlement' ? null : this.noRideWarning()),
+      cleaning: () => {
+        const d = this.guests.cleanlinessDetail();
+        const staff = [...this.guests.staff.all];
+        return {
+          score: d.score,
+          parts: { litter: d.litter, bins: d.bins, restrooms: d.restrooms },
+          litter: this.guests.cleaning.litterCount,
+          fullBins: this.guests.cleaning.fullBins,
+          bins: [...this.guests.cleaning.allBins].length,
+          pending: this.guests.staff.pendingTasks,
+          staff: staff.length,
+          working: staff.filter((s) => s.onDuty && s.task !== null).length,
+          wages: ops().wagesToday,
+          today: ops().cleaningToday,
+        };
+      },
       records: () => this.finance.entries,
       facilityName: (id) => {
         const p = this.buildings.get(id);
@@ -516,6 +695,7 @@ export class Game implements SaveHost {
     const t = this.build.state;
     // 進入建造或設施檢視時取消遊客選取
     if (t.kind !== 'none' && this.selectedGuest !== null) this.selectedGuest = null;
+    if (t.kind !== 'none' && this.selectedStaff !== null) this.selectedStaff = null;
     this.world.buildings.setPreview(this.build.preview());
     this.world.buildings.setHidden(t.kind === 'move' ? t.id : null);
     const inspected = t.kind === 'inspect' ? this.buildings.get(t.id) ?? null : null;
@@ -598,17 +778,22 @@ export class Game implements SaveHost {
     const alpha = this.ops.alpha;
     this.world.buildings.animateRides(this.guests.rides.all, alpha);
     this.world.guests.update(this.guests.all, alpha, simDt, this.selectedGuest, this.ridePoses);
+    this.world.staff.update(this.onDutyStaff(), alpha, simDt, this.selectedStaff);
+    this.world.litter.update(this.guests.cleaning);
     this.updateClock();
     // 情境列與營運面板即時更新：選取中的遊客、營業中提示、選取中的遊樂設施營運資料
     const bt = this.build.state;
     const rideOpen = bt.kind === 'inspect' && !bt.confirmDemolish && (this.guests.rides.get(bt.id) !== undefined || this.guests.services.get(bt.id) !== undefined);
     const running = this.ops.phase === 'open' || this.ops.phase === 'closing';
-    if (this.selectedGuest !== null || running || rideOpen || this.opsPanel.isOpen) {
+    const cleanOpen = bt.kind === 'inspect' && !bt.confirmDemolish && (this.guests.cleaning.bin(bt.id) !== undefined || this.buildings.get(bt.id)?.def.role === 'staff-room');
+    if (this.selectedGuest !== null || this.selectedStaff !== null || running || rideOpen || cleanOpen || this.opsPanel.isOpen || this.staffPanel.isOpen) {
       this.guestInfoTimer += dt;
       if (this.guestInfoTimer > 0.2) {
         this.guestInfoTimer = 0;
-        if (bt.kind === 'none' || rideOpen) this.buildUi.refreshContext();
+        if (this.selectedStaff !== null && !this.guests.staff.get(this.selectedStaff)?.onDuty) this.selectStaff(null, false);
+        if (bt.kind === 'none' || rideOpen || cleanOpen) this.buildUi.refreshContext();
         this.opsPanel.refresh();
+        this.staffPanel.refresh();
         this.saves.panel.refresh();
       }
     }
@@ -680,16 +865,23 @@ export class Game implements SaveHost {
     }
     this.lastPhase = this.ops.phase;
     this.selectedGuest = null;
+    this.selectedStaff = null;
     this.selected = null;
     this.world.selection.set(null);
     this.buildUi.setSelectedTile(null);
     this.buildUi.closeTray();
+    this.staffPanel.close();
     this.build.reset();
     this.opsPanel.close();
     this.hud.toggleHelp(false);
     this.world.buildings.sync(this.buildings, this.network);
     this.updateClock();
     this.buildUi.refreshContext();
+  }
+
+  /** 場景中的員工（營業中） */
+  private *onDutyStaff(): IterableIterator<Staff> {
+    for (const s of this.guests.staff.all) if (s.onDuty) yield s;
   }
 
   announce(text: string, tone: 'ok' | 'info' | 'error'): void {

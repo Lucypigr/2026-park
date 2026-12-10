@@ -60,6 +60,11 @@ export class CleaningSystem {
     this.rules = rules;
   }
 
+  /** 垃圾桶容量 */
+  get capacity(): number {
+    return this.rules.binCapacity;
+  }
+
   get revision(): number {
     return this.rev;
   }

@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import type { Guest } from '../guests/Guest';
 import type { GridMap } from '../map/GridMap';
 import type { RidePoseSource } from './RidePoses';
@@ -10,7 +11,33 @@ import type { RidePoseSource } from './RidePoses';
  *  - 朝向行進方向（平滑轉向）、沿道路右側偏移（每位遊客不同），參觀時面向設施。
  *  - 位置在兩個模擬步之間插值，畫面不會逐格跳動。
  *  - 搭乘中：依設施座位姿勢就座（騎木馬跨坐、坐車廂／船椅屈膝）並隨設施移動；上下座位以短暫過渡銜接。
+ *  - M07-A：同一個類別以 `style: 'janitor'` 繪製清潔人員（制服、工作帽、掃帚，工作時掃地動作），共用幾何與材質。
  */
+
+/** 視圖需要的人物資料（遊客 `Guest` 與員工 `Staff` 皆符合） */
+export interface Figure {
+  readonly id: number;
+  readonly x: number;
+  readonly z: number;
+  readonly prevX: number;
+  readonly prevZ: number;
+  readonly state: string;
+  readonly faceDir: number;
+  readonly look: number;
+  readonly lane: number;
+  readonly moving: boolean;
+  readonly inside: boolean;
+  readonly rideId: number | null;
+  readonly exitFrom: number | null;
+  readonly svcId: number | null;
+}
+
+export type FigureStyle = 'guest' | 'janitor';
+
+/** 清潔人員制服（與遊客衣著區隔：墨綠工作服＋芥末黃工作帽） */
+const UNIFORM = { shirt: '#2f6b5f', pants: '#33445c', cap: '#d6a940', broom: '#8b6443' };
+/** 工作中的狀態（面向工作目標並做掃地動作） */
+const WORK_STATES = new Set(['cleaning', 'emptying-bin', 'cleaning-restroom']);
 
 /** 人偶總高約 0.56 格（約 1.7 公尺，1 格 ≈ 3 公尺） */
 const SCALE = 0.93;
@@ -39,6 +66,9 @@ interface AnimState {
   /** 切換過渡進度（1 = 完成） */
   blend: number;
   straddle: boolean;
+  /** 清潔人員工作姿勢程度（0–1）與掃地相位 */
+  work: number;
+  sweep: number;
   readonly fromPos: THREE.Vector3;
   readonly fromQuat: THREE.Quaternion;
   readonly pos: THREE.Vector3;
@@ -47,6 +77,8 @@ interface AnimState {
 
 export class GuestsView {
   readonly root = new THREE.Group();
+  private readonly style: FigureStyle;
+  private readonly broom: THREE.InstancedMesh | null = null;
   private readonly map: GridMap;
   private readonly capacity: number;
   private readonly material: THREE.MeshStandardMaterial;
@@ -76,11 +108,12 @@ export class GuestsView {
   private readonly tQuat = new THREE.Quaternion();
   private readonly hip = new THREE.Vector3();
 
-  constructor(map: GridMap, capacity: number, gateZ: number) {
+  constructor(map: GridMap, capacity: number, gateZ: number, style: FigureStyle = 'guest') {
     this.map = map;
+    this.style = style;
     this.capacity = capacity;
     this.gateZ = gateZ;
-    this.root.name = 'guests';
+    this.root.name = style === 'guest' ? 'guests' : 'staff';
     this.material = new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.82, metalness: 0 });
 
     const leg = new THREE.CapsuleGeometry(0.03, 0.2, 4, 8);
@@ -95,7 +128,7 @@ export class GuestsView {
 
     const make = (g: THREE.BufferGeometry, count: number, name: string, shadow: boolean) => {
       const m = new THREE.InstancedMesh(g, this.material, count);
-      m.name = `guest-${name}`;
+      m.name = `${style === 'guest' ? 'guest' : 'staff'}-${name}`;
       m.count = 0;
       m.castShadow = shadow;
       m.receiveShadow = false;
@@ -111,6 +144,18 @@ export class GuestsView {
     this.torso = make(torso, capacity, 'torso', true);
     this.head = make(head, capacity, 'head', true);
     this.hair = make(hair, capacity, 'hair', false);
+    if (style === 'janitor') {
+      // 掃帚：握把＋刷頭合併為單一幾何，樞軸在右手
+      const handle = new THREE.CylinderGeometry(0.009, 0.009, 0.42, 6);
+      handle.translate(0, -0.1, 0);
+      const head = new THREE.BoxGeometry(0.11, 0.045, 0.035);
+      head.translate(0, -0.32, 0);
+      const g = mergeGeometries([handle.toNonIndexed(), head.toNonIndexed()]);
+      handle.dispose();
+      head.dispose();
+      this.geometries.push(g);
+      this.broom = make(g, capacity, 'broom', true);
+    }
 
     // 選取標記：腳下金色圓環
     const ringGeo = new THREE.RingGeometry(0.15, 0.2, 32);
@@ -132,7 +177,7 @@ export class GuestsView {
    * @param alpha 模擬插值係數
    * @param dt 本影格經過秒數（動畫用）
    */
-  update(guests: Iterable<Guest>, alpha: number, dt: number, selectedId: number | null, poses: RidePoseSource | null = null): void {
+  update(guests: Iterable<Figure>, alpha: number, dt: number, selectedId: number | null, poses: RidePoseSource | null = null): void {
     const map = this.map;
     let i = 0;
     const seen = new Set<number>();
@@ -157,6 +202,8 @@ export class GuestsView {
           mode: 0,
           blend: 1,
           straddle: false,
+          work: 0,
+          sweep: 0,
           fromPos: new THREE.Vector3(),
           fromQuat: new THREE.Quaternion(),
           pos: new THREE.Vector3(map.minX + tx * map.tileSize, 0, map.minZ + tz * map.tileSize),
@@ -165,7 +212,7 @@ export class GuestsView {
         this.anim.set(g.id, a);
       }
       // 就座姿勢（搭乘中）；切換行走／就座時記錄起點做短暫過渡
-      const seated = poses ? poses.seat(g, alpha, this.tPos, this.tQuat) : null;
+      const seated = poses ? poses.seat(g as Guest, alpha, this.tPos, this.tQuat) : null;
       const mode = seated ? 1 : 0;
       if (mode !== a.mode) {
         a.mode = mode;
@@ -194,7 +241,7 @@ export class GuestsView {
         const dist = Math.hypot(mx, mz);
         let target = a.heading;
         if (dist > 1e-4) target = Math.atan2(mx, mz);
-        else if (g.state === 'visiting' || g.state === 'service-queue' || g.state === 'service') target = Math.atan2([0, 1, 0, -1][g.faceDir], [-1, 0, 1, 0][g.faceDir]);
+        else if (g.state === 'visiting' || g.state === 'service-queue' || g.state === 'service' || WORK_STATES.has(g.state)) target = Math.atan2([0, 1, 0, -1][g.faceDir], [-1, 0, 1, 0][g.faceDir]);
         let dh = target - a.heading;
         dh = Math.atan2(Math.sin(dh), Math.cos(dh));
         a.heading += Math.sign(dh) * Math.min(Math.abs(dh), TURN_RATE * dt);
@@ -225,8 +272,11 @@ export class GuestsView {
         a.ox += (wantX - a.ox) * k;
         a.oz += (wantZ - a.oz) * k;
         swing = Math.sin(a.phase) * 0.55 * a.walk;
+        // 清潔人員工作中：雙手前伸掃地（以時間推進，暫停時不動）
+        a.work += ((this.style === 'janitor' && WORK_STATES.has(g.state) ? 1 : 0) - a.work) * Math.min(1, dt * 6);
+        if (a.work > 0.01) a.sweep += dt * 7;
         bob = Math.abs(Math.cos(a.phase)) * 0.014 * a.walk;
-        const ground = inRide && poses ? poses.groundY(g, tx + a.ox, tz + a.oz) : 0;
+        const ground = inRide && poses ? poses.groundY(g as Guest, tx + a.ox, tz + a.oz) : 0;
         this.tPos.set(map.minX + (tx + a.ox) * map.tileSize, ground + bob, map.minZ + (tz + a.oz) * map.tileSize);
         this.tQuat.setFromAxisAngle(this.yAxis, a.heading);
       } else {
@@ -258,15 +308,23 @@ export class GuestsView {
       const ws = 1 - sit;
       this.setPart(this.legs, i * 2, -0.034, HIP_Y, 0, swing * ws + legX * sit, -legZ);
       this.setPart(this.legs, i * 2 + 1, 0.034, HIP_Y, 0, -swing * ws + legX * sit, legZ);
-      this.setPart(this.arms, i * 2, -0.088, SHOULDER_Y, 0, -swing * 0.8 * ws - 0.55 * sit, 0.09);
-      this.setPart(this.arms, i * 2 + 1, 0.088, SHOULDER_Y, 0, swing * 0.8 * ws - 0.55 * sit, -0.09);
+      const reach = -0.75 * a.work;
+      const sweepZ = Math.sin(a.sweep) * 0.35 * a.work;
+      this.setPart(this.arms, i * 2, -0.088, SHOULDER_Y, 0, -swing * 0.8 * ws - 0.55 * sit + reach, 0.09 + sweepZ * 0.5);
+      this.setPart(this.arms, i * 2 + 1, 0.088, SHOULDER_Y, 0, swing * 0.8 * ws - 0.55 * sit + reach, -0.09 + sweepZ * 0.5);
+      if (this.broom) {
+        // 行走時斜握在身側；工作時往前下方左右掃動
+        this.setPart(this.broom, i, 0.1, SHOULDER_Y - 0.17, 0.04 + 0.1 * a.work, 0.35 - 0.5 * a.work - swing * 0.3, -0.12 + sweepZ);
+      }
 
       // 外觀（依遊客外觀種子）
       const look = g.look;
-      const shirt = SHIRTS[look % SHIRTS.length];
-      const pants = PANTS[Math.floor(look / 13) % PANTS.length];
+      const janitor = this.style === 'janitor';
+      const shirt = janitor ? UNIFORM.shirt : SHIRTS[look % SHIRTS.length];
+      const pants = janitor ? UNIFORM.pants : PANTS[Math.floor(look / 13) % PANTS.length];
       const skin = SKIN[Math.floor(look / 101) % SKIN.length];
-      const hair = HAIR[Math.floor(look / 709) % HAIR.length];
+      const hair = janitor ? UNIFORM.cap : HAIR[Math.floor(look / 709) % HAIR.length];
+      if (this.broom) this.broom.setColorAt(i, this.color.set(UNIFORM.broom));
       this.torso.setColorAt(i, this.color.set(shirt));
       this.arms.setColorAt(i * 2, this.color);
       this.arms.setColorAt(i * 2 + 1, this.color);
@@ -295,6 +353,7 @@ export class GuestsView {
     }
     this.visibleCount = i;
     for (const m of [this.torso, this.head, this.hair]) this.commit(m, i);
+    if (this.broom) this.commit(this.broom, i);
     for (const m of [this.legs, this.arms]) this.commit(m, i * 2);
   }
 
@@ -345,5 +404,6 @@ export class GuestsView {
     this.material.dispose();
     (this.ring.material as THREE.Material).dispose();
     for (const m of [this.legs, this.arms, this.torso, this.head, this.hair]) m.dispose();
+    this.broom?.dispose();
   }
 }

@@ -5,6 +5,7 @@ import { buildBoundary } from './Boundary';
 import { BuildingsView } from './BuildingsView';
 import { buildEntrance, entranceBushSpots, GATE_GAP_HALF } from './Entrance';
 import { GuestsView } from './GuestsView';
+import { LitterView } from './LitterView';
 import { createGridOverlay } from './GridOverlay';
 import { buildScenery } from './Scenery';
 import { createSceneryLayout, type SceneryLayout } from './sceneryLayout';
@@ -25,9 +26,12 @@ export class ParkWorld {
   readonly buildings: BuildingsView;
   /** 遊客人偶 */
   readonly guests: GuestsView;
+  /** M07-A：清潔人員與地面垃圾 */
+  readonly staff: GuestsView;
+  readonly litter: LitterView;
   private readonly materials: MaterialLibrary;
 
-  constructor(park: ParkLayout, guestCapacity: number) {
+  constructor(park: ParkLayout, guestCapacity: number, staffCapacity: number) {
     const { map, entrance } = park;
     this.materials = createMaterialLibrary();
     this.scenery = createSceneryLayout(map.maxX);
@@ -42,6 +46,10 @@ export class ParkWorld {
 
     this.guests = new GuestsView(map, guestCapacity, entrance.z0 + 0.3);
     this.root.add(this.guests.root);
+    this.staff = new GuestsView(map, staffCapacity, entrance.z0 + 0.3, 'janitor');
+    this.root.add(this.staff.root);
+    this.litter = new LitterView(map);
+    this.root.add(this.litter.root);
 
     this.grid = createGridOverlay(map);
     this.root.add(this.grid);
@@ -68,6 +76,8 @@ export class ParkWorld {
     });
     this.buildings.dispose();
     this.guests.dispose();
+    this.staff.dispose();
+    this.litter.dispose();
     this.materials.dispose();
   }
 }
