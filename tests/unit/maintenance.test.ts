@@ -653,10 +653,10 @@ test('配置比較（固定種子 11、同一園區、1 名清潔人員）：0�
   }
   const fmt = (n: number, f: (r: DayReport) => number | string) => rows[n].map(f).join('/');
   const sum = (n: number, f: (r: DayReport) => number, days = DAYS) => rows[n].slice(0, days).reduce((a, r) => a + f(r), 0);
-  console.log('\n  mechanics | runs D1..D5 | breakdowns | maint/repair | downtime(s) | ride revenue | wages | upkeep | profit | rating');
+  console.log('\n  mechanics | runs D1..D5 | breakdowns | maint/repair | downtime(s) | ride revenue | wages | upkeep | profit | rating | admissions:early-leaves');
   for (const n of [0, 1, 2]) {
     console.log(
-      `  ${n} | ${fmt(n, (r) => r.rides.reduce((a, x) => a + x.runs, 0))} | ${fmt(n, (r) => r.upkeep.breakdowns)} | ${fmt(n, (r) => `${r.upkeep.maints}+${r.upkeep.repairs}`)} | ${fmt(n, (r) => Math.round(r.upkeep.downtime))} | ${fmt(n, (r) => r.rideRevenue)} | ${fmt(n, (r) => r.wages)} | ${fmt(n, (r) => r.upkeep.maintCost + r.upkeep.repairCost)} | ${fmt(n, (r) => r.operatingProfit)} | ${fmt(n, (r) => (r.rating.score ?? 0).toFixed(1))}`,
+      `  ${n} | ${fmt(n, (r) => r.rides.reduce((a, x) => a + x.runs, 0))} | ${fmt(n, (r) => r.upkeep.breakdowns)} | ${fmt(n, (r) => `${r.upkeep.maints}+${r.upkeep.repairs}`)} | ${fmt(n, (r) => Math.round(r.upkeep.downtime))} | ${fmt(n, (r) => r.rideRevenue)} | ${fmt(n, (r) => r.wages)} | ${fmt(n, (r) => r.upkeep.maintCost + r.upkeep.repairCost)} | ${fmt(n, (r) => r.operatingProfit)} | ${fmt(n, (r) => (r.rating.score === null ? '—' : r.rating.score.toFixed(1)))} | ${fmt(n, (r) => `${r.admissions}:${r.earlyLeaves}`)}`,
     );
     console.log(`     3-day profit $${sum(n, (r) => r.operatingProfit, 3)}  5-day profit $${sum(n, (r) => r.operatingProfit)}`);
   }

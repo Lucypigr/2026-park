@@ -202,6 +202,12 @@ if (only('desktop')) {
   await inspect(page, ship);
   txt = await ctxText(page);
   check(`[${L}] 設施資訊：維修中、技師編號、進度`, txt.includes('維修中') && txt.includes(`#${mech.id}`) && /\d+%/.test(txt), txt);
+  await page.click('.ctx-btn[data-action="demolish"]');
+  await sleep(250);
+  const dtoast = await page.locator('.build-toast').innerText().catch(() => '');
+  check(`[${L}] 維修中按「拆除」：拒絕並說明原因（設施保留、不退款）`, (await G(page, (id) => !!window.__TPT__.game.buildings.get(id), ship)) && dtoast.includes('維修'), dtoast);
+  await G(page, () => window.__TPT__.game.build.cancel());
+  await inspect(page, ship);
   await closeAt(page, ms.x, ms.z, 4.5);
   await page.screenshot({ path: join(SHOTS, 'maint-repairing-desktop.png') });
   // 點選技師
