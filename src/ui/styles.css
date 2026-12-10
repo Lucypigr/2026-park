@@ -2233,6 +2233,26 @@ body {
 .staff-hire .ctx-btn {
   flex: none;
 }
+.staff-hire-btns {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  flex: none;
+}
+.kind-dot {
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+  margin-right: 5px;
+  border-radius: 50%;
+  vertical-align: 1px;
+}
+.kind-dot.kind-janitor {
+  background: #2b7a86;
+}
+.kind-dot.kind-mechanic {
+  background: #c8632b;
+}
 .staff-hire .ctx-btn small {
   font-weight: 500;
   opacity: 0.85;
@@ -2309,6 +2329,9 @@ body {
     flex-direction: column;
     align-items: stretch;
   }
+  .staff-hire-btns .ctx-btn {
+    flex: 1 1 0;
+  }
   /* 窄螢幕：每位員工一張卡片，避免表格橫向捲動與直排名稱 */
   .staff-table thead {
     display: none;
@@ -2354,4 +2377,74 @@ body {
   .staff-table select {
     width: 100%;
   }
+}
+
+/* —— M07-B：耐久度、故障與維修 —— */
+.ctx-chip.st-broken {
+  background: rgba(176, 72, 52, 0.18);
+  color: #8e3a2a;
+}
+.ctx-chip.st-broken::before {
+  content: '⚠ ';
+}
+.ctx-chip.st-maintaining,
+.ctx-chip.st-repairing {
+  background: rgba(224, 165, 38, 0.22);
+  color: #7a5418;
+}
+.ctx-chip.st-maintaining::before,
+.ctx-chip.st-repairing::before {
+  content: '🔧 ';
+}
+.dur-list {
+  list-style: none;
+  margin: 6px 0 0;
+  padding: 0;
+  display: grid;
+  gap: 4px;
+}
+.dur-list li {
+  display: grid;
+  grid-template-columns: minmax(0, 1.3fr) minmax(60px, 1fr) 3.2em minmax(0, 1fr);
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+}
+.dur-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.dur-bar {
+  height: 8px;
+  border-radius: 4px;
+  background: rgba(31, 59, 51, 0.1);
+  overflow: hidden;
+}
+.dur-bar i {
+  display: block;
+  height: 100%;
+  border-radius: 4px;
+  background: #3d7a4c;
+}
+.dur-list b {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.dur-cond {
+  color: var(--ink-soft);
+  font-size: 12px;
+  white-space: nowrap;
+}
+.dur-recommend .dur-bar i {
+  background: #c79a2e;
+}
+.dur-need .dur-bar i,
+.dur-broken .dur-bar i {
+  background: #b8492f;
+}
+.dur-need .dur-cond,
+.dur-broken .dur-cond {
+  color: #8e3a2a;
+  font-weight: 600;
 }

@@ -4,6 +4,8 @@ import { el } from './Hud';
 export interface StaffRow {
   readonly id: number;
   readonly kind: string;
+  /** 職業：janitor 清潔人員、mechanic 維修技師 */
+  readonly kindKey: 'janitor' | 'mechanic';
   readonly state: string;
   readonly stateKey: string;
   readonly task: string | null;
@@ -32,13 +34,17 @@ export interface StaffPanelSource {
   onDuty(): boolean;
   staff(): readonly StaffRow[];
   rooms(): readonly RoomRow[];
+  /** 每日薪資（依職業） */
   readonly wage: number;
+  readonly mechanicWage: number;
   readonly maxStaff: number;
   readonly roomCapacity: number;
-  /** 不能聘僱的原因（null＝可以） */
+  /** 不能聘僱的原因（null＝可以；清潔人員與維修技師共用休息室與總上限） */
   hireBlocked(): string | null;
+  /** 待處理工作：清潔、設施保養／維修 */
   pendingTasks(): number;
-  hire(): void;
+  pendingRepairs(): number;
+  hire(kind?: 'janitor' | 'mechanic'): void;
   fire(id: number): void;
   assign(id: number, roomId: number): void;
   /** 在場景中選取員工（營業中） */
@@ -57,6 +63,7 @@ export class StaffPanel {
   private readonly src: StaffPanelSource;
   private readonly summary: HTMLElement;
   private readonly hireBtn: HTMLButtonElement;
+  private readonly hireMechBtn: HTMLButtonElement;
   private readonly hireHint: HTMLElement;
   private readonly list: HTMLElement;
   private readonly roomsEl: HTMLElement;
@@ -84,9 +91,15 @@ export class StaffPanel {
     this.hireBtn = el('button', 'ctx-btn tone-primary', '') as HTMLButtonElement;
     this.hireBtn.type = 'button';
     this.hireBtn.dataset.action = 'staff-hire';
-    this.hireBtn.addEventListener('click', () => src.hire());
+    this.hireBtn.addEventListener('click', () => src.hire('janitor'));
+    this.hireMechBtn = el('button', 'ctx-btn tone-primary staff-hire-mech', '') as HTMLButtonElement;
+    this.hireMechBtn.type = 'button';
+    this.hireMechBtn.dataset.action = 'staff-hire-mechanic';
+    this.hireMechBtn.addEventListener('click', () => src.hire('mechanic'));
     this.hireHint = el('p', 'ops-hint staff-hint');
-    hireRow.append(this.hireBtn, this.hireHint);
+    const btns = el('div', 'staff-hire-btns');
+    btns.append(this.hireBtn, this.hireMechBtn);
+    hireRow.append(btns, this.hireHint);
     this.list = el('div', 'staff-list');
     this.roomsEl = el('div', 'staff-rooms');
     body.append(this.summary, hireRow, this.list, this.roomsEl);
@@ -137,28 +150,34 @@ export class StaffPanel {
     const duty = s.onDuty();
     const blocked = s.hireBlocked();
     const pending = s.pendingTasks();
-    const key = JSON.stringify([staff, rooms, manage, duty, blocked, pending]);
+    const repairs = s.pendingRepairs();
+    const key = JSON.stringify([staff, rooms, manage, duty, blocked, pending, repairs]);
     if (!force && key === this.key) return;
     this.key = key;
 
     const wages = staff.reduce((a, r) => a + r.wage, 0);
     const jobs = staff.reduce((a, r) => a + r.jobsToday, 0);
+    const jan = staff.filter((r) => r.kindKey === 'janitor').length;
+    const mech = staff.length - jan;
     this.summary.innerHTML =
-      `<div class="staff-stat"><span>清潔人員</span><b>${staff.length}／${s.maxStaff}</b></div>` +
+      `<div class="staff-stat"><span>員工（清潔 ${jan}・技師 ${mech}）</span><b>${staff.length}／${s.maxStaff}</b></div>` +
       `<div class="staff-stat"><span>每日薪資</span><b>${money(wages)}</b></div>` +
       `<div class="staff-stat"><span>今日完成</span><b>${jobs} 項</b></div>` +
-      `<div class="staff-stat"><span>待處理工作</span><b>${pending} 項</b></div>`;
+      `<div class="staff-stat"><span>待處理（清潔／維修）</span><b>${pending}／${repairs} 項</b></div>`;
 
     this.hireBtn.innerHTML = `聘僱清潔人員 <small>${money(s.wage)}／日</small>`;
     this.hireBtn.disabled = blocked !== null;
     this.hireBtn.setAttribute('aria-label', blocked ? `聘僱清潔人員（${blocked}）` : `聘僱清潔人員，每日薪資 ${money(s.wage)}`);
+    this.hireMechBtn.innerHTML = `聘僱維修技師 <small>${money(s.mechanicWage)}／日</small>`;
+    this.hireMechBtn.disabled = blocked !== null;
+    this.hireMechBtn.setAttribute('aria-label', blocked ? `聘僱維修技師（${blocked}）` : `聘僱維修技師，每日薪資 ${money(s.mechanicWage)}`);
     this.hireHint.textContent = blocked
       ? `⚠ ${blocked}`
-      : `薪資在每日結算時依開園時的名單扣除；營業中不能聘僱或解僱。清潔人員會撿拾道路垃圾、清空垃圾桶與清潔廁所`;
+      : `薪資在每日結算時依開園時的名單扣除；營業中不能聘僱或解僱。清潔人員撿拾垃圾、清空垃圾桶與清潔廁所；維修技師保養設施並修復故障`;
     this.hireHint.classList.toggle('warn', blocked !== null);
 
     if (staff.length === 0) {
-      this.list.innerHTML = `<p class="ops-empty">尚未聘僱員工。${rooms.length ? '按「聘僱清潔人員」開始。' : '先在建造選單「服務」建造員工休息室，再回來聘僱。'}</p>`;
+      this.list.innerHTML = `<p class="ops-empty">尚未聘僱員工。${rooms.length ? '按「聘僱清潔人員」或「聘僱維修技師」開始。' : '先在建造選單「服務」建造員工休息室，再回來聘僱。'}</p>`;
     } else {
       const roomOpts = (r: StaffRow) =>
         rooms
@@ -172,12 +191,12 @@ export class StaffPanel {
         staff
           .map(
             (r) =>
-              `<tr data-staff="${r.id}" class="st-${r.stateKey}${r.stranded ? ' stranded' : ''}">` +
-              `<td class="who">${duty ? `<button type="button" class="link-btn" data-action="staff-focus" data-staff="${r.id}" aria-label="在場景中選取清潔人員 #${r.id}">` : ''}${esc(r.kind)} #${r.id}${duty ? '</button>' : ''}</td>` +
+              `<tr data-staff="${r.id}" data-kind="${r.kindKey}" class="st-${r.stateKey}${r.stranded ? ' stranded' : ''}">` +
+              `<td class="who"><span class="kind-dot kind-${r.kindKey}" aria-hidden="true"></span>${duty ? `<button type="button" class="link-btn" data-action="staff-focus" data-staff="${r.id}" aria-label="在場景中選取${esc(r.kind)} #${r.id}">` : ''}${esc(r.kind)} #${r.id}${duty ? '</button>' : ''}</td>` +
               `<td class="st"><span class="staff-state">${esc(r.state)}</span>${r.task ? `<small class="staff-task">${esc(r.task)}</small>` : ''}${r.stranded ? '<small class="staff-task warn">無法抵達道路</small>' : ''}</td>` +
-              `<td class="room"><select data-action="staff-room" data-staff="${r.id}" aria-label="清潔人員 #${r.id} 的休息室"${manage && rooms.length > 1 ? '' : ' disabled'}>${roomOpts(r)}</select></td>` +
+              `<td class="room"><select data-action="staff-room" data-staff="${r.id}" aria-label="${esc(r.kind)} #${r.id} 的休息室"${manage && rooms.length > 1 ? '' : ' disabled'}>${roomOpts(r)}</select></td>` +
               `<td class="jobs">${r.jobsToday} 項<small class="staff-task">累計 ${r.jobsTotal}</small></td>` +
-              `<td class="act"><button type="button" class="ctx-btn tone-danger staff-fire" data-action="staff-fire" data-staff="${r.id}" aria-label="解僱清潔人員 #${r.id}"${manage ? '' : ' disabled'}>解僱</button></td>` +
+              `<td class="act"><button type="button" class="ctx-btn tone-danger staff-fire" data-action="staff-fire" data-staff="${r.id}" aria-label="解僱${esc(r.kind)} #${r.id}"${manage ? '' : ' disabled'}>解僱</button></td>` +
               `</tr>`,
           )
           .join('') +

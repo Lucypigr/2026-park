@@ -11,7 +11,8 @@ import type { RidePoseSource } from './RidePoses';
  *  - 朝向行進方向（平滑轉向）、沿道路右側偏移（每位遊客不同），參觀時面向設施。
  *  - 位置在兩個模擬步之間插值，畫面不會逐格跳動。
  *  - 搭乘中：依設施座位姿勢就座（騎木馬跨坐、坐車廂／船椅屈膝）並隨設施移動；上下座位以短暫過渡銜接。
- *  - M07-A：同一個類別以 `style: 'janitor'` 繪製清潔人員（制服、工作帽、掃帚，工作時掃地動作），共用幾何與材質。
+ *  - M07-A：同一個類別以 `style: 'janitor'` 繪製員工（共用幾何與材質）：清潔人員為藍綠制服、黃工作帽、掃帚與掃地動作；
+ *    M07-B 維修技師（`kind: 'mechanic'`）為鐵鏽橘上衣、深藍褲與帽、紅色工具箱，工作時把工具箱放在腳邊並做維修動作。
  */
 
 /** 視圖需要的人物資料（遊客 `Guest` 與員工 `Staff` 皆符合） */
@@ -30,14 +31,18 @@ export interface Figure {
   readonly rideId: number | null;
   readonly exitFrom: number | null;
   readonly svcId: number | null;
+  /** 員工職業（staff 樣式：janitor 清潔人員、mechanic 維修技師） */
+  readonly kind?: string;
 }
 
 export type FigureStyle = 'guest' | 'janitor';
 
 /** 清潔人員制服（與遊客衣著區隔：上下同色的藍綠連身工作服＋芥末黃工作帽、掃帚） */
 const UNIFORM = { shirt: '#2b7a86', pants: '#2b7a86', cap: '#e2b33c', broom: '#9a6b40' };
-/** 工作中的狀態（面向工作目標並做掃地動作） */
-const WORK_STATES = new Set(['cleaning', 'emptying-bin', 'cleaning-restroom']);
+/** M07-B 維修技師制服（鐵鏽橘上衣＋深藍工作褲與工作帽、紅色工具箱），與清潔人員一眼可分 */
+const MECH = { shirt: '#c4652f', pants: '#2f3d55', cap: '#2f3d55', toolbox: '#a8322a' };
+/** 工作中的狀態（面向工作目標並做掃地／維修動作） */
+const WORK_STATES = new Set(['cleaning', 'emptying-bin', 'cleaning-restroom', 'servicing']);
 
 /** 人偶總高約 0.56 格（約 1.7 公尺，1 格 ≈ 3 公尺） */
 const SCALE = 0.93;
@@ -79,6 +84,9 @@ export class GuestsView {
   readonly root = new THREE.Group();
   private readonly style: FigureStyle;
   private readonly broom: THREE.InstancedMesh | null = null;
+  /** M07-B：維修技師的工具箱（行走時提在手上，工作時放在腳邊） */
+  private readonly toolbox: THREE.InstancedMesh | null = null;
+  private readonly mZero = new THREE.Matrix4().makeScale(0, 0, 0);
   private readonly map: GridMap;
   private readonly capacity: number;
   private readonly material: THREE.MeshStandardMaterial;
@@ -155,6 +163,16 @@ export class GuestsView {
       head.dispose();
       this.geometries.push(g);
       this.broom = make(g, capacity, 'broom', true);
+      // 工具箱：箱體＋提把，樞軸在提把頂端（手的位置）
+      const box = new THREE.BoxGeometry(0.13, 0.075, 0.065);
+      box.translate(0, -0.07, 0);
+      const grip = new THREE.BoxGeometry(0.07, 0.02, 0.014);
+      grip.translate(0, -0.022, 0);
+      const tg = mergeGeometries([box.toNonIndexed(), grip.toNonIndexed()]);
+      box.dispose();
+      grip.dispose();
+      this.geometries.push(tg);
+      this.toolbox = make(tg, capacity, 'toolbox', true);
     }
 
     // 選取標記：腳下金色圓環
@@ -308,23 +326,41 @@ export class GuestsView {
       const ws = 1 - sit;
       this.setPart(this.legs, i * 2, -0.034, HIP_Y, 0, swing * ws + legX * sit, -legZ);
       this.setPart(this.legs, i * 2 + 1, 0.034, HIP_Y, 0, -swing * ws + legX * sit, legZ);
-      const reach = -0.75 * a.work;
-      const sweepZ = Math.sin(a.sweep) * 0.35 * a.work;
-      this.setPart(this.arms, i * 2, -0.088, SHOULDER_Y, 0, -swing * 0.8 * ws - 0.55 * sit + reach, 0.09 + sweepZ * 0.5);
-      this.setPart(this.arms, i * 2 + 1, 0.088, SHOULDER_Y, 0, swing * 0.8 * ws - 0.55 * sit + reach, -0.09 + sweepZ * 0.5);
-      if (this.broom) {
-        // 行走時斜握在身側；工作時往前下方左右掃動
-        this.setPart(this.broom, i, 0.1, SHOULDER_Y - 0.17, 0.04 + 0.1 * a.work, 0.35 - 0.5 * a.work - swing * 0.3, -0.12 + sweepZ);
+      const mech = g.kind === 'mechanic';
+      if (mech) {
+        // 維修技師：雙手前伸、交替上下（扳手／敲打動作）
+        const bobL = Math.sin(a.sweep * 1.4) * 0.35 * a.work;
+        const reach = -1.05 * a.work;
+        this.setPart(this.arms, i * 2, -0.088, SHOULDER_Y, 0, -swing * 0.8 * ws - 0.55 * sit + reach + bobL, 0.08 * a.work + 0.09 * (1 - a.work));
+        this.setPart(this.arms, i * 2 + 1, 0.088, SHOULDER_Y, 0, swing * 0.8 * ws - 0.55 * sit + reach - bobL, -0.08 * a.work - 0.09 * (1 - a.work));
+      } else {
+        const reach = -0.75 * a.work;
+        const sweepZ = Math.sin(a.sweep) * 0.35 * a.work;
+        this.setPart(this.arms, i * 2, -0.088, SHOULDER_Y, 0, -swing * 0.8 * ws - 0.55 * sit + reach, 0.09 + sweepZ * 0.5);
+        this.setPart(this.arms, i * 2 + 1, 0.088, SHOULDER_Y, 0, swing * 0.8 * ws - 0.55 * sit + reach, -0.09 + sweepZ * 0.5);
+        if (this.broom) {
+          // 行走時斜握在身側；工作時往前下方左右掃動
+          this.setPart(this.broom, i, 0.1, SHOULDER_Y - 0.17, 0.04 + 0.1 * a.work, 0.35 - 0.5 * a.work - swing * 0.3, -0.12 + sweepZ);
+        }
+      }
+      if (this.broom && mech) this.broom.setMatrixAt(i, this.mZero);
+      if (this.toolbox) {
+        if (!mech) this.toolbox.setMatrixAt(i, this.mZero);
+        // 行走時提在右手；工作時放在右前方地面
+        else if (a.work > 0.5) this.setPart(this.toolbox, i, 0.17, 0.096, 0.14, 0, 0);
+        else this.setPart(this.toolbox, i, 0.11, SHOULDER_Y - 0.205, 0.01, swing * 0.4, 0.04);
       }
 
       // 外觀（依遊客外觀種子）
       const look = g.look;
       const janitor = this.style === 'janitor';
-      const shirt = janitor ? UNIFORM.shirt : SHIRTS[look % SHIRTS.length];
-      const pants = janitor ? UNIFORM.pants : PANTS[Math.floor(look / 13) % PANTS.length];
+      const u = mech ? MECH : UNIFORM;
+      const shirt = janitor ? u.shirt : SHIRTS[look % SHIRTS.length];
+      const pants = janitor ? u.pants : PANTS[Math.floor(look / 13) % PANTS.length];
       const skin = SKIN[Math.floor(look / 101) % SKIN.length];
-      const hair = janitor ? UNIFORM.cap : HAIR[Math.floor(look / 709) % HAIR.length];
+      const hair = janitor ? u.cap : HAIR[Math.floor(look / 709) % HAIR.length];
       if (this.broom) this.broom.setColorAt(i, this.color.set(UNIFORM.broom));
+      if (this.toolbox) this.toolbox.setColorAt(i, this.color.set(MECH.toolbox));
       this.torso.setColorAt(i, this.color.set(shirt));
       this.arms.setColorAt(i * 2, this.color);
       this.arms.setColorAt(i * 2 + 1, this.color);
@@ -354,6 +390,7 @@ export class GuestsView {
     this.visibleCount = i;
     for (const m of [this.torso, this.head, this.hair]) this.commit(m, i);
     if (this.broom) this.commit(this.broom, i);
+    if (this.toolbox) this.commit(this.toolbox, i);
     for (const m of [this.legs, this.arms]) this.commit(m, i * 2);
   }
 
@@ -405,5 +442,6 @@ export class GuestsView {
     (this.ring.material as THREE.Material).dispose();
     for (const m of [this.legs, this.arms, this.torso, this.head, this.hair]) m.dispose();
     this.broom?.dispose();
+    this.toolbox?.dispose();
   }
 }

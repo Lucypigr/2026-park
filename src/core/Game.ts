@@ -14,7 +14,7 @@ import { RenderSystem } from '../render/RenderSystem';
 import { GameState } from '../state/GameState';
 import { Settings } from '../state/Settings';
 import { fmtMoney } from '../build/ParkBuildings';
-import { RIDE_STATUS_LABELS } from '../rides/rideConfig';
+import { CONDITION_LABELS, conditionOf, DURABILITY_RULES, RIDE_STATUS_LABELS } from '../rides/rideConfig';
 import { BuildUi, type BinInfo, type GuestInfo, type RideInfo, type ServiceInfo, type StaffInfo, type StaffRoomInfo } from '../ui/BuildUi';
 import { StaffPanel, type StaffPanelSource } from '../ui/StaffPanel';
 import { STAFF_KINDS, STAFF_RULES, STAFF_STATE_LABELS, TASK_LABELS } from '../staff/staffConfig';
@@ -34,6 +34,8 @@ import { SaveFlow, type SaveHost } from './SaveFlow';
 const GUEST_RIDE_PHASE: Partial<Record<string, string>> = { boarding: '等待開動', running: '運轉中', unloading: '下乘中' };
 import { Hud } from '../ui/Hud';
 import { ParkWorld } from '../world/ParkWorld';
+import type { RideAlert } from '../world/RideAlertView';
+import { accessTiles } from '../build/footprint';
 import { RidePoses } from '../world/RidePoses';
 
 /**
@@ -192,6 +194,19 @@ export class Game implements SaveHost {
           this.build.announce(`${name}票價 ${fmtMoney(p)}（之後排隊的遊客適用）`, 'ok');
         }
         return p;
+      },
+      requestMaintenance: (id, on) => {
+        const r = this.guests.rides.requestMaintenance(id, on);
+        const name = this.buildings.get(id)?.def.name ?? '設施';
+        if (r.ok) {
+          this.saves.changed();
+          const mech = this.guests.staff.countOf('mechanic');
+          this.build.announce(
+            on ? `已安排${name}保養${mech ? '：維修技師會優先前往（已故障的設施除外）' : '（需要聘僱維修技師）'}` : `已取消${name}的保養安排`,
+            on && !mech ? 'info' : 'ok',
+          );
+        } else this.build.announce(`✗ ${r.reason ?? '無法安排保養'}`, 'error');
+        this.buildUi.refreshContext();
       },
     });
 
@@ -369,6 +384,19 @@ export class Game implements SaveHost {
       revenue: r.revenue,
       connected: r.connected,
       lock: this.guests.lockReason(id),
+      // M07-B：耐久度、故障與保養
+      durability: r.durability,
+      condition: CONDITION_LABELS[conditionOf(r.durability, r.broken)],
+      conditionKey: conditionOf(r.durability, r.broken),
+      broken: r.broken,
+      maintRequested: r.maintRequested,
+      cost: rs.serviceCost(r),
+      service: r.service ? { staffId: r.service.staffId, stage: r.service.stage, work: r.service.work === 'repair' || r.broken ? 'repair' : 'maint', progress: rs.serviceProgress(r) } : null,
+      assigned: this.guests.staff.reservedBy(`ride:${id}`),
+      mechanics: this.guests.staff.countOf('mechanic'),
+      autoAt: DURABILITY_RULES.recommendAt,
+      brokenAt: DURABILITY_RULES.brokenAt,
+      wear: r.spec.wear,
     };
   }
 
@@ -455,6 +483,14 @@ export class Game implements SaveHost {
       return `${TASK_LABELS.litter}（${tx}, ${(t.tile - tx) / this.park.map.width}）`;
     }
     const name = this.buildings.get(t.targetId)?.def.name ?? '設施';
+    if (t.kind === 'ride') {
+      // M07-B：維修／保養目標與進度
+      const r = this.guests.rides.get(t.targetId);
+      const sv = this.guests.staff.serviceState(s);
+      const work = r?.broken || r?.service?.work === 'repair' ? '維修' : '保養';
+      const stage = !sv || sv.stage === 'walking' ? '前往' : sv.stage === 'hold' ? '等待乘客下乘' : `${work}中 ${Math.round((sv.progress ?? 0) * 100)}%`;
+      return `${work}：${name} #${t.targetId}（${stage}）`;
+    }
     return `${TASK_LABELS[t.kind]}：${name} #${t.targetId}`;
   }
 
@@ -480,7 +516,8 @@ export class Game implements SaveHost {
       jobsTotal: s.jobsTotal,
       wage: s.wage,
       stranded: s.stranded,
-      working: s.state === 'cleaning' || s.state === 'emptying-bin' || s.state === 'cleaning-restroom',
+      working: s.state === 'cleaning' || s.state === 'emptying-bin' || s.state === 'cleaning-restroom' || s.state === 'servicing',
+      kindKey: s.kind,
     };
   }
 
@@ -523,6 +560,7 @@ export class Game implements SaveHost {
         [...st().all].map((s) => ({
           id: s.id,
           kind: STAFF_KINDS[s.kind].label,
+          kindKey: s.kind,
           state: this.staffStateLabel(s),
           stateKey: s.onDuty ? s.state : 'off',
           task: this.taskText(s),
@@ -535,16 +573,22 @@ export class Game implements SaveHost {
         })),
       rooms: () => st().rooms().map((r) => ({ id: r.id, name: r.def.name, members: st().members(r.id), capacity: STAFF_RULES.roomCapacity, connected: this.network.isFacilityConnected(r) })),
       wage: STAFF_KINDS.janitor.wage,
+      mechanicWage: STAFF_KINDS.mechanic.wage,
       maxStaff: STAFF_RULES.maxStaff,
       roomCapacity: STAFF_RULES.roomCapacity,
       hireBlocked: () => st().hireBlocked(),
       pendingTasks: () => st().pendingTasks,
-      hire: () => {
-        const r = st().hire('janitor');
-        after(r, r.ok && r.staff ? `已聘僱清潔人員 #${r.staff.id}（${this.roomName(r.staff.roomId)}，每日薪資 ${fmtMoney(r.staff.wage)}）` : '');
+      pendingRepairs: () => st().pendingFor('mechanic'),
+      hire: (kind = 'janitor') => {
+        const r = st().hire(kind);
+        const label = STAFF_KINDS[kind].label;
+        after(r, r.ok && r.staff ? `已聘僱${label} #${r.staff.id}（${this.roomName(r.staff.roomId)}，每日薪資 ${fmtMoney(r.staff.wage)}）` : '');
       },
-      fire: (id) => after(st().fire(id), `已解僱清潔人員 #${id}`),
-      assign: (id, roomId) => after(st().assign(id, roomId), `清潔人員 #${id} 分配到${this.roomName(roomId)}`),
+      fire: (id) => {
+        const label = STAFF_KINDS[st().get(id)?.kind ?? 'janitor'].label;
+        after(st().fire(id), `已解僱${label} #${id}`);
+      },
+      assign: (id, roomId) => after(st().assign(id, roomId), `${STAFF_KINDS[st().get(id)?.kind ?? 'janitor'].label} #${id} 分配到${this.roomName(roomId)}`),
       focus: (id) => {
         this.staffPanel.close();
         this.selectStaff(id);
@@ -674,6 +718,30 @@ export class Game implements SaveHost {
           today: ops().cleaningToday,
         };
       },
+      upkeep: () => {
+        const staff = [...this.guests.staff.all].filter((s) => s.kind === 'mechanic');
+        const rs = this.guests.rides;
+        return {
+          rides: [...rs.all]
+            .sort((a, b) => a.id - b.id)
+            .map((r) => {
+              const key = conditionOf(r.durability, r.broken);
+              const st = rs.status(r);
+              return {
+                id: r.id,
+                name: r.placement.def.name,
+                durability: r.durability,
+                condition: CONDITION_LABELS[key],
+                conditionKey: key,
+                work: st === 'maintaining' || st === 'repairing' ? RIDE_STATUS_LABELS[st] : r.maintRequested ? '已安排保養' : null,
+              };
+            }),
+          mechanics: staff.length,
+          working: staff.filter((s) => s.onDuty && s.task !== null).length,
+          pending: this.guests.staff.pendingFor('mechanic'),
+          today: ops().upkeepToday,
+        };
+      },
       records: () => this.finance.entries,
       facilityName: (id) => {
         const p = this.buildings.get(id);
@@ -780,6 +848,7 @@ export class Game implements SaveHost {
     this.world.guests.update(this.guests.all, alpha, simDt, this.selectedGuest, this.ridePoses);
     this.world.staff.update(this.onDutyStaff(), alpha, simDt, this.selectedStaff);
     this.world.litter.update(this.guests.cleaning);
+    this.world.alerts.update(this.rideAlerts(), simDt);
     this.updateClock();
     // 情境列與營運面板即時更新：選取中的遊客、營業中提示、選取中的遊樂設施營運資料
     const bt = this.build.state;
@@ -880,6 +949,25 @@ export class Game implements SaveHost {
   }
 
   /** 場景中的員工（營業中） */
+  /** M07-B：故障／保養中設施的場景提示（入口前緣上方） */
+  private rideAlerts(): RideAlert[] {
+    const out: RideAlert[] = [];
+    for (const r of this.guests.rides.all) {
+      if (!r.broken && !r.service) continue;
+      const p = r.placement;
+      const a = accessTiles(p.def, p.x, p.z, p.rot).find((t) => t.kind === 'entrance');
+      if (!a) continue;
+      const d = [
+        [0, -1],
+        [1, 0],
+        [0, 1],
+        [-1, 0],
+      ][a.dir];
+      out.push({ id: r.id, x: a.cell.x + 0.5 + d[0] * 0.15, z: a.cell.z + 0.5 + d[1] * 0.15, kind: r.service ? 'service' : 'broken' });
+    }
+    return out;
+  }
+
   private *onDutyStaff(): IterableIterator<Staff> {
     for (const s of this.guests.staff.all) if (s.onDuty) yield s;
   }

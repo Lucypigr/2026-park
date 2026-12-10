@@ -85,7 +85,9 @@ export interface StaffInfo {
   readonly jobsTotal: number;
   readonly wage: number;
   readonly stranded: boolean;
-  /** 正在現場工作（清理／清空／清潔） */
+  /** 職業 */
+  readonly kindKey: 'janitor' | 'mechanic';
+  /** 正在現場工作（清理／清空／清潔／保養／維修） */
   readonly working: boolean;
 }
 
@@ -148,6 +150,24 @@ export interface RideInfo {
   readonly connected: boolean;
   /** 不可移動／拆除的原因 */
   readonly lock: string | null;
+  // —— M07-B：耐久度、故障與保養 ——
+  readonly durability: number;
+  readonly condition: string;
+  readonly conditionKey: 'normal' | 'recommend' | 'need' | 'broken';
+  readonly broken: boolean;
+  readonly maintRequested: boolean;
+  /** 預估費用（故障為維修費，否則保養費） */
+  readonly cost: number;
+  /** 技師已抵達：hold 等待乘客下乘、work 工作中（progress 0–1） */
+  readonly service: { staffId: number; stage: 'hold' | 'work'; work: 'maint' | 'repair'; progress: number | null } | null;
+  /** 已接下此工作（前往中或處理中）的技師 */
+  readonly assigned: number | null;
+  /** 已聘僱的技師人數 */
+  readonly mechanics: number;
+  /** 自動派遣門檻與故障門檻（%）、每輪消耗 */
+  readonly autoAt: number;
+  readonly brokenAt: number;
+  readonly wear: number;
 }
 
 /** 遊樂設施營運資料來源（由 Game 實作） */
@@ -156,6 +176,8 @@ export interface RideUiSource {
   setOpen(id: number, open: boolean): void;
   /** 設定票價，回傳實際套用的價格 */
   setPrice(id: number, price: number): number | null;
+  /** M07-B：玩家安排／取消保養 */
+  requestMaintenance(id: number, on: boolean): void;
 }
 
 /** 遊客／營運提供給介面的資料（由 Game 實作） */
@@ -599,7 +621,19 @@ export class BuildUi {
       ['累計完成', `${s.jobsTotal} 項`],
     ]);
     if (s.stranded) this.status('⚠ 所在位置或休息室門口沒有可行走道路：原地待命，修復道路後會重新出發', 'warn');
-    else this.status(s.task ? (s.working ? '工作中：完成後立即尋找下一項工作' : '沿道路前往工作地點（不穿越建築與草地）') : '沒有待處理的清潔工作：返回休息室待命', s.task ? 'ok' : 'info');
+    else
+      this.status(
+        s.task
+          ? s.working
+            ? s.kindKey === 'mechanic'
+              ? '工作中：暫停新登乘，乘客下乘後保養／維修，完成時扣費並恢復營運'
+              : '工作中：完成後立即尋找下一項工作'
+            : '沿道路前往工作地點（不穿越建築與草地）'
+          : s.kindKey === 'mechanic'
+            ? '沒有需要保養或維修的設施：返回休息室待命'
+            : '沒有待處理的清潔工作：返回休息室待命',
+        s.task ? 'ok' : 'info',
+      );
     this.setActions([
       { id: 'open-staff', label: '員工管理', aria: '開啟員工管理', run: () => this.cleanSrc?.openStaffPanel() },
       { id: 'close-staff', label: '關閉', aria: '關閉員工資訊', run: () => this.cleanSrc?.clearStaff() },
@@ -676,7 +710,19 @@ export class BuildUi {
     this.ridePrice.set(r.price);
     this.ridePrice.root.title = `參考價 ${fmtMoney(r.reference)}；每輪營運成本 ${fmtMoney(r.runCost)}；調價只影響之後排隊的遊客`;
     const t = r.today;
+    const d = Math.round(r.durability * 10) / 10;
+    const durTone = r.conditionKey === 'broken' || r.conditionKey === 'need' ? 'warn' : r.conditionKey === 'recommend' ? 'low' : 'ok';
+    const work = r.service?.work === 'repair' || r.broken ? '維修' : '保養';
+    const svcText = r.service
+      ? r.service.stage === 'work'
+        ? `#${r.service.staffId} ${work}中 ${Math.round((r.service.progress ?? 0) * 100)}%`
+        : `#${r.service.staffId} 等待乘客下乘`
+      : r.assigned !== null
+        ? `#${r.assigned} 前往・預估 ${fmtMoney(r.cost)}`
+        : `${r.broken ? '維修' : '保養'}費 ${fmtMoney(r.cost)}${r.maintRequested ? '・已安排' : ''}`;
     this.detail([
+      ['耐久度', `${d}%・${r.condition}`, durTone, r.durability],
+      ['維修', svcText, r.service ? 'ok' : r.broken ? 'warn' : undefined],
       ['排隊', `${r.queue}／${r.queueMax}`, r.queue >= r.queueMax ? 'warn' : undefined],
       ['搭乘', `${r.riders}／${r.capacity}`],
       ['剩餘', r.remaining === null ? '—' : `${Math.ceil(r.remaining)} 秒`],
@@ -688,16 +734,43 @@ export class BuildUi {
       ['載客率', t.load === null ? '無資料' : `${Math.round(t.load * 100)}%`],
       ['累計', `${r.served} 人・${fmtMoney(r.revenue)}`],
     ]);
-    if (r.lock) this.status('⚠ 設施內有遊客，暫不可移動或拆除（請先停止營運，等待遊客離開）', 'warn');
+    if (r.service) {
+      if (r.service.stage === 'work') this.status(`${work}中：維修技師 #${r.service.staffId} 工作中，完成後扣 ${fmtMoney(r.cost)} 並恢復 100%（期間不能移動或拆除）`, 'info');
+      else this.status(`維修技師 #${r.service.staffId} 已抵達：暫停新登乘，未付款的排隊遊客離開，乘客完成本輪後開始${work}`, 'info');
+    } else if (r.broken)
+      this.status(
+        r.mechanics
+          ? `⚠ 設施故障：不接受遊客；維修技師${r.assigned !== null ? ` #${r.assigned} 正在前往` : '會優先前往'}維修（${fmtMoney(r.cost)}）`
+          : `⚠ 設施故障：不接受遊客，不會自行恢復；請在「員工」面板聘僱維修技師`,
+        'warn',
+      );
+    else if (r.lock) this.status('⚠ 設施內有遊客，暫不可移動或拆除（請先停止營運，等待遊客離開）', 'warn');
     else if (!r.connected) this.status('⚠ 未連接道路：遊客無法前往，請在藍色箭頭處鋪設道路並連通園區入口', 'warn');
+    else if (r.conditionKey === 'need')
+      this.status(`⚠ 需要保養：耐久度 ${d}%，每輪 −${r.wear}%，降到 ${r.brokenAt}% 以下會故障${r.mechanics ? '' : '（需要聘僱維修技師）'}`, 'warn');
     else if (!r.open) this.status('已停止營運：不接受新遊客', 'info');
+    else if (r.conditionKey === 'recommend' && !r.mechanics) this.status(`建議保養：耐久度 ${d}%（≤ ${r.autoAt}% 時維修技師會自動前往；尚未聘僱技師）`, 'warn');
     else if (r.share <= 0) this.status(`票價遠高於參考價 ${fmtMoney(r.reference)}：沒有遊客願意搭乘`, 'warn');
     else if (r.share < 0.6) this.status(`票價偏高：約 ${Math.round(r.share * 100)}% 遊客願意搭乘（參考價 ${fmtMoney(r.reference)}）`, 'warn');
     else this.status(`營運中：排隊時鎖定票價、登乘時付款；每輪成本 ${fmtMoney(r.runCost)}`, 'ok');
+    const maint: Action[] = r.broken || r.service
+      ? []
+      : r.maintRequested
+        ? [{ id: 'ride-maint-cancel', label: '取消保養', aria: '取消安排此設施的保養', run: () => this.rideSrc?.requestMaintenance(p.id, false) }]
+        : [
+            {
+              id: 'ride-maint',
+              label: '安排保養',
+              aria: r.durability >= 100 ? '安排保養（耐久度已滿，不需要保養）' : `安排維修技師保養此設施（${fmtMoney(r.cost)}）`,
+              disabled: r.durability >= 100,
+              run: () => this.rideSrc?.requestMaintenance(p.id, true),
+            },
+          ];
     this.setActions([
       r.open
         ? { id: 'ride-close', label: '停止營運', aria: '停止營運此設施', run: () => this.rideSrc?.setOpen(p.id, false) }
         : { id: 'ride-open', label: '開放營運', aria: '開放營運此設施', tone: 'primary', run: () => this.rideSrc?.setOpen(p.id, true) },
+      ...maint,
       { id: 'move', label: '移動', aria: r.lock ? `移動設施（${r.lock}）` : '移動設施', run: () => this.ctl.startMove() },
       { id: 'demolish', label: `拆除 +${fmtMoney(refund)}`, aria: r.lock ? `拆除（${r.lock}）` : '拆除', tone: 'danger', run: () => this.ctl.requestDemolish() },
       { id: 'close', label: '關閉', aria: '關閉設施資訊', run: () => this.ctl.cancel() },

@@ -1,6 +1,8 @@
 import './ui/styles.css';
 import { Game } from './core/Game';
 import { FINANCE_KINDS } from './economy/Finance';
+import { DURABILITY_RULES } from './rides/rideConfig';
+import type { StaffKind } from './staff/staffConfig';
 import { SAVE_KEYS } from './save/SaveStore';
 import { WebGLUnavailableError } from './render/RenderSystem';
 import { showFatalError } from './ui/Hud';
@@ -154,8 +156,28 @@ function boot(): void {
           revenue: r.revenue,
           anim: r.anim,
           cycle: r.cycle,
+          durability: r.durability,
+          broken: r.broken,
+          maintRequested: r.maintRequested,
+          service: r.service ? { ...r.service } : null,
+          progress: rs.serviceProgress(r),
+          breakdowns: r.breakdowns,
+          maints: r.maints,
+          repairs: r.repairs,
+          upkeep: r.upkeep,
         }));
       },
+      /** M07-B 測試注入：直接設定耐久度（≤ 故障門檻時同時設為故障，等同讀取該狀態的存檔） */
+      setCondition: (id: number, durability: number) => {
+        const r = game.guests.rides.get(id);
+        if (!r) return false;
+        const broken = durability <= DURABILITY_RULES.brokenAt;
+        game.guests.rides.restoreCondition(id, { durability, broken, maintRequested: false, breakdowns: r.breakdowns, maints: r.maints, repairs: r.repairs, upkeep: r.upkeep });
+        return true;
+      },
+      requestMaintenance: (id: number, on = true) => game.guests.rides.requestMaintenance(id, on),
+      alerts: () => game.world.alerts.kinds(),
+      upkeep: () => game.ops.upkeepToday,
       setOpen: (id: number, open: boolean) => game.guests.setRideOpen(id, open),
       setPrice: (id: number, price: number) => game.ops.setRidePrice(id, price),
       today: (id: number) => game.ops.rideToday(id),
@@ -207,8 +229,8 @@ function boot(): void {
           jobsToday: m.jobsToday,
           jobsTotal: m.jobsTotal,
         })),
-      hire: (roomId?: number) => {
-        const r = game.guests.staff.hire('janitor', roomId);
+      hire: (roomId?: number, kind: StaffKind = 'janitor') => {
+        const r = game.guests.staff.hire(kind, roomId);
         if (r.ok) game.saves.changed();
         return r.ok ? { ok: true, id: r.staff!.id } : { ok: false, reason: r.reason };
       },

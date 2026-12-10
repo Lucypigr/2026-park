@@ -1,6 +1,16 @@
-import { fmtClock } from '../economy/economyConfig';
+import { ECONOMY, fmtClock, minutesPerSecond } from '../economy/economyConfig';
 import { FINANCE_KINDS, FINANCE_LABELS, type FinanceKind, type FinanceRecord, type KindTotals } from '../economy/Finance';
-import { PHASE_LABELS, type CleaningReport, type ComplaintStat, type DayReport, type ParkPhase, type ParkRating, type RideReport, type ServiceReport } from '../economy/ParkOps';
+import {
+  PHASE_LABELS,
+  type CleaningReport,
+  type ComplaintStat,
+  type DayReport,
+  type ParkPhase,
+  type ParkRating,
+  type RideReport,
+  type ServiceReport,
+  type UpkeepReport,
+} from '../economy/ParkOps';
 import { el, fmtSigned } from './Hud';
 import { PriceStepper } from './PriceStepper';
 
@@ -24,6 +34,8 @@ export interface OpsSource {
   satisfaction(): { rating: ParkRating; average: number | null; leaves: { left: number; early: number; abnormal: number }; complaints: readonly ComplaintStat[] };
   /** M07-A：園區清潔度與清潔工作、今日員工薪資 */
   cleaning(): OpsCleaning;
+  /** M07-B：設施耐久度、故障與維修技師 */
+  upkeep(): OpsUpkeep;
   /** 沒有可遊玩設施等提醒（無則 null） */
   warning(): string | null;
   records(): readonly FinanceRecord[];
@@ -45,8 +57,17 @@ export interface OpsCleaning {
   readonly pending: number;
   readonly staff: number;
   readonly working: number;
-  readonly wages: { amount: number; staff: number; fixed: boolean };
+  readonly wages: { amount: number; staff: number; fixed: boolean; mechanicWages: number; mechanics: number };
   readonly today: CleaningReport;
+}
+
+/** M07-B：營運面板的設施維修摘要 */
+export interface OpsUpkeep {
+  readonly rides: readonly { id: number; name: string; durability: number; condition: string; conditionKey: string; work: string | null }[];
+  readonly mechanics: number;
+  readonly working: number;
+  readonly pending: number;
+  readonly today: UpkeepReport;
 }
 
 export type OpsTab = 'ops' | 'records' | 'report';
@@ -221,7 +242,9 @@ export class OpsPanel {
     const avg = sat.average === null ? null : Math.round(sat.average);
     const c = s.cleaning();
     const ck = [Math.round(c.score), c.litter, c.fullBins, c.bins, c.pending, c.staff, c.working, c.wages, c.today.litterGenerated, c.today.litterCleaned, c.today.binsEmptied, c.today.restroomsCleaned];
-    const key = JSON.stringify([s.phase, s.day, fmtClock(s.minute), s.money, s.guestsInPark, t, g, warn, sat.rating, avg, sat.leaves, sat.complaints.map((x) => [x.reason, x.guests]), ck]);
+    const u = s.upkeep();
+    const uk = [u.rides.map((x) => [x.id, Math.round(x.durability), x.conditionKey, x.work]), u.mechanics, u.working, u.pending, u.today.maints, u.today.repairs, u.today.breakdowns, Math.round(u.today.downtime)];
+    const key = JSON.stringify([s.phase, s.day, fmtClock(s.minute), s.money, s.guestsInPark, t, g, warn, sat.rating, avg, sat.leaves, sat.complaints.map((x) => [x.reason, x.guests]), ck, uk]);
     if (key === this.dynKey) return;
     this.dynKey = key;
     const row = (k: string, v: string, cls = '') => `<tr class="${cls}"><th scope="row">${k}</th><td>${v}</td></tr>`;
@@ -239,7 +262,17 @@ export class OpsPanel {
       row('設施營運成本', money(-t.totals['ride-cost']), 'exp') +
       row('餐飲商品成本', money(-t.totals['food-cost']), 'exp') +
       row('園區維護費', t.totals.maintenance ? money(-t.totals.maintenance) : `結算時扣除 ${money(s.maintenance)}`, 'exp') +
-      row('員工薪資', t.totals['staff-wage'] ? money(-t.totals['staff-wage']) : c.wages.amount ? `結算時扣除 ${money(c.wages.amount)}（${c.wages.staff} 名${c.wages.fixed ? '' : '・預估'}）` : '$0（沒有員工）', 'exp') +
+      row(
+        '員工薪資',
+        t.totals['staff-wage'] + t.totals['mechanic-wage']
+          ? money(-(t.totals['staff-wage'] + t.totals['mechanic-wage']))
+          : c.wages.amount
+            ? `結算時扣除 ${money(c.wages.amount)}（${c.wages.staff} 名${c.wages.mechanics ? `，含技師 ${c.wages.mechanics} 名 ${money(c.wages.mechanicWages)}` : ''}${c.wages.fixed ? '' : '・預估'}）`
+            : '$0（沒有員工）',
+        'exp',
+      ) +
+      row('設施保養費', money(-t.totals['ride-maint']), 'exp') +
+      row('故障維修費', money(-t.totals['ride-repair']), 'exp') +
       row('營業利潤', fmtSigned(t.operatingProfit), `sum ${t.operatingProfit < 0 ? 'neg' : 'pos'}`) +
       row('建造支出', money(-t.totals.build), 'exp') +
       row('拆除退款', money(t.totals.refund), 'inc') +
@@ -264,7 +297,8 @@ export class OpsPanel {
       row('待處理清潔工作', `${c.pending} 項`) +
       row('清潔人員', c.staff ? `${c.staff} 名${s.phase === 'open' || s.phase === 'closing' ? `・工作中 ${c.working}` : ''}` : '尚未聘僱（可在「員工」面板聘僱）') +
       row('今日清潔', `清除垃圾 ${c.today.litterCleaned}・清空垃圾桶 ${c.today.binsEmptied}・清潔廁所 ${c.today.restroomsCleaned}`) +
-      `</tbody></table>`;
+      `</tbody></table>` +
+      upkeepOps(u, s.phase);
   }
 
   private renderRecords(): void {
@@ -343,6 +377,8 @@ export class OpsPanel {
       line('餐飲商品成本', money(-r.foodCost), 'exp') +
       line('園區維護費', money(-r.maintenance), 'exp') +
       line('員工薪資', money(-r.wages), 'exp') +
+      line('設施保養費', money(-r.upkeep.maintCost), 'exp') +
+      line('故障維修費', money(-r.upkeep.repairCost), 'exp') +
       line('營業成本', money(-r.operatingCost), 'sum') +
       line('營業利潤', fmtSigned(r.operatingProfit), `sum ${profitCls}`) +
       `</tbody></table>` +
@@ -371,6 +407,7 @@ export class OpsPanel {
       `</tbody></table>` +
       `</div>` +
       cleaningSection(r) +
+      upkeepSection(r) +
       `<h3>設施表現與排行 <small>（依淨額排序）</small></h3>` +
       (ranked.length === 0
         ? `<p class="ops-empty">沒有遊樂設施</p>`
@@ -407,8 +444,8 @@ function cleaningSection(r: DayReport): string {
     `<h3>清潔與員工</h3>` +
     `<div class="rep-grid">` +
     `<table class="ops-table"><tbody>` +
-    line('清潔人員', `${r.staffCount} 名`) +
-    line('員工薪資', money(-r.wages), 'exp') +
+    line('清潔人員', `${r.staffCount - r.mechanicCount} 名`) +
+    line('清潔人員薪資', money(-(r.wages - r.mechanicWages)), 'exp') +
     line('平均清潔度', c.cleanlinessAvg === null ? '無資料' : cleanHtml(c.cleanlinessAvg)) +
     line('結算時清潔度', cleanHtml(c.cleanlinessEnd)) +
     `</tbody></table>` +
@@ -425,6 +462,78 @@ function cleaningSection(r: DayReport): string {
     line('人均工作', r.staffCount ? `${((c.litterCleaned + c.binsEmptied + c.restroomsCleaned) / r.staffCount).toFixed(1)} 項` : '—') +
     `</tbody></table>` +
     `</div>`
+  );
+}
+
+/** 停機時間：模擬秒換算為遊戲時間（分鐘） */
+function downtimeText(seconds: number): string {
+  const min = Math.round(seconds * minutesPerSecond(ECONOMY));
+  if (min <= 0) return '0 分鐘';
+  return min >= 60 ? `${Math.floor(min / 60)} 小時 ${min % 60} 分鐘` : `${min} 分鐘`;
+}
+
+/** 營運面板：設施耐久度、故障與維修技師 */
+function upkeepOps(u: OpsUpkeep, phase: ParkPhase): string {
+  const row = (k: string, v: string, cls = '') => `<tr class="${cls}"><th scope="row">${k}</th><td>${v}</td></tr>`;
+  const broken = u.rides.filter((x) => x.conditionKey === 'broken').length;
+  const need = u.rides.filter((x) => x.conditionKey === 'need').length;
+  const onDuty = phase === 'open' || phase === 'closing';
+  return (
+    `<h3>設施維修</h3>` +
+    `<table class="ops-table upkeep-table"><tbody>` +
+    row('故障設施', broken ? `${broken} 座（不接待遊客）` : '0 座', broken ? 'neg' : '') +
+    row('需要保養', `${need} 座`, need ? 'neg' : '') +
+    row('維修技師', u.mechanics ? `${u.mechanics} 名${onDuty ? `・工作中 ${u.working}` : ''}` : broken ? '⚠ 尚未聘僱：故障設施無法修復' : '尚未聘僱（可在「員工」面板聘僱）', !u.mechanics && broken ? 'neg' : '') +
+    row('待處理維修', `${u.pending} 項`) +
+    row('今日保養／維修', `保養 ${u.today.maints} 次 ${money(u.today.maintCost)}・維修 ${u.today.repairs} 次 ${money(u.today.repairCost)}`) +
+    row('今日故障／停機', `故障 ${u.today.breakdowns} 次・停機 ${downtimeText(u.today.downtime)}`) +
+    `</tbody></table>` +
+    (u.rides.length
+      ? `<ul class="dur-list">${u.rides
+          .map(
+            (x) =>
+              `<li class="dur-${x.conditionKey}"><span class="dur-name">${esc(x.name)} #${x.id}</span><span class="dur-bar" role="img" aria-label="耐久度 ${Math.round(x.durability)}%"><i style="width:${Math.max(0, Math.min(100, x.durability))}%"></i></span><b>${Math.round(x.durability)}%</b><span class="dur-cond">${esc(x.work ?? x.condition)}</span></li>`,
+          )
+          .join('')}</ul>`
+      : '')
+  );
+}
+
+/** 每日報表：保養與維修 */
+function upkeepSection(r: DayReport): string {
+  const u = r.upkeep;
+  const line = (k: string, v: string, cls = '') => `<tr class="${cls}"><th scope="row">${k}</th><td>${v}</td></tr>`;
+  const rides = [...r.rides].sort((a, b) => b.downtime - a.downtime || a.id - b.id);
+  return (
+    `<h3>保養與維修</h3>` +
+    `<div class="rep-grid">` +
+    `<table class="ops-table"><tbody>` +
+    line('維修技師', `${r.mechanicCount} 名`) +
+    line('技師薪資', money(-r.mechanicWages), 'exp') +
+    line('故障次數', `${u.breakdowns} 次`, u.breakdowns ? 'neg' : '') +
+    line('結算時故障', `${u.brokenAtClose} 座`, u.brokenAtClose ? 'neg' : '') +
+    `</tbody></table>` +
+    `<table class="ops-table"><tbody>` +
+    line('保養次數', `${u.maints} 次`) +
+    line('保養費用', money(-u.maintCost), 'exp') +
+    line('維修次數', `${u.repairs} 次`) +
+    line('維修費用', money(-u.repairCost), 'exp') +
+    `</tbody></table>` +
+    `<table class="ops-table"><tbody>` +
+    line('停機時間合計', downtimeText(u.downtime), u.downtime ? 'neg' : '') +
+    line('保養與維修合計', money(-(u.maintCost + u.repairCost)), 'exp') +
+    `</tbody></table>` +
+    `</div>` +
+    (rides.length
+      ? `<div class="table-scroll"><table class="ops-table upkeep-rides"><thead><tr><th>設施</th><th>故障</th><th>保養</th><th>維修</th><th>費用</th><th>停機</th></tr></thead><tbody>` +
+        rides
+          .map(
+            (x) =>
+              `<tr class="${x.breakdowns ? 'neg' : ''}"><td class="who">${esc(x.name)} <small>#${x.id}</small></td><td>${x.breakdowns}</td><td>${x.maints}</td><td>${x.repairs}</td><td>${money(-x.upkeep)}</td><td>${downtimeText(x.downtime)}</td></tr>`,
+          )
+          .join('') +
+        `</tbody></table></div>`
+      : '')
   );
 }
 
