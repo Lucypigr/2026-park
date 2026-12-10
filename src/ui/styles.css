@@ -1726,6 +1726,13 @@ body {
   .stat-label {
     font-size: 9.5px;
   }
+  /* M07-A：工具列多了「員工」按鈕，窄橫向畫面縮小按鈕留白 */
+  .toolbar .tool-btn {
+    padding: 0 7px;
+  }
+  .quality-group {
+    padding-left: 5px;
+  }
   .phase-long {
     display: none;
   }
