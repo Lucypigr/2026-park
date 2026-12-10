@@ -594,13 +594,29 @@ test('連續 3 個完整營業日：每日報表對帳、期末＝下一日期�
 });
 
 test('財務摘要公式與類型', () => {
-  const t = { ticket: 100, 'ride-fare': 300, 'food-sale': 0, 'ride-cost': 120, 'food-cost': 0, maintenance: 50, 'staff-wage': 0, build: 400, refund: 60 };
-  assert.deepEqual(summarize(t), { operatingRevenue: 400, operatingCost: 170, operatingProfit: 230, netChange: -110 });
+  const t = {
+    ticket: 100,
+    'ride-fare': 300,
+    'food-sale': 0,
+    'ride-cost': 120,
+    'food-cost': 0,
+    maintenance: 50,
+    'staff-wage': 0,
+    'mechanic-wage': 0,
+    'ride-maint': 0,
+    'ride-repair': 0,
+    build: 400,
+    refund: 60,
+  };
+  assert.deepEqual(summarize(t), { operatingRevenue: 400, operatingCost: 170, operatingProfit: 230, netChange: -110, wages: 0, upkeep: 0 });
   // M06：營業收入含餐飲收入、營業成本含餐飲商品成本
   const f = { ...t, 'food-sale': 80, 'food-cost': 24 };
-  assert.deepEqual(summarize(f), { operatingRevenue: 480, operatingCost: 194, operatingProfit: 286, netChange: -54 });
-  assert.equal(FINANCE_KINDS.length, 9);
+  assert.deepEqual(summarize(f), { operatingRevenue: 480, operatingCost: 194, operatingProfit: 286, netChange: -54, wages: 0, upkeep: 0 });
+  assert.equal(FINANCE_KINDS.length, 12);
   // M07：員工薪資計入營業成本
   const w = { ...f, 'staff-wage': 200 };
-  assert.deepEqual(summarize(w), { operatingRevenue: 480, operatingCost: 394, operatingProfit: 86, netChange: -254 });
+  assert.deepEqual(summarize(w), { operatingRevenue: 480, operatingCost: 394, operatingProfit: 86, netChange: -254, wages: 200, upkeep: 0 });
+  // M07-B：維修技師薪資、設施保養費、故障維修費計入營業成本
+  const m = { ...w, 'mechanic-wage': 150, 'ride-maint': 25, 'ride-repair': 80 };
+  assert.deepEqual(summarize(m), { operatingRevenue: 480, operatingCost: 649, operatingProfit: -169, netChange: -509, wages: 350, upkeep: 105 });
 });

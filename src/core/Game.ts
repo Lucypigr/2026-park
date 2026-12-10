@@ -81,7 +81,7 @@ export class Game implements SaveHost {
 
   constructor(private readonly container: HTMLElement) {
     this.park = createInitialPark();
-    this.world = new ParkWorld(this.park, DEFAULT_GUEST_CONFIG.maxGuests, STAFF_RULES.maxJanitors);
+    this.world = new ParkWorld(this.park, DEFAULT_GUEST_CONFIG.maxGuests, STAFF_RULES.maxStaff);
     this.render = new RenderSystem(container, this.world.extent + 1);
     this.render.scene.add(this.world.root);
 
@@ -535,7 +535,7 @@ export class Game implements SaveHost {
         })),
       rooms: () => st().rooms().map((r) => ({ id: r.id, name: r.def.name, members: st().members(r.id), capacity: STAFF_RULES.roomCapacity, connected: this.network.isFacilityConnected(r) })),
       wage: STAFF_KINDS.janitor.wage,
-      maxStaff: STAFF_RULES.maxJanitors,
+      maxStaff: STAFF_RULES.maxStaff,
       roomCapacity: STAFF_RULES.roomCapacity,
       hireBlocked: () => st().hireBlocked(),
       pendingTasks: () => st().pendingTasks,

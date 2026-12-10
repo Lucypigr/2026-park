@@ -45,6 +45,12 @@ export interface RideDayStats {
   seats: number;
   revenue: number;
   cost: number;
+  /** M07-B：故障次數、保養次數、維修次數、保養與維修費用、停機時間（營業中故障或保養／維修的模擬秒數） */
+  breakdowns: number;
+  maints: number;
+  repairs: number;
+  upkeep: number;
+  downtime: number;
 }
 
 export interface RideReport {
@@ -58,6 +64,25 @@ export interface RideReport {
   readonly net: number;
   /** 平均載客率（搭乘人數 ÷ 累計提供座位）；沒有運轉時為 null（無資料） */
   readonly load: number | null;
+  /** M07-B：故障／保養／維修次數、保養與維修費用、停機時間（模擬秒） */
+  readonly breakdowns: number;
+  readonly maints: number;
+  readonly repairs: number;
+  readonly upkeep: number;
+  readonly downtime: number;
+}
+
+/** M07-B：每日保養與維修統計 */
+export interface UpkeepReport {
+  readonly breakdowns: number;
+  readonly maints: number;
+  readonly maintCost: number;
+  readonly repairs: number;
+  readonly repairCost: number;
+  /** 所有設施停機時間合計（模擬秒） */
+  readonly downtime: number;
+  /** 結算時仍故障的設施數 */
+  readonly brokenAtClose: number;
 }
 
 /** 單一商店／服務設施的當日營運 */
@@ -137,6 +162,11 @@ export interface DayReport {
   readonly wages: number;
   readonly staffCount: number;
   readonly cleaning: CleaningReport;
+  // —— M07-B：維修技師、保養與故障 ——
+  /** 維修技師薪資與人數（wages／staffCount 為全部員工合計） */
+  readonly mechanicWages: number;
+  readonly mechanicCount: number;
+  readonly upkeep: UpkeepReport;
 }
 
 /** 每日清潔統計 */
@@ -195,7 +225,7 @@ export class ParkOps {
   private satisfactionSum = 0;
   private lost = new Map<MoodReason, { points: number; guests: number }>();
   /** M07：開園時確定的員工名單（薪資依此計算）、已支付薪資的營業日 */
-  private wageRoster = { wages: 0, count: 0 };
+  private wageRoster = { wages: 0, count: 0, janitorWages: 0, mechanicWages: 0, mechanicCount: 0 };
   private wagesPaidDay = 0;
   private cleaningStats = zeroCleaning();
   private cleanSamples = { sum: 0, n: 0, timer: 0 };
@@ -217,10 +247,38 @@ export class ParkOps {
   }
 
   /** 今日員工薪資：營業中為開園名單（確定），準備中為目前名單（預估），結算後為剛結算的金額 */
-  get wagesToday(): { amount: number; staff: number; fixed: boolean } {
-    if (this.phase === 'settlement' && this.lastReport) return { amount: this.lastReport.wages, staff: this.lastReport.staffCount, fixed: true };
-    if (this.phase === 'open' || this.phase === 'closing') return { amount: this.wageRoster.wages, staff: this.wageRoster.count, fixed: true };
-    return { amount: this.guests.staff.dailyWages, staff: this.guests.staff.count, fixed: false };
+  get wagesToday(): { amount: number; staff: number; fixed: boolean; mechanicWages: number; mechanics: number } {
+    if (this.phase === 'settlement' && this.lastReport) {
+      const r = this.lastReport;
+      return { amount: r.wages, staff: r.staffCount, fixed: true, mechanicWages: r.mechanicWages, mechanics: r.mechanicCount };
+    }
+    const w = this.wageRoster;
+    if (this.phase === 'open' || this.phase === 'closing') return { amount: w.wages, staff: w.count, fixed: true, mechanicWages: w.mechanicWages, mechanics: w.mechanicCount };
+    const ro = this.guests.staff.roster();
+    return { amount: this.guests.staff.dailyWages, staff: this.guests.staff.count, fixed: false, mechanicWages: ro.mechanic.wages, mechanics: ro.mechanic.count };
+  }
+
+  /** M07-B：今日保養與維修統計（結算畫面時為剛結算的那一天） */
+  get upkeepToday(): UpkeepReport {
+    if (this.phase === 'settlement' && this.lastReport) return this.lastReport.upkeep;
+    return this.upkeepReport();
+  }
+
+  private upkeepReport(): UpkeepReport {
+    let breakdowns = 0;
+    let maints = 0;
+    let repairs = 0;
+    let downtime = 0;
+    for (const s of this.rideStats.values()) {
+      breakdowns += s.breakdowns;
+      maints += s.maints;
+      repairs += s.repairs;
+      downtime += s.downtime;
+    }
+    let brokenAtClose = 0;
+    for (const r of this.guests.rides.all) if (r.broken) brokenAtClose++;
+    const t = this.finance.todayTotals;
+    return { breakdowns, maints, maintCost: t['ride-maint'], repairs, repairCost: t['ride-repair'], downtime, brokenAtClose };
   }
 
   /** 今日清潔統計（結算畫面時為剛結算的那一天） */
@@ -356,7 +414,8 @@ export class ParkOps {
     if (this.clock.speed === 0) this.clock.speed = 1;
     // M07：薪資依開園時的員工名單計算；營業中不可聘僱或解僱；員工從休息室開始工作
     const staff = this.guests.staff;
-    this.wageRoster = { wages: staff.dailyWages, count: staff.count };
+    const ro = staff.roster();
+    this.wageRoster = { wages: staff.dailyWages, count: staff.count, janitorWages: ro.janitor.wages, mechanicWages: ro.mechanic.wages, mechanicCount: ro.mechanic.count };
     staff.setManageable(false);
     staff.setOnDuty(true);
     this.cleanSamples = { sum: 0, n: 0, timer: 0 };
@@ -451,7 +510,7 @@ export class ParkOps {
     this.closingTime = 0;
     this.settledDay = s.settledDay;
     this.wagesPaidDay = s.wagesPaidDay;
-    this.wageRoster = { wages: 0, count: 0 };
+    this.wageRoster = { wages: 0, count: 0, janitorWages: 0, mechanicWages: 0, mechanicCount: 0 };
     this.cleaningStats = zeroCleaning();
     this.cleanSamples = { sum: 0, n: 0, timer: 0 };
     this.startMoney = s.startMoney;
@@ -518,6 +577,10 @@ export class ParkOps {
       if (this.openTime >= c.dayRealSeconds - 1e-6) this.startClosing();
     }
     this.guests.step(dt);
+    // M07-B：營業中故障或保養／維修中的設施累計停機時間
+    if (phase === 'open') {
+      for (const r of this.guests.rides.all) if (r.broken || r.service) this.statsFor(r.id, r.placement.def.id, r.placement.def.name).downtime += dt;
+    }
     // M07：營業中每模擬秒取樣園區清潔度（每日平均）
     if (phase === 'open') {
       this.cleanSamples.timer += dt;
@@ -558,11 +621,14 @@ export class ParkOps {
     // M07：員工薪資（開園時的名單）每日只扣一次；已支付的營業日隨存檔保存，讀檔與跨日不重複扣除
     if (this.wagesPaidDay !== this.clock.day) {
       this.wagesPaidDay = this.clock.day;
-      this.finance.charge(this.wageRoster.wages, { kind: 'staff-wage' });
+      // 清潔人員與維修技師分開記帳（金額 0 不記錄）
+      this.finance.charge(this.wageRoster.janitorWages, { kind: 'staff-wage' });
+      this.finance.charge(this.wageRoster.mechanicWages, { kind: 'mechanic-wage' });
     }
     const cleaning = this.cleaningReport();
+    const upkeep = this.upkeepReport();
     const { totals } = this.finance.closeDay();
-    const sum = summarize(totals);
+    const { wages: _w, upkeep: _u, ...sum } = summarize(totals);
     for (const r of this.guests.rides.all) if (!this.rideStats.has(r.id)) this.rideStats.set(r.id, this.emptyStats(r.id, r.placement.def.id, r.placement.def.name));
     const report: DayReport = {
       day: this.clock.day,
@@ -595,9 +661,12 @@ export class ParkOps {
         ...[...this.guests.services.all].map((sv) => this.serviceToday(sv.id)!),
         ...[...this.serviceStats.values()].filter((x) => !this.guests.services.get(x.id)).map((x) => ({ ...x, net: x.revenue - x.cost })),
       ],
-      wages: totals['staff-wage'],
+      wages: totals['staff-wage'] + totals['mechanic-wage'],
       staffCount: this.wageRoster.count,
       cleaning,
+      mechanicWages: totals['mechanic-wage'],
+      mechanicCount: this.wageRoster.mechanicCount,
+      upkeep,
     };
     this.reports.push(report);
     while (this.reports.length > this.config.historyDays) this.reports.shift();
@@ -617,7 +686,7 @@ export class ParkOps {
     this.lost = new Map();
     this.cleaningStats = zeroCleaning();
     this.cleanSamples = { sum: 0, n: 0, timer: 0 };
-    this.wageRoster = { wages: 0, count: 0 };
+    this.wageRoster = { wages: 0, count: 0, janitorWages: 0, mechanicWages: 0, mechanicCount: 0 };
     this.clock.phase = 'settlement';
     this.guests.staff.setManageable(true);
     this.emit();
@@ -682,6 +751,16 @@ export class ParkOps {
         else if (e.task === 'bin') this.cleaningStats.binsEmptied++;
         else this.cleaningStats.restroomsCleaned++;
         break;
+      case 'ride-breakdown':
+        this.statsFor(e.placement.id, e.placement.def.id, e.placement.def.name).breakdowns++;
+        break;
+      case 'ride-service': {
+        const s = this.statsFor(e.placement.id, e.placement.def.id, e.placement.def.name);
+        if (e.work === 'repair') s.repairs++;
+        else s.maints++;
+        s.upkeep += e.cost;
+        break;
+      }
       case 'ride-run': {
         const s = this.statsFor(e.placement.id, e.placement.def.id, e.placement.def.name);
         s.runs++;
@@ -704,7 +783,7 @@ export class ParkOps {
   }
 
   private emptyStats(id: number, defId: string, name: string): RideDayStats {
-    return { id, defId, name, riders: 0, runs: 0, seats: 0, revenue: 0, cost: 0 };
+    return { id, defId, name, riders: 0, runs: 0, seats: 0, revenue: 0, cost: 0, breakdowns: 0, maints: 0, repairs: 0, upkeep: 0, downtime: 0 };
   }
 
   private emit(): void {
@@ -736,7 +815,22 @@ function structuredCloneReport(r: DayReport): DayReport {
 }
 
 function toRideReport(s: RideDayStats): RideReport {
-  return { id: s.id, defId: s.defId, name: s.name, riders: s.riders, runs: s.runs, revenue: s.revenue, cost: s.cost, net: s.revenue - s.cost, load: loadOf(s) };
+  return {
+    id: s.id,
+    defId: s.defId,
+    name: s.name,
+    riders: s.riders,
+    runs: s.runs,
+    revenue: s.revenue,
+    cost: s.cost,
+    net: s.revenue - s.cost,
+    load: loadOf(s),
+    breakdowns: s.breakdowns,
+    maints: s.maints,
+    repairs: s.repairs,
+    upkeep: s.upkeep,
+    downtime: s.downtime,
+  };
 }
 
 function topComplaints(lost: ReadonlyMap<MoodReason, { points: number; guests: number }>, limit: number): ComplaintStat[] {

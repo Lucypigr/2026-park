@@ -3,7 +3,7 @@ import { accessTiles } from '../build/footprint';
 import type { ParkBuildings, Placement } from '../build/ParkBuildings';
 import type { TileCoord } from '../map/GridMap';
 import type { EntranceArea } from '../map/parkLayout';
-import { DEFAULT_RIDE_RULES, type RideRules } from '../rides/rideConfig';
+import { DEFAULT_RIDE_RULES, type RideRules, type ServiceWork } from '../rides/rideConfig';
 import { RideSystem, type ReleaseReason, type Ride } from '../rides/RideSystem';
 import { RIDE_STATES, SERVICE_STATES, type Guest, type GuestState, type WaitReason, type Waypoint } from './Guest';
 import { createRng, DEFAULT_GUEST_CONFIG, type GuestConfig, type Rng } from './guestConfig';
@@ -59,7 +59,9 @@ export type GuestEvent =
   /** M07：垃圾產生（購買後）、投入垃圾桶、留在道路上 */
   | { type: 'litter'; guest: Guest; action: 'generate' | 'bin' | 'drop' }
   /** M07：員工完成一項清潔工作 */
-  | { type: 'staff-job'; staffId: number; task: TaskKind };
+  | { type: 'staff-job'; staffId: number; task: TaskKind }
+  | { type: 'ride-breakdown'; placement: Placement }
+  | { type: 'ride-service'; placement: Placement; work: ServiceWork; cost: number; staffId: number };
 
 export type DespawnReason = 'left' | 'timeout' | 'blocked' | 'evacuated';
 
@@ -146,6 +148,8 @@ export class GuestManager {
         released: (g, r, reason, tile) => this.onRideRelease(g, r, reason, tile),
         paid: (g, r, amount) => this.emit({ type: 'fare', guest: g, placement: r.placement, amount }),
         runStarted: (r, riders, cost) => this.emit({ type: 'ride-run', placement: r.placement, riders, capacity: r.spec.capacity, cost }),
+        brokeDown: (r) => this.emit({ type: 'ride-breakdown', placement: r.placement }),
+        serviced: (r, work, cost, staffId) => this.emit({ type: 'ride-service', placement: r.placement, work, cost, staffId }),
       },
       buildings.wallet,
       rideRules,
@@ -172,7 +176,7 @@ export class GuestManager {
       },
       cleaningRules,
     );
-    this.staff = new StaffSystem(buildings, pf, this.cleaning, this.services, staffRules);
+    this.staff = new StaffSystem(buildings, pf, this.cleaning, this.services, staffRules, this.rides);
     this.staff.onJob((s, t) => this.emit({ type: 'staff-job', staffId: s.id, task: t.kind }));
     // 設施內仍有遊客時禁止移動或拆除；有員工隸屬的休息室不得拆除
     buildings.setGuard((p) => this.lockReason(p.id));
@@ -211,6 +215,9 @@ export class GuestManager {
   lockReason(id: number): string | null {
     const p = this.buildings.get(id);
     if (!p) return null;
+    // M07-B：技師正在保養／維修（含等待乘客下乘）的設施不得移動或拆除
+    const ride = this.rides.get(id);
+    if (ride?.service) return `${p.def.name}正在${ride.service.work === 'repair' || ride.broken ? '維修' : '保養'}，完成前不能移動或拆除`;
     let n = this.rides.occupancy(id) + this.services.occupancy(id);
     for (const g of this.guests.values()) if (g.exitFrom === id && g.rideId === null && g.svcId === null) n++;
     if (n === 0) return null;
@@ -868,6 +875,8 @@ export class GuestManager {
     } else if (reason !== 'resume') {
       if (reason !== 'leave' && reason !== 'removed') g.avoid.set(r.id, this.simTime + this.rides.rules.avoidCooldown);
       if (reason === 'timeout') this.penalize(g, 'queue', this.needs.queueGiveUpPenalty, 'queue-giveup', '排隊時間太久，不排了');
+      else if (reason === 'broken') this.think_(g, `broken:${r.id}`, `${r.placement.def.name}故障了，改去別的地方`, 'bad');
+      else if (reason === 'maintenance') this.think_(g, `maint:${r.id}`, `${r.placement.def.name}正在保養，等等再來`, 'info');
       this.emit({ type: 'leave-ride', guest: g, placement: r.placement, reason });
     }
     g.exitFrom = r.id;

@@ -152,7 +152,7 @@ test('聘僱／解僱：需要休息室、每座最多 4 人、總數上限、�
   assert.equal(none.guests.staff.hireBlocked(), '需要先建造員工休息室');
   assert.ok(!none.guests.staff.hire().ok);
 
-  const w = world({ staff: { maxJanitors: 6 } });
+  const w = world({ staff: { maxStaff: 6 } });
   for (let i = 0; i < 4; i++) assert.ok(w.guests.staff.hire().ok);
   assert.match(w.guests.staff.hireBlocked()!, /已滿/);
   const room2 = w.put('staff-room', 7, 19, 2);
@@ -180,7 +180,7 @@ test('聘僱／解僱：需要休息室、每座最多 4 人、總數上限、�
 });
 
 test('營業中不可聘僱、解僱或分配；結算時可以；拆除空的休息室', () => {
-  const w = world({ janitors: 2, staff: { maxJanitors: 4 } });
+  const w = world({ janitors: 2, staff: { maxStaff: 4 } });
   const [a, b] = [...w.guests.staff.all];
   assert.ok(w.ops.open());
   assert.equal(w.guests.staff.manageable, false);
@@ -470,7 +470,7 @@ test('園區清潔度：空園區不扣分；地面垃圾、滿桶、髒廁所�
 // ———————————————————— 薪資與財務 ————————————————————
 
 test('員工薪資：開園名單固定、結算時扣一次、計入營業成本並對帳；下一日、重新結算不重複扣', () => {
-  const w = world({ janitors: 2, staff: { maxJanitors: 3 } });
+  const w = world({ janitors: 2, staff: { maxStaff: 3 } });
   const r1 = fullDay(w);
   assert.equal(w.finance.totalOf('staff-wage'), 200);
   assert.equal(w.finance.countOf('staff-wage'), 1);
@@ -511,7 +511,7 @@ test('資金不足：薪資照常扣除，資金可為負數（沿用既有規�
 // ———————————————————— 存檔 v2 ————————————————————
 
 test('存檔：員工、休息室分配、垃圾、垃圾桶使用量、廁所清潔度、薪資與清潔統計、已扣薪日完整還原；讀檔不重複扣薪', () => {
-  const a = world({ janitors: 3, staff: { maxJanitors: 5 } });
+  const a = world({ janitors: 3, staff: { maxStaff: 5 } });
   const room2 = a.put('staff-room', 7, 19, 2);
   const [, s2] = [...a.guests.staff.all];
   assert.ok(a.guests.staff.assign(s2.id, room2.id).ok);
@@ -526,7 +526,7 @@ test('存檔：員工、休息室分配、垃圾、垃圾桶使用量、廁所�
   // 不保存即時路線與占用
   assert.ok(!JSON.stringify(file.park.staff).includes('route') && !JSON.stringify(file.park.staff).includes('task'));
 
-  const b = world({ shops: false, bins: false, room: false, staff: { maxJanitors: 5 } });
+  const b = world({ shops: false, bins: false, room: false, staff: { maxStaff: 5 } });
   applyPark(b, file.park);
   assert.deepEqual(capturePark(b), park);
   assert.deepEqual([...b.guests.staff.all].map((s) => [s.id, s.roomId, s.jobsTotal]), [...a.guests.staff.all].map((s) => [s.id, s.roomId, s.jobsTotal]));
@@ -563,7 +563,7 @@ test('存檔驗證：拒絕不合理的員工、垃圾桶、垃圾、廁所清�
   bad((p) => ((p.litter.items as { id: number }[])[0].id = p.litter.nextId));
   bad((p) => ((p.staff.members[0] as { roomId: number }).roomId = w.ids.restroom));
   bad((p) => ((p.staff.members[1] as { id: number }).id = p.staff.members[0].id));
-  bad((p) => ((p.staff.members[0] as { kind: string }).kind = 'mechanic'));
+  bad((p) => ((p.staff.members[0] as { kind: string }).kind = 'engineer'));
   bad((p) => {
     for (let i = 0; i < 3; i++) (p.staff.members as unknown[]).push({ id: p.staff.nextId + i, kind: 'janitor', roomId: w.ids.room, jobsToday: 0, jobsTotal: 0 });
     (p.staff as { nextId: number }).nextId += 3;

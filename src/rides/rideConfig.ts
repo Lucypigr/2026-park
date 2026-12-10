@@ -14,14 +14,68 @@ export interface RideSpec {
   readonly price: number;
   /** 每輪營運成本（實際開始運轉時扣除一次，與搭乘人數無關；閒置、等待、暫停不收） */
   readonly runCost: number;
+  /** M07-B：每完成一輪運轉扣除的耐久度（%）、一般保養費、故障維修費 */
+  readonly wear: number;
+  readonly maintCost: number;
+  readonly repairCost: number;
 }
 
 /** 以建造資料的設施 id 為鍵 */
 export const RIDE_SPECS: Readonly<Record<string, RideSpec>> = {
-  carousel: { capacity: 12, duration: 15, queueMax: 24, price: 15, runCost: 12 },
-  'ferris-wheel': { capacity: 16, duration: 25, queueMax: 32, price: 25, runCost: 20 },
-  'pirate-ship': { capacity: 12, duration: 20, queueMax: 24, price: 20, runCost: 15 },
+  carousel: { capacity: 12, duration: 15, queueMax: 24, price: 15, runCost: 12, wear: 2.5, maintCost: 25, repairCost: 80 },
+  'ferris-wheel': { capacity: 16, duration: 25, queueMax: 32, price: 25, runCost: 20, wear: 3, maintCost: 40, repairCost: 120 },
+  'pirate-ship': { capacity: 12, duration: 20, queueMax: 24, price: 20, runCost: 15, wear: 3, maintCost: 35, repairCost: 100 },
 };
+
+/**
+ * M07-B 耐久度與保養規則（固定門檻，可預測；不使用隨機事故，也不逐影格判定）。
+ *  66–100 正常、41–65 建議保養、大於 20 至 40 需要保養、20 以下（含）完成一輪後故障。
+ */
+export interface DurabilityRules {
+  readonly max: number;
+  /** 小於或等於此值：建議保養（自動派遣技師） */
+  readonly recommendAt: number;
+  /** 小於或等於此值：需要保養 */
+  readonly needAt: number;
+  /** 完成一輪後小於或等於此值：故障 */
+  readonly brokenAt: number;
+  /** 工作時間（模擬秒） */
+  readonly maintTime: number;
+  readonly repairTime: number;
+  /** 技師抵達後等待乘客下乘的最長時間（防呆；超過即放棄並恢復營運） */
+  readonly holdTimeout: number;
+}
+
+export const DURABILITY_RULES: DurabilityRules = {
+  max: 100,
+  recommendAt: 65,
+  needAt: 40,
+  brokenAt: 20,
+  maintTime: 8,
+  repairTime: 15,
+  holdTimeout: 90,
+};
+
+/** 耐久度狀態 */
+export type RideCondition = 'normal' | 'recommend' | 'need' | 'broken';
+
+export const CONDITION_LABELS: Record<RideCondition, string> = {
+  normal: '正常',
+  recommend: '建議保養',
+  need: '需要保養',
+  broken: '故障',
+};
+
+/** 依耐久度與故障旗標判斷狀態（故障只在完成一輪後設定，因此以旗標為準） */
+export function conditionOf(durability: number, broken: boolean, rules: DurabilityRules = DURABILITY_RULES): RideCondition {
+  if (broken) return 'broken';
+  if (durability <= rules.needAt) return 'need';
+  if (durability <= rules.recommendAt) return 'recommend';
+  return 'normal';
+}
+
+/** 保養工作種類：一般保養／故障維修 */
+export type ServiceWork = 'maint' | 'repair';
 
 export interface RideRules {
   /** 第一位遊客登乘後，最多再等待幾秒收集其他搭乘者 */
@@ -57,11 +111,15 @@ export const DEFAULT_RIDE_RULES: RideRules = {
 
 export const isRideDef = (defId: string): boolean => defId in RIDE_SPECS;
 
+/** 營運循環階段 */
+export type RidePhase = 'idle' | 'boarding' | 'running' | 'unloading';
+
 /**
  * 營運狀態：
- *  closed 停止營運、idle 等待遊客、boarding 遊客登乘、running 運轉中、unloading 遊客下乘。
+ *  closed 停止營運、idle 等待遊客、boarding 遊客登乘、running 運轉中、unloading 遊客下乘；
+ *  M07-B：broken 故障（停止接待）、maintaining 保養中、repairing 維修中（技師抵達後，乘客下乘完畢才開始工作）。
  */
-export type RideStatus = 'closed' | 'idle' | 'boarding' | 'running' | 'unloading';
+export type RideStatus = 'closed' | RidePhase | 'broken' | 'maintaining' | 'repairing';
 
 export const RIDE_STATUS_LABELS: Record<RideStatus, string> = {
   closed: '停止營運',
@@ -69,4 +127,7 @@ export const RIDE_STATUS_LABELS: Record<RideStatus, string> = {
   boarding: '遊客登乘',
   running: '運轉中',
   unloading: '遊客下乘',
+  broken: '故障',
+  maintaining: '保養中',
+  repairing: '維修中',
 };

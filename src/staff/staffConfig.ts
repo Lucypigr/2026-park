@@ -1,9 +1,11 @@
 /**
- * M07-A 員工、垃圾與清潔的集中設定（初始平衡數值，後續可統一調整）。
- * 本階段只有清潔人員；不含維修技師、設施故障、班表與員工疲勞。
+ * M07 員工、垃圾與清潔的集中設定（初始平衡數值，後續可統一調整）。
+ * M07-A 清潔人員；M07-B 維修技師（設施耐久度與保養數值在 rides/rideConfig.ts）。不含班表與員工疲勞。
  */
 
-export type StaffKind = 'janitor';
+export type StaffKind = 'janitor' | 'mechanic';
+
+export const STAFF_KIND_ORDER: readonly StaffKind[] = ['janitor', 'mechanic'];
 
 export interface StaffKindSpec {
   readonly label: string;
@@ -15,13 +17,14 @@ export interface StaffKindSpec {
 
 export const STAFF_KINDS: Readonly<Record<StaffKind, StaffKindSpec>> = {
   janitor: { label: '清潔人員', wage: 100, speed: 1.8 },
+  mechanic: { label: '維修技師', wage: 150, speed: 1.8 },
 };
 
 export interface StaffRules {
   /** 每座員工休息室最多容納的員工數 */
   readonly roomCapacity: number;
-  /** 清潔人員人數上限（M07-A 暫定） */
-  readonly maxJanitors: number;
+  /** 員工總人數上限（清潔人員＋維修技師共用） */
+  readonly maxStaff: number;
   /** 工作時間（模擬秒） */
   readonly litterTime: number;
   readonly binTime: number;
@@ -34,7 +37,7 @@ export interface StaffRules {
 
 export const STAFF_RULES: StaffRules = {
   roomCapacity: 4,
-  maxJanitors: 20,
+  maxStaff: 20,
   litterTime: 2,
   binTime: 4,
   restroomTime: 5,
@@ -115,7 +118,7 @@ export const CLEANING_RULES: CleaningRules = {
 };
 
 /** 員工行為狀態 */
-export type StaffState = 'idle' | 'walking' | 'cleaning' | 'emptying-bin' | 'cleaning-restroom' | 'returning';
+export type StaffState = 'idle' | 'walking' | 'cleaning' | 'emptying-bin' | 'cleaning-restroom' | 'returning' | 'servicing';
 
 export const STAFF_STATE_LABELS: Record<StaffState, string> = {
   idle: '待命',
@@ -124,15 +127,23 @@ export const STAFF_STATE_LABELS: Record<StaffState, string> = {
   'emptying-bin': '清空垃圾桶',
   'cleaning-restroom': '清潔廁所',
   returning: '返回休息室',
+  servicing: '保養／維修設施',
 };
 
-/** 清潔任務種類與優先序（數字越小越優先） */
-export type TaskKind = 'restroom' | 'bin' | 'litter';
+/** 工作種類（清潔人員：廁所、垃圾桶、垃圾；維修技師：遊樂設施）與優先序（數字越小越優先） */
+export type TaskKind = 'restroom' | 'bin' | 'litter' | 'ride';
 
 export const TASK_LABELS: Record<TaskKind, string> = {
   restroom: '清潔公共廁所',
   bin: '清空垃圾桶',
   litter: '清理道路垃圾',
+  ride: '保養／維修設施',
+};
+
+/** 各職業負責的工作（清潔人員不維修，技師不清潔） */
+export const KIND_TASKS: Readonly<Record<StaffKind, readonly TaskKind[]>> = {
+  janitor: ['restroom', 'bin', 'litter'],
+  mechanic: ['ride'],
 };
 
 export const PRIORITY = {
