@@ -1252,7 +1252,8 @@ body {
 }
 
 /* 營運面板（置中對話框） */
-.ops-card {
+.ops-card,
+.staff-card {
   position: absolute;
   left: 50%;
   top: 50%;
@@ -1266,14 +1267,16 @@ body {
   line-height: 1.5;
   z-index: 2;
 }
-.ops-head {
+.ops-head,
+.staff-head {
   display: flex;
   align-items: center;
   gap: 10px;
   padding: 10px 12px 8px 16px;
   border-bottom: 1px solid var(--line);
 }
-.ops-title {
+.ops-title,
+.staff-title {
   margin: 0;
   font-size: 17px;
   white-space: nowrap;
@@ -1304,7 +1307,8 @@ body {
 .ops-close {
   flex: none;
 }
-.ops-body {
+.ops-body,
+.staff-scroll {
   overflow: auto;
   padding: 12px 16px 14px;
   overscroll-behavior: contain;
@@ -1655,7 +1659,8 @@ body {
   .hud.paused .stat-day .stat-value::after {
     display: none;
   }
-  .ops-head {
+  .ops-head,
+  .staff-head {
     flex-wrap: wrap;
     padding: 8px 8px 6px 12px;
     row-gap: 6px;
@@ -1668,10 +1673,12 @@ body {
     flex: 1 1 0;
     padding: 0 4px;
   }
-  .ops-title {
+  .ops-title,
+  .staff-title {
     flex: 1;
   }
-  .ops-body {
+  .ops-body,
+  .staff-scroll {
     padding: 10px 12px 12px;
   }
   .rep-grid {
@@ -1705,10 +1712,12 @@ body {
   .stat {
     padding: 2px 6px;
   }
-  .ops-head {
+  .ops-head,
+  .staff-head {
     padding: 6px 10px 6px 14px;
   }
-  .ops-body {
+  .ops-body,
+  .staff-scroll {
     padding: 8px 14px 10px;
   }
   .ps-btn {
@@ -1725,6 +1734,13 @@ body {
 @media (max-height: 500px) and (orientation: landscape) and (max-width: 900px) {
   .stat-label {
     font-size: 9.5px;
+  }
+  /* M07-A：工具列多了「員工」按鈕，窄橫向畫面縮小按鈕留白 */
+  .toolbar .tool-btn {
+    padding: 0 7px;
+  }
+  .quality-group {
+    padding-left: 5px;
   }
   .phase-long {
     display: none;
@@ -2150,4 +2166,285 @@ body {
   .menu-foot {
     padding-top: 6px;
   }
+}
+
+/* —— M07-A：清潔與員工 —— */
+.ctx-chip.st-cleaning,
+.ctx-chip.st-warn {
+  background: rgba(196, 150, 60, 0.2);
+  color: #7a5418;
+}
+.ctx-chip.st-full {
+  background: rgba(176, 72, 52, 0.16);
+  color: #8e3a2a;
+}
+.ctx-chip.st-open {
+  background: rgba(45, 107, 58, 0.12);
+  color: #2d6b3a;
+}
+.clean-level {
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+}
+.clean-level.cl-good {
+  color: #2d6b3a;
+}
+.clean-level.cl-ok {
+  color: #4f5a3a;
+}
+.clean-level.cl-low {
+  color: #95621c;
+}
+.clean-level.cl-bad {
+  color: #8e3a2a;
+}
+.staff-card {
+  width: min(640px, calc(100% - 2 * var(--gap) - var(--safe-l) - var(--safe-r)));
+}
+.staff-head-gap {
+  flex: 1;
+}
+.staff-summary {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+}
+.staff-stat {
+  display: flex;
+  flex-direction: column;
+  padding: 6px 10px;
+  border-radius: 10px;
+  background: rgba(31, 59, 51, 0.06);
+}
+.staff-stat span {
+  font-size: 12px;
+  color: var(--ink-soft);
+}
+.staff-stat b {
+  font-size: 16px;
+  font-variant-numeric: tabular-nums;
+}
+.staff-hire {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 10px 0 6px;
+}
+.staff-hire .ctx-btn {
+  flex: none;
+}
+.staff-hire-btns {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  flex: none;
+}
+.kind-dot {
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+  margin-right: 5px;
+  border-radius: 50%;
+  vertical-align: 1px;
+}
+.kind-dot.kind-janitor {
+  background: #2b7a86;
+}
+.kind-dot.kind-mechanic {
+  background: #c8632b;
+}
+.staff-hire .ctx-btn small {
+  font-weight: 500;
+  opacity: 0.85;
+}
+.staff-hint {
+  margin: 0;
+}
+.staff-hint.warn {
+  color: #95621c;
+}
+.staff-table td {
+  vertical-align: middle;
+}
+.staff-table select {
+  max-width: 100%;
+  min-height: 32px;
+  font: inherit;
+  font-size: 13px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: #fffdf7;
+  color: var(--ink);
+}
+.staff-task {
+  display: block;
+  font-size: 12px;
+  color: var(--ink-soft);
+}
+.staff-task.warn {
+  color: #95621c;
+}
+.staff-state {
+  font-weight: 600;
+}
+.staff-fire {
+  min-height: 32px;
+  padding: 0 10px;
+}
+.link-btn {
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  font-weight: 600;
+  color: var(--accent);
+  text-decoration: underline;
+  cursor: pointer;
+}
+.staff-room-list {
+  margin: 0;
+  padding-left: 18px;
+}
+.staff-room-list .warn {
+  color: #95621c;
+}
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+.staff-rooms h3 {
+  margin: 12px 0 6px;
+  font-size: 14px;
+  color: var(--accent-soft);
+}
+@media (max-width: 640px), (max-height: 500px) {
+  .staff-summary {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .staff-hire {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .staff-hire-btns .ctx-btn {
+    flex: 1 1 0;
+  }
+  /* 窄螢幕：每位員工一張卡片，避免表格橫向捲動與直排名稱 */
+  .staff-table thead {
+    display: none;
+  }
+  .staff-table,
+  .staff-table tbody {
+    display: block;
+  }
+  .staff-table tr {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas: 'who act' 'st st' 'room jobs';
+    gap: 4px 10px;
+    align-items: center;
+    padding: 8px 0;
+    border-bottom: 1px solid var(--line);
+  }
+  .staff-table td {
+    display: block;
+    padding: 0;
+    border: 0;
+    text-align: left;
+    white-space: normal;
+  }
+  .staff-table td.who {
+    grid-area: who;
+  }
+  .staff-table td.act {
+    grid-area: act;
+  }
+  .staff-table td.st {
+    grid-area: st;
+  }
+  .staff-table td.room {
+    grid-area: room;
+    min-width: 0;
+  }
+  .staff-table td.jobs {
+    grid-area: jobs;
+    text-align: right;
+    white-space: nowrap;
+  }
+  .staff-table select {
+    width: 100%;
+  }
+}
+
+/* —— M07-B：耐久度、故障與維修 —— */
+.ctx-chip.st-broken {
+  background: rgba(176, 72, 52, 0.18);
+  color: #8e3a2a;
+}
+.ctx-chip.st-broken::before {
+  content: '⚠ ';
+}
+.ctx-chip.st-maintaining,
+.ctx-chip.st-repairing {
+  background: rgba(224, 165, 38, 0.22);
+  color: #7a5418;
+}
+.ctx-chip.st-maintaining::before,
+.ctx-chip.st-repairing::before {
+  content: '🔧 ';
+}
+.dur-list {
+  list-style: none;
+  margin: 6px 0 0;
+  padding: 0;
+  display: grid;
+  gap: 4px;
+}
+.dur-list li {
+  display: grid;
+  grid-template-columns: minmax(0, 1.3fr) minmax(60px, 1fr) 3.2em minmax(0, 1fr);
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+}
+.dur-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.dur-bar {
+  height: 8px;
+  border-radius: 4px;
+  background: rgba(31, 59, 51, 0.1);
+  overflow: hidden;
+}
+.dur-bar i {
+  display: block;
+  height: 100%;
+  border-radius: 4px;
+  background: #3d7a4c;
+}
+.dur-list b {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.dur-cond {
+  color: var(--ink-soft);
+  font-size: 12px;
+  white-space: nowrap;
+}
+.dur-recommend .dur-bar i {
+  background: #c79a2e;
+}
+.dur-need .dur-bar i,
+.dur-broken .dur-bar i {
+  background: #b8492f;
+}
+.dur-need .dur-cond,
+.dur-broken .dur-cond {
+  color: #8e3a2a;
+  font-weight: 600;
 }

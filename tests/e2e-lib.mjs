@@ -108,7 +108,7 @@ export async function setupE2E({ build = true, port = 4321 } = {}) {
       const vh = innerHeight;
       // 操作說明與營運面板為置中對話框，允許覆蓋其他面板，只檢查是否超出畫面
       const all = [...document.querySelectorAll('.hud .panel')];
-      const isModal = (e) => e.classList.contains('help-card') || e.classList.contains('ops-card') || e.classList.contains('save-card');
+      const isModal = (e) => e.classList.contains('help-card') || e.classList.contains('ops-card') || e.classList.contains('staff-card') || e.classList.contains('save-card');
       const rects = all
         .filter((e) => !isModal(e))
         .filter((e) => !e.hidden && getComputedStyle(e).display !== 'none')

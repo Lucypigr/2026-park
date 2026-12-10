@@ -157,14 +157,14 @@ export class BuildController {
   requestDemolish(): void {
     const t = this.tool;
     if (t.kind !== 'inspect') return;
-    if (this.blocked(t.id)) return;
+    if (this.blocked(t.id, 'remove')) return;
     this.tool = { ...t, confirmDemolish: true };
     this.emit();
   }
 
   /** 設施暫時無法移動／拆除（例如仍有遊客排隊或搭乘）：顯示原因 */
-  private blocked(id: number): boolean {
-    const why = this.buildings.lockReason(id);
+  private blocked(id: number, action: 'move' | 'remove' = 'move'): boolean {
+    const why = this.buildings.lockReason(id, action);
     if (!why) return false;
     this.notify(why, 'error');
     this.emit();

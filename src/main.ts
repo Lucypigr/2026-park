@@ -1,6 +1,8 @@
 import './ui/styles.css';
 import { Game } from './core/Game';
 import { FINANCE_KINDS } from './economy/Finance';
+import { DURABILITY_RULES } from './rides/rideConfig';
+import type { StaffKind } from './staff/staffConfig';
 import { SAVE_KEYS } from './save/SaveStore';
 import { WebGLUnavailableError } from './render/RenderSystem';
 import { showFatalError } from './ui/Hud';
@@ -154,8 +156,28 @@ function boot(): void {
           revenue: r.revenue,
           anim: r.anim,
           cycle: r.cycle,
+          durability: r.durability,
+          broken: r.broken,
+          maintRequested: r.maintRequested,
+          service: r.service ? { ...r.service } : null,
+          progress: rs.serviceProgress(r),
+          breakdowns: r.breakdowns,
+          maints: r.maints,
+          repairs: r.repairs,
+          upkeep: r.upkeep,
         }));
       },
+      /** M07-B 測試注入：直接設定耐久度（≤ 故障門檻時同時設為故障，等同讀取該狀態的存檔） */
+      setCondition: (id: number, durability: number) => {
+        const r = game.guests.rides.get(id);
+        if (!r) return false;
+        const broken = durability <= DURABILITY_RULES.brokenAt;
+        game.guests.rides.restoreCondition(id, { durability, broken, maintRequested: false, breakdowns: r.breakdowns, maints: r.maints, repairs: r.repairs, upkeep: r.upkeep });
+        return true;
+      },
+      requestMaintenance: (id: number, on = true) => game.guests.rides.requestMaintenance(id, on),
+      alerts: () => game.world.alerts.kinds(),
+      upkeep: () => game.ops.upkeepToday,
       setOpen: (id: number, open: boolean) => game.guests.setRideOpen(id, open),
       setPrice: (id: number, price: number) => game.ops.setRidePrice(id, price),
       today: (id: number) => game.ops.rideToday(id),
@@ -189,6 +211,65 @@ function boot(): void {
       setPrice: (id: number, price: number) => game.ops.setServicePrice(id, price),
       today: (id: number) => game.ops.serviceToday(id),
       rating: () => ({ rating: game.ops.rating, average: game.ops.parkSatisfaction, leaves: game.ops.todayLeaves, complaints: game.ops.complaints(5) }),
+    },
+    /** M07-A：員工與清潔（測試用；正式操作請經由員工管理面板） */
+    staff: {
+      list: () =>
+        [...game.guests.staff.all].map((m) => ({
+          id: m.id,
+          kind: m.kind,
+          roomId: m.roomId,
+          onDuty: m.onDuty,
+          state: m.state,
+          task: m.task ? { kind: m.task.kind, targetId: m.task.targetId, tile: m.task.tile, key: m.task.key } : null,
+          tile: m.tile,
+          x: m.x,
+          z: m.z,
+          stranded: m.stranded,
+          jobsToday: m.jobsToday,
+          jobsTotal: m.jobsTotal,
+        })),
+      hire: (roomId?: number, kind: StaffKind = 'janitor') => {
+        const r = game.guests.staff.hire(kind, roomId);
+        if (r.ok) game.saves.changed();
+        return r.ok ? { ok: true, id: r.staff!.id } : { ok: false, reason: r.reason };
+      },
+      fire: (id: number) => {
+        const r = game.guests.staff.fire(id);
+        if (r.ok) game.saves.changed();
+        return r;
+      },
+      hireBlocked: () => game.guests.staff.hireBlocked(),
+      manageable: () => game.guests.staff.manageable,
+      pendingTasks: () => game.guests.staff.pendingTasks,
+      wages: () => game.ops.wagesToday,
+      select: (id: number | null) => game.selectStaff(id),
+      selected: () => game.selectedStaffId,
+      screen: (id: number) => game.world.staff.screenPosition(id, game.render.canvas.getBoundingClientRect(), game.rig.camera),
+      drawn: () => game.world.staff.count,
+      panelOpen: () => game.staffPanel.isOpen,
+    },
+    cleaning: {
+      state: () => ({
+        litter: game.guests.cleaning.litterCount,
+        fullBins: game.guests.cleaning.fullBins,
+        bins: [...game.guests.cleaning.allBins].map((b) => ({ id: b.id, fill: b.fill, connected: b.connected, roadTile: b.roadTile })),
+        restrooms: [...game.guests.services.restrooms()].map((r) => ({ id: r.id, clean: r.clean, hold: r.cleanHold })),
+        detail: game.guests.cleanlinessDetail(),
+        today: game.ops.cleaningToday,
+        drawnLitter: game.world.litter.count,
+      }),
+      /** 在道路格放置垃圾（測試注入） */
+      drop: (x: number, z: number, n = 1) => {
+        let k = 0;
+        for (let i = 0; i < n; i++) if (game.guests.cleaning.drop(z * game.park.map.width + x)) k++;
+        return k;
+      },
+      setBinFill: (id: number, fill: number) => game.guests.cleaning.setFill(id, fill),
+      setRestroomClean: (id: number, v: number) => {
+        const s = game.guests.services.get(id);
+        if (s && s.spec.kind === 'restroom') s.clean = Math.max(0, Math.min(100, v));
+      },
     },
     /** M06-B：存檔（測試用；正式操作請經由主選單與存檔面板） */
     save: {

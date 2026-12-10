@@ -1,9 +1,9 @@
-import { needsPathAccess } from '../build/catalog';
+import { isVisitable } from '../build/catalog';
 import { accessTiles } from '../build/footprint';
 import type { ParkBuildings, Placement } from '../build/ParkBuildings';
 import type { TileCoord } from '../map/GridMap';
 import type { EntranceArea } from '../map/parkLayout';
-import { DEFAULT_RIDE_RULES, type RideRules } from '../rides/rideConfig';
+import { DEFAULT_RIDE_RULES, type RideRules, type ServiceWork } from '../rides/rideConfig';
 import { RideSystem, type ReleaseReason, type Ride } from '../rides/RideSystem';
 import { RIDE_STATES, SERVICE_STATES, type Guest, type GuestState, type WaitReason, type Waypoint } from './Guest';
 import { createRng, DEFAULT_GUEST_CONFIG, type GuestConfig, type Rng } from './guestConfig';
@@ -25,6 +25,9 @@ import {
 } from './needsConfig';
 import { ServiceSystem, type Service, type ServiceRelease } from '../services/ServiceSystem';
 import { DEFAULT_SERVICE_RULES, SERVICE_SPECS, type ServiceKind, type ServiceRules } from '../services/serviceConfig';
+import { CleaningSystem } from '../staff/CleaningSystem';
+import { StaffSystem } from '../staff/StaffSystem';
+import { CLEANING_RULES, STAFF_RULES, type CleaningRules, type StaffRules, type TaskKind } from '../staff/staffConfig';
 
 /** 入園規則（M05 正式營運）。未設定時為獨立測試場景：不收門票、不檢查價格。 */
 export interface AdmissionRules {
@@ -52,7 +55,13 @@ export type GuestEvent =
   | { type: 'ride-run'; placement: Placement; riders: number; capacity: number; cost: number }
   | { type: 'service'; guest: Guest; placement: Placement; kind: ServiceKind; price: number; cost: number }
   | { type: 'leave-service'; guest: Guest; placement: Placement; reason: ServiceRelease }
-  | { type: 'early-leave'; guest: Guest };
+  | { type: 'early-leave'; guest: Guest }
+  /** M07：垃圾產生（購買後）、投入垃圾桶、留在道路上 */
+  | { type: 'litter'; guest: Guest; action: 'generate' | 'bin' | 'drop' }
+  /** M07：員工完成一項清潔工作 */
+  | { type: 'staff-job'; staffId: number; task: TaskKind }
+  | { type: 'ride-breakdown'; placement: Placement }
+  | { type: 'ride-service'; placement: Placement; work: ServiceWork; cost: number; staffId: number };
 
 export type DespawnReason = 'left' | 'timeout' | 'blocked' | 'evacuated';
 
@@ -99,6 +108,13 @@ export class GuestManager {
   /** 景觀：每格周圍的景觀樹數量（建造變更後重新計算，不逐影格檢查） */
   private scenery: Uint8Array = new Uint8Array(0);
   private sceneryDirty = true;
+  /** M07：道路垃圾、垃圾桶與園區清潔度 */
+  readonly cleaning: CleaningSystem;
+  /** M07：員工（清潔人員）管理與自主工作 */
+  readonly staff: StaffSystem;
+  private walkableRev = -1;
+  private walkableN = 0;
+  private cleanCache = { at: -Infinity, score: 100 };
 
   constructor(
     buildings: ParkBuildings,
@@ -109,6 +125,8 @@ export class GuestManager {
     rideRules: RideRules = DEFAULT_RIDE_RULES,
     needs: NeedsConfig = DEFAULT_NEEDS_CONFIG,
     serviceRules: ServiceRules = DEFAULT_SERVICE_RULES,
+    cleaningRules: CleaningRules = CLEANING_RULES,
+    staffRules: StaffRules = STAFF_RULES,
   ) {
     this.buildings = buildings;
     this.graph = graph;
@@ -130,6 +148,8 @@ export class GuestManager {
         released: (g, r, reason, tile) => this.onRideRelease(g, r, reason, tile),
         paid: (g, r, amount) => this.emit({ type: 'fare', guest: g, placement: r.placement, amount }),
         runStarted: (r, riders, cost) => this.emit({ type: 'ride-run', placement: r.placement, riders, capacity: r.spec.capacity, cost }),
+        brokeDown: (r) => this.emit({ type: 'ride-breakdown', placement: r.placement }),
+        serviced: (r, work, cost, staffId) => this.emit({ type: 'ride-service', placement: r.placement, work, cost, staffId }),
       },
       buildings.wallet,
       rideRules,
@@ -139,23 +159,65 @@ export class GuestManager {
         isConnected: (p) => this.facilityReachable(p),
         isWalkableIndex: (i) => pf.isWalkableIndex(i),
         index: (x, z) => (pf.inBounds(x, z) ? pf.index(x, z) : -1),
-        served: (g, sv, price, cost) => this.onServed(g, sv, price, cost),
+        served: (g, sv, price, cost, clean) => this.onServed(g, sv, price, cost, clean),
         released: (g, sv, reason, tile) => this.onServiceRelease(g, sv, reason, tile),
       },
       buildings.wallet,
       serviceRules,
     );
     this.services.setAccepting(false);
-    // 設施內仍有遊客時禁止移動或拆除
+    this.cleaning = new CleaningSystem(
+      {
+        width: pf.width,
+        depth: graph.depth,
+        isWalkableIndex: (i) => pf.isWalkableIndex(i),
+        isConnected: (p) => this.facilityReachable(p),
+        walkableCount: () => this.walkableCount(),
+      },
+      cleaningRules,
+    );
+    this.staff = new StaffSystem(buildings, pf, this.cleaning, this.services, staffRules, this.rides);
+    this.staff.onJob((s, t) => this.emit({ type: 'staff-job', staffId: s.id, task: t.kind }));
+    // 設施內仍有遊客時禁止移動或拆除；有員工隸屬的休息室不得拆除
     buildings.setGuard((p) => this.lockReason(p.id));
+    buildings.setRemoveGuard((p) => this.staff.removeLockReason(p));
     this.rides.sync(buildings);
     this.services.sync(buildings);
+    this.cleaning.sync(buildings);
+  }
+
+  /** 可行走道路格數（依道路網版本快取） */
+  private walkableCount(): number {
+    if (this.walkableRev !== this.graph.revision) {
+      this.walkableRev = this.graph.revision;
+      let n = 0;
+      const total = this.pathfinder.width * this.graph.depth;
+      for (let i = 0; i < total; i++) if (this.pathfinder.isWalkableIndex(i)) n++;
+      this.walkableN = n;
+    }
+    return this.walkableN;
+  }
+
+  /** 園區清潔度（0–100，每模擬秒最多重新計算一次） */
+  get cleanliness(): number {
+    if (this.simTime - this.cleanCache.at >= 1 || this.simTime < this.cleanCache.at) {
+      this.cleanCache = { at: this.simTime, score: this.cleaning.cleanliness(this.services.restrooms()).score };
+    }
+    return this.cleanCache.score;
+  }
+
+  /** 園區清潔度明細（立即計算；UI 用） */
+  cleanlinessDetail(): ReturnType<CleaningSystem['cleanliness']> {
+    return this.cleaning.cleanliness(this.services.restrooms());
   }
 
   /** 設施內有遊客（排隊、登乘、搭乘、下乘中或剛離開仍站在設施邊緣）時，不可移動或拆除的原因 */
   lockReason(id: number): string | null {
     const p = this.buildings.get(id);
     if (!p) return null;
+    // M07-B：技師正在保養／維修（含等待乘客下乘）的設施不得移動或拆除
+    const ride = this.rides.get(id);
+    if (ride?.service) return `${p.def.name}正在${ride.service.work === 'repair' || ride.broken ? '維修' : '保養'}，完成前不能移動或拆除`;
     let n = this.rides.occupancy(id) + this.services.occupancy(id);
     for (const g of this.guests.values()) if (g.exitFrom === id && g.rideId === null && g.svcId === null) n++;
     if (n === 0) return null;
@@ -295,6 +357,9 @@ export class GuestManager {
     this.queued.clear();
     this.rides.clear();
     this.services.clear();
+    this.cleaning.clear();
+    this.staff.clear();
+    this.cleanCache = { at: -Infinity, score: 100 };
     this.spawningOn = false;
     this.services.setAccepting(false);
     this.spawnTimer = 0;
@@ -314,6 +379,10 @@ export class GuestManager {
     // 設施紀錄與連通（失去連通的設施讓尚未登乘者退出隊伍、取消服務）
     this.rides.sync(this.buildings);
     this.services.sync(this.buildings);
+    // M07：垃圾桶與道路垃圾（道路拆除時該格垃圾一併移除）、員工任務重新檢查
+    this.cleaning.sync(this.buildings);
+    this.staff.worldChanged();
+    this.cleanCache.at = -Infinity;
     this.sceneryDirty = true;
     for (const g of this.guests.values()) {
       // 正在走向的道路格被拆除：立即處理，絕不走進已拆除的道路
@@ -378,6 +447,8 @@ export class GuestManager {
       this.updateNeeds(g, dt);
       this.updateGuest(g, dt);
     }
+    // 員工（清潔人員）：與遊客同一模擬時間
+    this.staff.step(dt);
     if (this.guests.size !== this.lastCount) {
       this.lastCount = this.guests.size;
       for (const l of this.countListeners) l(this.lastCount);
@@ -468,6 +539,8 @@ export class GuestManager {
       svcTime: 0,
       inside: false,
       earlyLeave: false,
+      litter: 0,
+      litterDrop: 0,
     };
     // 四種基本需求：入園時的個體差異（固定種子亂數）
     const nc = this.needs;
@@ -575,6 +648,8 @@ export class GuestManager {
           g.tile = wp.tile;
           // 已從設施邊緣踏上道路
           g.exitFrom = null;
+          // M07：攜帶垃圾且附近沒有垃圾桶：走過幾格道路後留在地上
+          if (g.litter > 0 && g.litterDrop > 0 && --g.litterDrop === 0) this.dropLitter(g, wp.tile);
         }
         g.nextTile = -1;
         g.routeIndex++;
@@ -639,7 +714,7 @@ export class GuestManager {
       if (g.needs[k] < considerBelow(nc, k)) low.add(k);
       if (g.needs[k] < urgentBelow(nc, k)) urgent.add(k);
     }
-    const options: { p: Placement; tile: TileCoord; dir: number; w: number; need: NeedKey | null }[] = [];
+    const options: { p: Placement; tile: TileCoord; dir: number; w: number; need: NeedKey | null; clean: number }[] = [];
     /** 偏低需求的設施存在但無法使用的原因（價格過高或忙碌） */
     const blocked = new Map<NeedKey, 'price' | 'busy'>();
     let ridePrice: Placement | null = null;
@@ -690,7 +765,12 @@ export class GuestManager {
       if (!t || !this.pathfinder.canReach(from, t.tile)) continue;
       const dist = Math.abs(t.tile.x - from.x) + Math.abs(t.tile.z - from.z);
       w = (w / (1 + dist / nc.distanceScale)) * (1 - 0.5 * Math.min(1, crowd));
-      options.push({ p, tile: t.tile, dir: t.dir, w, need });
+      options.push({ p, tile: t.tile, dir: t.dir, w, need, clean: sv && sv.spec.kind === 'restroom' ? sv.clean : 100 });
+    }
+    // M07：嚴重髒污的廁所：有其他乾淨且可抵達的廁所時大幅降低選擇機率（沒有其他廁所時仍可使用）
+    const severe = this.cleaning.rules.restroomSevereBelow;
+    if (options.some((o) => o.need === 'bladder' && o.clean >= severe)) {
+      for (const o of options) if (o.need === 'bladder' && o.clean < severe) o.w *= this.cleaning.rules.severeRestroomWeight;
     }
     // 偏低的需求沒有可用設施：價格太高或找不到（有冷卻，不會因重複決策瞬間扣光）
     for (const k of low) {
@@ -734,6 +814,10 @@ export class GuestManager {
       this.choose(g);
       return;
     }
+    if (p.def.role === 'trash-bin') {
+      this.disposeAt(g, p);
+      return;
+    }
     if (this.rides.isRide(p)) {
       // 加入排隊；滿員、停止營運、未連通或金錢不足時重新選擇
       const why = this.rides.join(p.id, g);
@@ -751,7 +835,7 @@ export class GuestManager {
       // 商店／廁所／長椅：加入排隊或直接前往空位；停止營運、排隊已滿、金錢不足時重新選擇
       const why = this.services.join(p.id, g);
       if (why) {
-        if (why === 'full') g.avoid.set(p.id, this.simTime + this.services.rules.avoidCooldown);
+        if (why === 'full' || why === 'cleaning') g.avoid.set(p.id, this.simTime + this.services.rules.avoidCooldown);
         this.think(g);
         return;
       }
@@ -791,6 +875,8 @@ export class GuestManager {
     } else if (reason !== 'resume') {
       if (reason !== 'leave' && reason !== 'removed') g.avoid.set(r.id, this.simTime + this.rides.rules.avoidCooldown);
       if (reason === 'timeout') this.penalize(g, 'queue', this.needs.queueGiveUpPenalty, 'queue-giveup', '排隊時間太久，不排了');
+      else if (reason === 'broken') this.think_(g, `broken:${r.id}`, `${r.placement.def.name}故障了，改去別的地方`, 'bad');
+      else if (reason === 'maintenance') this.think_(g, `maint:${r.id}`, `${r.placement.def.name}正在保養，等等再來`, 'info');
       this.emit({ type: 'leave-ride', guest: g, placement: r.placement, reason });
     }
     g.exitFrom = r.id;
@@ -813,14 +899,72 @@ export class GuestManager {
   }
 
   /** 服務完成（已付款）：恢復需求、增加滿意度 */
-  private onServed(g: Guest, sv: Service, price: number, cost: number): void {
+  private onServed(g: Guest, sv: Service, price: number, cost: number, cleanBefore: number): void {
     const spec = sv.spec;
     g.needs[spec.need] = clamp100(g.needs[spec.need] + spec.restore);
     g.servicesUsed++;
     g.mood.lowSince[spec.need] = -1;
     this.adjust(g, this.needs.serviceSatisfaction, 'service');
     this.think_(g, `served:${spec.kind}:${spec.need}`, spec.thought, 'good', 0);
+    const cr = this.cleaning.rules;
+    // M07：髒污的廁所降低滿意度（有冷卻）
+    if (spec.kind === 'restroom' && cleanBefore < cr.restroomTaskBelow) {
+      const severe = cleanBefore < cr.restroomSevereBelow;
+      this.penalize(g, 'dirty-restroom', severe ? cr.severeRestroomPenalty : cr.dirtyRestroomPenalty, 'dirty-restroom', '廁所太髒了');
+    }
+    // M07：成功購買漢堡或飲料後，可能產生一單位垃圾（每筆購買只判斷一次；固定種子亂數）
+    if (spec.kind === 'food' && g.litter === 0 && this.rng() < cr.litterChance) {
+      g.litter = 1;
+      g.litterDrop = 0;
+      this.emit({ type: 'litter', guest: g, action: 'generate' });
+    }
     this.emit({ type: 'service', guest: g, placement: sv.placement, kind: spec.kind, price, cost });
+  }
+
+  /** M07：離開商店後處理垃圾：附近（道路步數內）有未滿的垃圾桶就走過去，否則走幾格後留在道路上 */
+  private disposeLitter(g: Guest): boolean {
+    if (g.litter <= 0 || g.litterDrop > 0) return false;
+    const cr = this.cleaning.rules;
+    const bin = this.spawningOn ? this.cleaning.findBin(g.tile) : null;
+    if (bin) {
+      const t = this.pathfinder.coord(bin.roadTile);
+      g.targetId = bin.id;
+      g.targetTile = t;
+      const a = accessTiles(bin.placement.def, bin.placement.x, bin.placement.z, bin.placement.rot).find((x) => x.kind === 'entrance');
+      g.faceDir = ((a?.dir ?? 0) + 2) % 4;
+      if (this.routeTo(g, bin.roadTile)) {
+        this.setState(g, 'walking');
+        return true;
+      }
+    }
+    g.litterDrop = cr.dropAfterMin + Math.floor(this.rng() * (cr.dropAfterMax - cr.dropAfterMin + 1));
+    return false;
+  }
+
+  /** 抵達垃圾桶：未滿時投入，已滿時留在道路上，然後繼續決策 */
+  private disposeAt(g: Guest, p: Placement): void {
+    if (g.litter > 0) {
+      if (this.cleaning.deposit(p.id)) {
+        g.litter = 0;
+        g.litterDrop = 0;
+        this.emit({ type: 'litter', guest: g, action: 'bin' });
+      } else {
+        this.think_(g, 'bin-full-drop', '垃圾桶滿了', 'bad');
+        this.dropLitter(g, g.tile);
+      }
+    }
+    g.targetId = null;
+    g.targetTile = null;
+    if (!this.spawningOn) this.leave(g);
+    else this.think(g);
+  }
+
+  /** 把垃圾留在道路格上（道路以外不放置；超過上限時直接消失） */
+  private dropLitter(g: Guest, tile: number): void {
+    if (g.litter <= 0) return;
+    g.litter = 0;
+    g.litterDrop = 0;
+    if (this.cleaning.drop(tile)) this.emit({ type: 'litter', guest: g, action: 'drop' });
   }
 
   /** ServiceSystem 交回遊客（完成、逾時、取消）：回到入口道路格後繼續決策或離園 */
@@ -844,6 +988,9 @@ export class GuestManager {
       this.wait(g, 'stranded', done ? 'leave' : 'visit');
       return;
     }
+    // M07：攜帶垃圾：先找附近的垃圾桶（閉園時直接帶著離開，途中可能留在地上）
+    if (g.litter > 0 && reason === 'done' && !done && this.disposeLitter(g)) return;
+    if (g.litter > 0 && g.litterDrop === 0) g.litterDrop = this.cleaning.rules.dropAfterMin;
     if (done) this.leave(g);
     else this.think(g);
   }
@@ -904,6 +1051,19 @@ export class GuestManager {
       this.think_(g, 'stranded', '道路不通，走不了', 'bad', nc.penaltyCooldown);
     } else if (g.state === 'queuing' && g.queueTime >= nc.queueLongAfter) {
       this.penalize(g, 'queue', nc.queuePenalty, 'queue-long', '排隊時間太久');
+    }
+    // M07：環境清潔（道路上的遊客）：附近垃圾多、垃圾桶已滿時扣分（有冷卻）；乾淨的園區有好心情
+    if (g.state === 'walking' || g.state === 'leaving' || g.state === 'choosing' || g.state === 'visiting') {
+      const cr = this.cleaning.rules;
+      const tx = Math.floor(g.x);
+      const tz = Math.floor(g.z);
+      const near = this.cleaning.litterAround(tx, tz, cr.litterRadius);
+      if (near >= cr.litterNoticeAt) this.penalize(g, 'litter', cr.litterPenalty, 'litter', '地上好多垃圾');
+      else if (near === 0 && g.state === 'walking' && (m.cooldown['t:clean'] ?? -Infinity) <= this.simTime && this.cleanliness >= cr.cleanAbove) {
+        this.think_(g, 'clean', '這裡很乾淨', 'good', cr.cleanCooldown);
+        this.adjust(g, cr.cleanBonus, 'clean');
+      }
+      if (this.cleaning.fullBinNear(tx, tz, cr.fullBinRadius)) this.penalize(g, 'bin-full', cr.fullBinPenalty, 'bin-full', '垃圾桶滿了');
     }
     // 景觀：周圍景觀樹提供少量滿意度（棵數與每位遊客累計皆有上限）
     if (m.scenery < nc.sceneryCap && g.satisfaction < 100) {
@@ -1176,7 +1336,7 @@ export class GuestManager {
   /** 可參觀的設施（有入口、需要道路連接者：遊樂設施、餐飲、廁所、長椅） */
   private visitables(): Placement[] {
     const out: Placement[] = [];
-    for (const p of this.buildings.all) if (needsPathAccess(p.def)) out.push(p);
+    for (const p of this.buildings.all) if (isVisitable(p.def)) out.push(p);
     return out;
   }
 

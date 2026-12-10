@@ -5,7 +5,7 @@ import { footprintCells, pathLine, type Rotation } from './footprint';
 
 /** 資金變動的用途（財務紀錄用；M05 由 Finance 寫入交易紀錄） */
 export interface WalletMemo {
-  readonly kind: 'ticket' | 'ride-fare' | 'ride-cost' | 'maintenance' | 'build' | 'refund' | 'food-sale' | 'food-cost';
+  readonly kind: 'ticket' | 'ride-fare' | 'ride-cost' | 'maintenance' | 'build' | 'refund' | 'food-sale' | 'food-cost' | 'staff-wage' | 'mechanic-wage' | 'ride-maint' | 'ride-repair';
   readonly guestId?: number;
   readonly facilityId?: number;
 }
@@ -77,6 +77,7 @@ export class ParkBuildings {
   /** 資金（建造扣款、拆除退款；M04 起設施搭乘收入也存入此處） */
   readonly wallet: Wallet;
   private guard: ((p: Placement) => string | null) | null = null;
+  private removeGuard: ((p: Placement) => string | null) | null = null;
   private readonly occupant: Int32Array;
   private readonly placements = new Map<number, Placement>();
   private readonly listeners = new Set<(e: BuildEvent) => void>();
@@ -143,10 +144,18 @@ export class ParkBuildings {
     this.guard = fn;
   }
 
-  /** 目前禁止移動／拆除的原因（null＝允許） */
-  lockReason(id: number): string | null {
+  /** M07：只限制拆除的條件（例如員工休息室仍有員工隸屬）；移動不受影響 */
+  setRemoveGuard(fn: ((p: Placement) => string | null) | null): void {
+    this.removeGuard = fn;
+  }
+
+  /** 目前禁止移動（action＝move）或拆除（action＝remove）的原因（null＝允許） */
+  lockReason(id: number, action: 'move' | 'remove' = 'move'): string | null {
     const p = this.placements.get(id);
-    return p && this.guard ? this.guard(p) : null;
+    if (!p) return null;
+    const why = this.guard ? this.guard(p) : null;
+    if (why || action === 'move') return why;
+    return this.removeGuard ? this.removeGuard(p) : null;
   }
 
   /** 驗證放置（ignoreId：移動時忽略自身占地） */
@@ -223,7 +232,7 @@ export class ParkBuildings {
   remove(id: number): { ok: boolean; refund: number; reason?: string } {
     const p = this.placements.get(id);
     if (!p) return { ok: false, refund: 0 };
-    const locked = this.lockReason(id);
+    const locked = this.lockReason(id, 'remove');
     if (locked) return { ok: false, refund: 0, reason: locked };
     this.placements.delete(id);
     this.writeCells(footprintCells(p.def, p.x, p.z, p.rot), 0);

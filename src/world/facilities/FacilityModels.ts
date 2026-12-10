@@ -469,6 +469,56 @@ function parkTree(c: Ctx): void {
   c.group.add(canopy);
 }
 
+
+// —— 垃圾桶（1×1）：入口（投入口）朝南，滿載時由 LitterView 疊加溢出垃圾 ——
+function trashBin(c: Ctx): void {
+  const { b, fm, lib } = c;
+  cyl(b, lib.curbStone, 0.24, 0.25, 0.04, 0, 0.02, -0.05, 24);
+  // 墨綠鑄鐵桶身＋黃銅箍
+  cyl(b, fm.binGreen, 0.15, 0.13, 0.36, 0, 0.22, -0.05, 22);
+  for (const y of [0.1, 0.34]) cyl(b, lib.brass, 0.155, 0.155, 0.015, 0, y, -0.05, 22, true);
+  // 圓頂桶蓋與前方投入口
+  const dome = new THREE.SphereGeometry(0.16, 20, 8, 0, Math.PI * 2, 0, Math.PI / 2);
+  b.addAt(dome, fm.binGreen, 0, 0.4, -0.05, 0, 1, 0.45, 1);
+  dome.dispose();
+  box(b, lib.ironPaint, 0.12, 0.05, 0.02, 0, 0.36, 0.09, { r: 0.008 });
+  cyl(b, lib.brass, 0.022, 0.022, 0.03, 0, 0.48, -0.05, 10);
+}
+
+// —— 員工休息室（2×2）：入口在左前方（本地格 0,1 朝南） ——
+function staffRoom(c: Ctx): void {
+  const { b, fm, lib } = c;
+  plinth(c, 1.85, 1.85);
+  box(b, lib.plaster, 1.5, 0.7, 1.1, 0.05, 0.43, -0.2, { r: 0.03 });
+  box(b, lib.curbStone, 1.56, 0.06, 1.16, 0.05, 0.11, -0.2, { r: 0.02 });
+  // 單斜屋頂（往後傾）
+  box(b, lib.roofGreen, 1.7, 0.06, 1.35, 0.05, 0.86, -0.2, { r: 0.02, rotX: -0.16 });
+  // 門（左前）、門牌、窗（右前）
+  const door = new THREE.PlaneGeometry(0.3, 0.5);
+  b.addAt(door, fm.woodBench, -0.45, 0.33, 0.351);
+  door.dispose();
+  box(b, fm.paintNavy, 0.28, 0.08, 0.015, -0.45, 0.66, 0.355, { r: 0.006 });
+  const win = new THREE.PlaneGeometry(0.42, 0.24);
+  b.addAt(win, lib.glass, 0.35, 0.5, 0.351);
+  win.dispose();
+  box(b, fm.woodBench, 0.48, 0.03, 0.04, 0.35, 0.36, 0.37, { r: 0.006 });
+  // 門口小雨遮
+  box(b, fm.paintNavy, 0.46, 0.025, 0.24, -0.45, 0.66, 0.47, { rotX: 0.25 });
+  // 清潔推車（右前）
+  box(b, fm.paintMustard, 0.34, 0.2, 0.2, 0.45, 0.2, 0.62, { r: 0.02 });
+  cyl(b, fm.binGreen, 0.07, 0.07, 0.16, 0.37, 0.38, 0.62, 14);
+  for (const dx of [0.32, 0.58]) {
+    const w = new THREE.CylinderGeometry(0.04, 0.04, 0.02, 12);
+    w.rotateZ(Math.PI / 2);
+    b.addAt(w, lib.ironPaint, dx, 0.06, 0.73);
+    w.dispose();
+  }
+  beam(b, lib.ironPaint, { x: 0.62, y: 0.25, z: 0.62 }, { x: 0.68, y: 0.52, z: 0.62 }, 0.01, 6);
+  // 靠牆掃帚
+  beam(b, fm.woodBench, { x: 0.82, y: 0.08, z: 0.4 }, { x: 0.72, y: 0.7, z: 0.36 }, 0.012, 6);
+  box(b, fm.paintMustard, 0.14, 0.08, 0.04, 0.83, 0.1, 0.4, { r: 0.01 });
+}
+
 const BUILDERS: Record<string, (c: Ctx) => void> = {
   carousel,
   'ferris-wheel': ferrisWheel,
@@ -478,6 +528,8 @@ const BUILDERS: Record<string, (c: Ctx) => void> = {
   restroom,
   bench,
   'park-tree': parkTree,
+  'trash-bin': trashBin,
+  'staff-room': staffRoom,
 };
 
 export interface FacilityPrototype {

@@ -11,6 +11,7 @@ const ICONS = {
   perf: `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 20h18M6 16v-4M10.5 16V8M15 16v-6M19.5 16V5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>`,
   help: `<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M9.5 9.5a2.5 2.5 0 1 1 3.4 2.3c-.6.3-.9.8-.9 1.5v.4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/><circle cx="12" cy="16.8" r="1" fill="currentColor"/></svg>`,
   ops: `<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="5" width="17" height="14" rx="2" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M7 15l3-3.5 2.5 2 4.5-5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>`,
+  staff: `<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="7.5" r="3" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M3.5 19c.6-3.4 2.8-5.3 5.5-5.3s4.9 1.9 5.5 5.3" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/><path d="M19.5 4.5 16 15.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/><path d="M14 15.5h4.5l-1 4h-4.2z" fill="currentColor"/></svg>`,
   pause: `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.5v13M16 5.5v13" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"/></svg>`,
   guests: `<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="6.5" r="2.6" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M4.5 20v-5.2a4.5 4.5 0 0 1 9 0V20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/><circle cx="16.8" cy="8.5" r="2.1" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M15.6 13.2a3.7 3.7 0 0 1 4.9 3.5V20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>`,
   save: `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4h11l3 3v12a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/><path d="M8 4v5h7V4M8 20v-6h8v6" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>`,
@@ -36,6 +37,8 @@ export interface HudActions {
   showReport(): void;
   /** 存檔面板（手動存檔、匯出、返回主選單） */
   openSave(): void;
+  /** M07-A：員工管理面板 */
+  openStaff(): void;
 }
 
 /** 頂部狀態列的時間資訊 */
@@ -76,6 +79,7 @@ export class Hud {
   private readonly perfBtn: HTMLButtonElement;
   private readonly helpBtn: HTMLButtonElement;
   private readonly opsBtn: HTMLButtonElement;
+  private readonly staffBtn: HTMLButtonElement;
   private readonly saveBtn: HTMLButtonElement;
   private readonly qualityBtns: Record<Quality, HTMLButtonElement>;
 
@@ -145,6 +149,10 @@ export class Hud {
     const resetBtn = btn(ICONS.reset, '重置視角', '回到預設視角');
     this.opsBtn = btn(ICONS.ops, '營運', '營運面板：門票、今日收支、財務紀錄與每日報表');
     this.opsBtn.classList.add('ops-btn');
+    this.staffBtn = btn(ICONS.staff, '員工', '員工管理：聘僱、解僱與分配清潔人員');
+    this.staffBtn.classList.add('staff-btn');
+    this.staffBtn.setAttribute('aria-label', '員工管理');
+    this.staffBtn.dataset.action = 'open-staff';
     const qualityGroup = el('div', 'quality-group');
     qualityGroup.setAttribute('role', 'group');
     qualityGroup.setAttribute('aria-label', '畫質');
@@ -175,6 +183,7 @@ export class Hud {
     this.perfBtn.addEventListener('click', () => settings.set('showPerf', !settings.value.showPerf));
     resetBtn.addEventListener('click', () => actions.resetView());
     this.opsBtn.addEventListener('click', () => actions.openOps());
+    this.staffBtn.addEventListener('click', () => actions.openStaff());
     this.helpBtn.addEventListener('click', () => this.toggleHelp());
 
     // —— 效能面板 ——

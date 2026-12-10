@@ -8,7 +8,7 @@
 - 必須維持純靜態網站：不依賴 localhost、後端 API 或絕對根路徑資源。資源一律透過 Vite 匯入或 `public/` + `import.meta.env.BASE_URL`。
 - 美術：寫實微縮模型風，**不採用 Low Poly**。自然低飽和色彩、平滑曲面、柔和日光陰影，避免強烈景深與過度後製。
 - 外部素材必須確認授權並記錄於 `README.md` 的「素材與授權」。目前所有模型與貼圖皆為程式生成。
-- 只實作當前里程碑範圍，不提前實作後續系統（員工與薪資、清潔與垃圾、故障與維修、補貨、聲望與解鎖、貸款、升級與研究、土地擴建、離線收益…）。
+- 只實作當前里程碑範圍，不提前實作後續系統（M07 已完成清潔人員、維修技師、設施耐久度／故障／保養；班表／疲勞、補貨、聲望成長與解鎖、貸款、設施升級、外觀更換、研究、土地擴建、遊客數量擴充、離線收益…皆未實作，屬 M08 以後）。
 - 不執行未授權的破壞性 Git 操作。
 
 ## 架構（src/）
@@ -18,17 +18,18 @@
 | `map/` | 格線地圖資料（`GridMap`）與初始園區配置（`parkLayout`）。**與渲染完全分離**，未來建造／道路／尋路的基礎 |
 | `build/` | 建造系統（**不依賴 Three.js**）：`catalog`（集中的建造資料表：id、名稱、分類、價格、占地、模型 key、入口／出口）、`footprint`（占地、90° 旋轉、入口方向、L 形道路）、`ParkBuildings`（占用格、放置／移動／拆除驗證、扣款與 50% 退款）、`RoadNetwork`（由入口 BFS 的四方向道路連通，供 M03 尋路使用）、`BuildController`（選擇 → 預覽 → 旋轉 → 確認的互動狀態機） |
 | `guests/` | 遊客系統（**不依賴 Three.js**）：`guestConfig`（集中數值）、`needsConfig`（M06 需求、決策、滿意度、景觀與想法數值）、`Guest`（遊客資料、需求、滿意度、想法與狀態）、`Pathfinder`（以 `RoadNetwork` 可行走格做四方向 A\*、連通區塊、路徑快取，依 `revision` 失效）、`GuestManager`（生成、狀態機、需求衰減與每秒評估、依需求選擇設施、滿意度與提早離園、景觀格線、固定步長移動、建造變更後的分批路徑檢查與重算、等待／超時、事件） |
-| `rides/` | 設施營運（**不依賴 Three.js**）：`rideConfig`（集中數值：容量、運轉時間、排隊上限、預設票價、每輪營運成本、登乘／逾時規則）、`rideGeometry`（排隊線、登乘／下乘路線、座位公式，模型與模擬共用）、`RideSystem`（停止營運／等待／登乘／運轉／下乘狀態機、FIFO 排隊、排隊時鎖定票價、登乘時付款、開始運轉時扣營運成本、設施內遊客移動、交回道路） |
+| `rides/` | 設施營運（**不依賴 Three.js**）：`rideConfig`（集中數值：容量、運轉時間、排隊上限、預設票價、每輪營運成本、登乘／逾時規則；M07-B 每輪磨損、保養費、維修費、`DURABILITY_RULES` 狀態門檻與工作秒數）、`rideGeometry`（排隊線、登乘／下乘路線、座位公式，模型與模擬共用）、`RideSystem`（停止營運／等待／登乘／運轉／下乘狀態機、FIFO 排隊、排隊時鎖定票價、登乘時付款、開始運轉時扣營運成本、設施內遊客移動、交回道路；M07-B 耐久度、每輪結束時磨損、故障、保養需求、技師工作 `beginService`／`tickService`／`endService`） |
 | `services/` | 商店與服務設施（**不依賴 Three.js**）：`serviceConfig`（集中數值：售價、商品成本、恢復量、服務秒數、容量、排隊上限）、`ServiceSystem`（漢堡店／飲料店／公共廁所／長椅的 FIFO 排隊、服務位置與座位、排隊時鎖價、完成時一次收入＋一次商品成本、停止營運／斷路／拆除／閉園的取消與交回道路） |
+| `staff/` | M07 員工（清潔人員、維修技師）與清潔（**不依賴 Three.js**）：`staffConfig`（集中數值：各職業薪資與速度、職業可接的任務 `KIND_TASKS`、休息室容量、人數上限、工作秒數、垃圾機率、垃圾桶容量與搜尋步數、廁所清潔度門檻、園區清潔度權重、遊客扣分）、`CleaningSystem`（地面垃圾〔每件獨立資料、同格索引〕、垃圾桶使用量與道路格、經道路 BFS 找垃圾桶、園區清潔度）、`StaffSystem`（聘僱／解僱／休息室分配、出勤與下班、依職業的任務清單與優先序、任務占用、BFS 選工作＋A\* 路線、狀態機、道路變更後釋放／重算；維修技師的設施任務 `ride:id`） |
 | `economy/` | 經濟與每日營運（**不依賴 Three.js**）：`economyConfig`（集中數值：營業時間、1× 360 秒、速度、門票、價格範圍、維護費、接受程度、清場逾時、保留天數）、`pricing`（價格接受模型）、`Finance`（實作 `Wallet`：唯一餘額仍在 `GameState`，所有資金變動在此記帳）、`ParkOps`（`GameClock`、準備中／營業中／閉園清場／結算、固定步長 × 速度推進、每日報表與設施／商店日統計、園區評價與主要不滿、最近 7 日） |
-| `save/` | 存檔（**不依賴 Three.js**）：`saveFormat`（存檔格式 v1、完整驗證、版本遷移 `MIGRATIONS`、新遊戲資料）、`SaveStore`（localStorage 主存檔＋備份、寫入前驗證與寫入後讀回、容量不足／儲存受限、多分頁衝突 saveId、匯入匯出）、`parkSave`（`capturePark`／`applyPark`：擷取與還原，不扣款、不重複結算）。流程與介面在 `core/SaveFlow.ts`（主選單、存檔面板、對話框、自動存檔檢查點） |
+| `save/` | 存檔（**不依賴 Three.js**）：`saveFormat`（存檔格式 v3、完整驗證、版本遷移 `MIGRATIONS`、新遊戲資料）、`SaveStore`（localStorage 主存檔＋備份、寫入前驗證與寫入後讀回、容量不足／儲存受限、多分頁衝突 saveId、匯入匯出）、`parkSave`（`capturePark`／`applyPark`：擷取與還原，不扣款、不重複結算）。流程與介面在 `core/SaveFlow.ts`（主選單、存檔面板、對話框、自動存檔檢查點） |
 | `camera/CameraRig.ts` | 正交斜俯視鏡頭：焦點、偏航、俯角、縮放與限制；地面射線 |
 | `input/InputController.ts` | Pointer Events 統一處理滑鼠／觸控／鍵盤，區分點擊、拖曳、雙指手勢 |
 | `render/` | WebGLRenderer、光照、畫質設定、效能統計 |
-| `world/` | 所有可見模型（地形、圍籬、入口、景觀、格線、地格高亮）。可整體替換，邏輯不得依賴。`world/facilities/` 為設施模型（以 catalog 的 `model` key 對應），`BuildingsView` 負責同步已建造物件、道路、預覽與未連接警告；`GuestsView` 以共用 InstancedMesh 繪製遊客與選取光圈（搭乘時依 `RidePoses` 就座；長椅使用者坐下、廁所內使用者不繪製）；`facilities/RideAnimator` 依模擬的動畫值轉動設施可動部件（轉盤、輪體與吊廂、船體） |
+| `world/` | 所有可見模型（地形、圍籬、入口、景觀、格線、地格高亮）。可整體替換，邏輯不得依賴。`world/facilities/` 為設施模型（以 catalog 的 `model` key 對應），`BuildingsView` 負責同步已建造物件、道路、預覽與未連接警告；`GuestsView` 以共用 InstancedMesh 繪製遊客與選取光圈（搭乘時依 `RidePoses` 就座；長椅使用者坐下、廁所內使用者不繪製；`style: 'janitor'` 另一個實例繪製清潔人員：制服、工作帽、掃帚與掃地動作）；`style: 'janitor'` 的同一實例也繪製維修技師（`kind: 'mechanic'`：橘色上衣、深藍褲與帽、紅色工具箱）；`RideAlertView` 以程式生成的 sprite 顯示故障（紅色三角驚嘆號）與保養／維修中（琥珀色扳手）圖示；`LitterView` 以單一 InstancedMesh 繪製地面垃圾（每格最多 5 件）與垃圾桶溢出，只在 `CleaningSystem.revision` 改變時重建；`facilities/RideAnimator` 依模擬的動畫值轉動設施可動部件（轉盤、輪體與吊廂、船體） |
 | `art/` | 程式生成貼圖、共用材質庫、雜訊工具 |
 | `state/` | 遊戲狀態（唯一資金餘額、營業日、園內遊客）與介面設定 |
-| `ui/` | 繁體中文 HUD（狀態列＋時間控制）、建造選單（`BuildUi`：分類列、項目清單、情境列、設施票價、商店售價與服務設施面板、遊客需求量條與想法、提示）、`OpsPanel`（營運：門票、今日收支、園區評價與滿意度、財務紀錄、每日報表與趨勢圖）、`PriceStepper` 與樣式 |
+| `ui/` | 繁體中文 HUD（狀態列＋時間控制）、`StaffPanel`（員工管理）、建造選單（`BuildUi`：分類列、項目清單、情境列、設施票價、商店售價與服務設施面板、遊客需求量條與想法、提示）、`OpsPanel`（營運：門票、今日收支、園區評價與滿意度、財務紀錄、每日報表與趨勢圖）、`PriceStepper` 與樣式 |
 
 座標慣例：地格 `(x, z)`，x 向東（+X）、z 向南（+Z），(0,0) 為西北角；1 格 = 1 世界單位（約 3 公尺）；地面 y = 0；入口位於南側邊緣中央（x 14–17、z 30–31），入口前一排（z 29）為入口通道，只能鋪道路。
 旋轉 `rot` 0–3 為由上往下看順時針 90°；方向 N0 E1 S2 W3；設施資料以 rot 0（入口朝南）定義，模型 `rotation.y = -rot·π/2`。
@@ -41,11 +42,14 @@
 - UI 事件不得傳到場景：場景輸入只掛在 canvas，HUD 只有 `.panel` 接收事件。
 - 時間與模擬只由 `ParkOps.advance(現實秒數)` 推進：固定步長 1/30 秒 × 速度倍率（0／1／2／4），每影格最多計入 0.5 現實秒（不追趕、無離線收益）；渲染只讀資料並以 `ops.alpha` 內插（`GuestsView` 以共用 InstancedMesh 繪製，可整體替換）。遊客只能走 `RoadNetwork.isWalkable` 的道路格；建造／移動／拆除後呼叫 `GuestManager.worldChanged()`，不得每幀為每位遊客重算路徑。
 - 正式營運由 `ParkOps` 控制生成（`GuestManager.setSpawning`）與入園規則（`setAdmission`：門票、價格接受程度）。未設定入園規則的 `GuestManager`（單元測試的獨立場景）不收門票、不檢查價格，不得用於正式資金。
-- 所有資金變動經由 `Finance`（`Wallet`）：建造 `spend`（不足拒絕）、收入 `credit`、營運支出 `charge`（可為負數），並帶 `WalletMemo`（類型、遊客、設施）。門票在入園時、票價在登乘確認時（同一輪一次，使用排隊時鎖定的價格）、營運成本在實際開始運轉時、商店售價與商品成本在完成購買時（使用排隊時鎖定的售價）、維護費在結算時各收一次；金額 0 不記錄。營業收入＝門票＋設施收入＋餐飲收入；營業成本＝設施營運成本＋維護費＋餐飲商品成本。結算後的交易歸入下一日，報表不再變動。
+- 所有資金變動經由 `Finance`（`Wallet`）：建造 `spend`（不足拒絕）、收入 `credit`、營運支出 `charge`（可為負數），並帶 `WalletMemo`（類型、遊客、設施）。門票在入園時、票價在登乘確認時（同一輪一次，使用排隊時鎖定的價格）、營運成本在實際開始運轉時、商店售價與商品成本在完成購買時（使用排隊時鎖定的售價）、維護費在結算時各收一次；金額 0 不記錄。員工薪資在結算時依開園時固定的名單收一次（清潔人員 `staff-wage`、維修技師 `mechanic-wage`；`ParkOps.wagesPaidDay` 防止重複；讀檔、下一日、結算畫面不重扣）。設施保養費 `ride-maint`／故障維修費 `ride-repair` 在技師完成工作時收一次（取消或未完成不收）。營業收入＝門票＋設施收入＋餐飲收入；營業成本＝設施營運成本＋維護費＋餐飲商品成本＋員工薪資（兩種職業）＋設施保養費＋故障維修費。結算後的交易歸入下一日，報表不再變動。
 - 設施營運只由 `RideSystem` 推進（與遊客同一固定步長）：動畫只讀 `anim／prevAnim` 插值，模型可動部件需與 `rideGeometry` 的座位公式一致。設施內有遊客時 `ParkBuildings` 的 guard 會阻止移動／拆除。
 - 商店／廁所／長椅只由 `ServiceSystem` 推進（與遊客同一固定步長）；需求只依模擬時間變化，決策每 `evalInterval` 秒一次或在抵達／離開設施時，不得每幀搜尋目的地。滿意度扣分一律經 `GuestManager.penalize`（冷卻）或 `adjust`，並記錄原因供報表統計。
+- 設施耐久度只在每輪運轉結束時依 `wear` 扣減（無隨機）；≤ `brokenAt` 時故障：不接受排隊與登乘、未付款的排隊遊客離開、已付款乘客完成本輪；故障只由維修技師修復（切換開放、閉園、下一日、移動都不會解除），玩家的開放設定（`open`）與實際可營運（`accepting`）分開。技師抵達後 `beginService` 暫停登乘，乘客下乘後才開始計時；維修中由 `GuestManager.lockReason` 阻止移動／拆除。技師任務優先序：故障 1 → 玩家安排保養 2 → 耐久度 ≤ `recommendAt` 3。
+- 清潔人員與維修技師只由 `StaffSystem` 推進（`GuestManager.step` 最後，同一固定步長）：員工只走可行走道路格；選工作以 BFS 道路距離（每 `decideInterval` 秒或完成／失效時，不逐幀）、路線以 A\*；任務鍵（`restroom:id`／`bin:id`／`litter:id`／`ride:id`）同時只能由一人占用；清潔人員只接清潔任務、維修技師只接設施任務（`KIND_TASKS`），完成或失效（目標消失、道路拆除）時釋放。聘僱／解僱／分配只在準備中與結算（`manageable`）。有員工隸屬的休息室由 `ParkBuildings.setRemoveGuard` 阻止拆除。
+- 垃圾只在購買餐飲成功時依 GuestManager 亂數產生（每次購買最多 1 件），地面垃圾只能在可行走道路格（`CleaningSystem.sync` 在道路拆除時移除該格垃圾）。廁所清潔時以 `ServiceSystem.setCleanHold` 暫停新遊客，現有使用者與隊伍清空後才開始工作（有逾時防呆）。
 - 情境列與營運面板以內容 key 判斷是否重建 DOM（`detail()`、`thoughts()`、`setActions()`），定期刷新不得替換按鈕。
-- 存檔只在安全時點（`ParkOps.safeToSave`：準備中或結算、園內沒有遊客）；只保存純資料，不保存遊客、隊伍、運轉狀態、Three.js 物件、DOM 或快取。新增需要延續的遊戲資料時：加到 `saveFormat` 的型別與驗證、`capturePark`／`applyPark`、各系統的 `snapshot()`／`restore()`，並升級 `SAVE_VERSION` 與 `MIGRATIONS`（舊存檔須可遷移）。讀檔一律先 `parseSave` 完整驗證再 `applyPark`，驗證失敗不得變更狀態。
+- 存檔只在安全時點（`ParkOps.safeToSave`：準備中或結算、園內沒有遊客）；只保存純資料，不保存遊客、隊伍、運轉狀態、Three.js 物件、DOM 或快取。新增需要延續的遊戲資料時：加到 `saveFormat` 的型別與驗證、`capturePark`／`applyPark`、各系統的 `snapshot()`／`restore()`，並升級 `SAVE_VERSION` 與 `MIGRATIONS`（舊存檔須可遷移）。目前為 v3（M07-B）：`MIGRATIONS[1]` 把 v0.1.0 存檔升級為 v2（無員工／垃圾、廁所清潔度 100、新統計 0、`wagesPaidDay`＝`settledDay`）；`MIGRATIONS[2]` 把 v2（M07-A）升級為 v3（設施耐久度 100、未故障、未安排保養、保養／維修統計與新財務類型 0、報表補上技師與保養欄位），只補缺少的欄位。`tests/fixtures/` 的舊版本真實存檔不可修改，遷移變更必須通過 `tests/unit/staff.test.ts` 與 `tests/unit/maintenance.test.ts`。設施保存耐久度、故障、是否安排保養與累計次數／費用，不保存進行中的保養／維修（讀檔後技師重新前往，未完成不收費）。員工只保存編號、類型、休息室與工作數，不保存位置、路線或任務占用。讀檔一律先 `parseSave` 完整驗證再 `applyPark`，驗證失敗不得變更狀態。
 - 自動存檔檢查點：新遊戲、開園前（`SaveFlow.beforeOpen`，失敗需玩家確認）、結算後、下一日、準備中／結算時的建造與價格／開放設定變更（`SaveFlow.changed()`，延遲合併）。新增會改變存檔內容的操作時呼叫 `saves.changed()`。存檔 key 必須為專案專屬（`tiny-park-tycoon/2026-park:save:*`），不得自動覆寫其他分頁較新的存檔。
 - 新增 UI 按鈕必須有實際功能與 `aria-label`。
 - 保持手機直向／橫向排版無重疊、無溢出。
@@ -54,9 +58,9 @@
 ```bash
 npm run typecheck   # TypeScript 檢查
 npm run build       # 型別檢查 + production build
-npm run test:unit   # 建造資料、資金、道路連通、尋路、遊客狀態機、設施營運與收費、時間／開閉園／定價／財務／結算、需求／商店／服務設施／滿意度／評價、存檔格式／驗證／還原／備份／多分頁（node:test，tests/unit/）
-npm run test:e2e    # Playwright：子路徑建置、M01 桌面/手機操作 + M02 建造流程（e2e-build）+ M03 遊客（e2e-guests，含 10/25/50 人效能）+ M04 設施營運（e2e-rides）+ M05 經濟與每日營運（e2e-economy）+ M06-A 需求／商店／評價（e2e-services）+ M06-B 存檔與完整 MVP 流程（e2e-save）、排版、404（截圖輸出到 screenshots/）。所有 e2e 經主選單「開始新遊戲」進入（`openPage(…, { menu: 'keep' })` 停留在主選單），每個情境使用獨立的瀏覽器儲存空間
+npm run test:unit   # 建造資料、資金、道路連通、尋路、遊客狀態機、設施營運與收費、時間／開閉園／定價／財務／結算、需求／商店／服務設施／滿意度／評價、存檔格式／驗證／還原／備份／多分頁、清潔人員／垃圾／廁所清潔度／薪資／存檔 v2 與 v0.1.0 遷移、耐久度／故障／維修技師／保養維修費／0-1-2 技師比較／存檔 v3 與 v0.1.0、M07-A 遷移（node:test，tests/unit/）
+npm run test:e2e    # Playwright：子路徑建置、M01 桌面/手機操作 + M02 建造流程（e2e-build）+ M03 遊客（e2e-guests，含 10/25/50 人效能）+ M04 設施營運（e2e-rides）+ M05 經濟與每日營運（e2e-economy）+ M06-A 需求／商店／評價（e2e-services）+ M06-B 存檔與完整 MVP 流程（e2e-save）+ M07-A 員工與清潔（e2e-staff）+ M07-B 耐久度／故障／維修技師與 50 人＋員工效能（e2e-maint）、排版、404（截圖輸出到 screenshots/）。所有 e2e 經主選單「開始新遊戲」進入（`openPage(…, { menu: 'keep' })` 停留在主選單），每個情境使用獨立的瀏覽器儲存空間
 ```
 每次修改後至少執行 `npm run build` 與 `npm run test:unit`；涉及輸入、鏡頭、UI、建造互動、遊客或資源路徑時執行 `npm run test:e2e`。
-測試用除錯介面為 `window.__TPT__`（含 `build.*`、`guests.*`：`simulate(秒)` 以固定步長推進模擬；`rides.*`：設施列表、開放／停止、票價、鎖定原因；`ops.*`：營運狀態、開始營業、速度、門票、`simulateUntil`、`setClock`（只改時鐘）、報表、財務；`services.*`：商店／服務設施列表、開放／停止、售價、今日統計、評價；`guests.setNeeds` 測試注入需求；`save.*`：存檔狀態、讀取存檔位置、檢查點、主選單／對話框狀態、場景物件計數），只供測試使用。
+測試用除錯介面為 `window.__TPT__`（含 `build.*`、`guests.*`：`simulate(秒)` 以固定步長推進模擬；`rides.*`：設施列表、開放／停止、票價、鎖定原因；`ops.*`：營運狀態、開始營業、速度、門票、`simulateUntil`、`setClock`（只改時鐘）、報表、財務；`services.*`：商店／服務設施列表、開放／停止、售價、今日統計、評價；`guests.setNeeds` 測試注入需求；`staff.*`：員工列表、聘僱（可指定職業）／解僱、選取與螢幕位置；`rides.setCondition`／`requestMaintenance`／`alerts`／`upkeep`：測試注入耐久度、安排保養、故障／維修圖示、今日保養統計；`cleaning.*`：垃圾／垃圾桶／廁所狀態、注入道路垃圾、設定垃圾桶使用量與廁所清潔度；`save.*`：存檔狀態、讀取存檔位置、檢查點、主選單／對話框狀態、場景物件計數），只供測試使用。
 手機模擬測試不等同真機測試，回報時須區分。

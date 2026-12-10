@@ -46,6 +46,8 @@ export interface FacilityDef {
   readonly access: readonly AccessPoint[];
   /** 道路：可連續鋪設、參與連通判斷 */
   readonly isPath?: boolean;
+  /** M07：園區設備（遊客不會把它當成目的地參觀）：垃圾桶、員工休息室 */
+  readonly role?: 'trash-bin' | 'staff-room';
 }
 
 /** 拆除時退還原始建造費用的比例 */
@@ -81,6 +83,14 @@ export const FACILITIES: readonly FacilityDef[] = [
     id: 'bench', name: '休息長椅', category: 'service', cost: 100, size: { w: 2, d: 1 }, model: 'bench',
     access: [{ kind: 'entrance', x: 0, z: 0, dir: DIR_S }],
   },
+  {
+    id: 'trash-bin', name: '垃圾桶', category: 'service', cost: 75, size: { w: 1, d: 1 }, model: 'trash-bin', role: 'trash-bin',
+    access: [{ kind: 'entrance', x: 0, z: 0, dir: DIR_S }],
+  },
+  {
+    id: 'staff-room', name: '員工休息室', category: 'service', cost: 1200, size: { w: 2, d: 2 }, model: 'staff-room', role: 'staff-room',
+    access: [{ kind: 'entrance', x: 0, z: 1, dir: DIR_S }],
+  },
   { id: 'park-tree', name: '景觀樹', category: 'scenery', cost: 150, size: { w: 1, d: 1 }, model: 'park-tree', access: [] },
 ];
 
@@ -94,6 +104,11 @@ export function getFacility(id: string): FacilityDef {
 
 export function facilitiesIn(category: FacilityCategory): FacilityDef[] {
   return FACILITIES.filter((f) => f.category === category);
+}
+
+/** 遊客可參觀／使用的設施（有入口，且不是垃圾桶、員工休息室等園區設備） */
+export function isVisitable(def: FacilityDef): boolean {
+  return needsPathAccess(def) && !def.role;
 }
 
 /** 需要連接道路的設施（有入口） */

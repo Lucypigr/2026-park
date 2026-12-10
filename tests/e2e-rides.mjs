@@ -204,7 +204,7 @@ if (only('desktop')) {
       (await page.getByRole('spinbutton', { name: /設施票價/ }).inputValue()) === '25',
     info,
   );
-  check(`[${L}] 面板有停止營運、移動、拆除、關閉按鈕`, (await page.locator('.context-bar [data-action]').evaluateAll((b) => b.map((x) => x.dataset.action).join(','))) === 'ride-close,move,demolish,close');
+  check(`[${L}] 面板有停止營運、移動、拆除、關閉按鈕`, (await page.locator('.context-bar [data-action]').evaluateAll((b) => b.map((x) => x.dataset.action).join(','))) === 'ride-close,ride-maint,move,demolish,close'); // M07-B：安排保養（耐久度 100% 時停用）
 
   // 空設施不運轉
   await simulate(page, 30);
@@ -260,7 +260,7 @@ if (only('desktop')) {
       const r = [...g.guests.rides.all].find((x) => x.model === model);
       return [...g.guests.all].filter((x) => x.rideId === r.id && x.state === 'riding').length;
     }, model);
-    check(`[${L}] ${model} 運轉中且遊客就座（${seated} 人）`, ok && seated >= 3);
+    check(`[${L}] ${model} 運轉中且遊客就座（${seated} 人）`, ok && seated >= 3, JSON.stringify({ ok, ride: await ride(page, model) }));
     await page.screenshot({ path: join(SHOTS, `${shot}.png`) });
   }
   await page.getByRole('button', { name: /重置視角/ }).click();

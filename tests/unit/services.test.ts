@@ -737,12 +737,15 @@ test('M06-B 長椅平衡：自然遊玩（不注入體力）有遊客休息；�
   const day = (benches: boolean) => {
     const w = park({ services: benches ? ALL_SVC : ['burger', 'drink', 'restroom'] });
     const seq = new Map<number, string[]>();
+    let missingEnergy = 0;
     w.m.subscribe((e) => {
+      // 疲累卻找不到長椅（M07 起報表前三名可能被垃圾等環境原因取代，改為直接統計想法）
+      if (e.type === 'despawn' && e.guest.thoughts.some((t) => t.key === 'missing:energy')) missingEnergy++;
       if (e.type === 'service') seq.set(e.guest.id, [...(seq.get(e.guest.id) ?? []), e.kind === 'bench' ? 'B' : 'S']);
       if (e.type === 'ride-end') seq.set(e.guest.id, [...(seq.get(e.guest.id) ?? []), 'R']);
     });
     const r = fullDay(w);
-    return { r, seq: [...seq.values()] };
+    return { r, seq: [...seq.values()], missingEnergy };
   };
   const a = day(true);
   const b = day(false);
@@ -754,5 +757,5 @@ test('M06-B 長椅平衡：自然遊玩（不注入體力）有遊客休息；�
   assert.ok(Math.abs(a.r.ridesCompleted - b.r.ridesCompleted) <= b.r.ridesCompleted * 0.1, `rides ${a.r.ridesCompleted} vs ${b.r.ridesCompleted}`);
   assert.ok(a.r.foodRevenue > 0 && a.r.services.find((s) => s.defId === 'restroom')!.uses > 0);
   // 沒有長椅：疲累的遊客找不到休息處
-  assert.ok(b.r.complaints.some((c) => c.reason === 'missing'));
+  assert.ok(b.missingEnergy > 0 && a.missingEnergy === 0, `missing bench thoughts ${a.missingEnergy} vs ${b.missingEnergy}`);
 });

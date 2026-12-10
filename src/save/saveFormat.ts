@@ -1,14 +1,16 @@
 import { FACILITIES, type FacilityDef } from '../build/catalog';
 import { ParkBuildings, type Wallet } from '../build/ParkBuildings';
+import { RoadNetwork } from '../build/RoadNetwork';
 import type { Rotation } from '../build/footprint';
 import { ECONOMY, type Speed } from '../economy/economyConfig';
 import { FINANCE_KINDS, isIncomeKind, type FinanceKind, type FinanceRecord, type KindTotals } from '../economy/Finance';
 import type { DayReport, SafePhase } from '../economy/ParkOps';
 import type { GridMap } from '../map/GridMap';
 import type { EntranceArea } from '../map/parkLayout';
-import { isRideDef } from '../rides/rideConfig';
+import { DURABILITY_RULES, isRideDef } from '../rides/rideConfig';
 import { isServiceDef, SERVICE_SPECS } from '../services/serviceConfig';
 import { STARTING_MONEY } from '../state/GameState';
+import { CLEANING_RULES, STAFF_KINDS, STAFF_RULES, type StaffKind } from '../staff/staffConfig';
 import { GAME_VERSION } from '../version';
 
 /**
@@ -16,9 +18,11 @@ import { GAME_VERSION } from '../version';
  *  - 只在安全時點（準備中、結算）保存：沒有遊客、隊伍與運轉中的設施。
  *  - 讀檔前完整驗證；驗證失敗時不變更遊戲狀態。
  *  - `version` 為存檔格式版本；舊版本經由 MIGRATIONS 逐版升級，較新的版本拒絕讀取。
+ *    v1：MVP v0.1.0（M06）。v2：M07-A 員工、垃圾、垃圾桶、廁所清潔度、員工薪資。
+ *    v3：M07-B（v0.2.0）設施耐久度、故障、玩家安排的保養、維修技師、保養與維修費用及統計。
  */
 export const SAVE_FORMAT = 'tiny-park-tycoon-save';
-export const SAVE_VERSION = 1;
+export const SAVE_VERSION = 3;
 /** 匯入檔案大小上限（位元組） */
 export const MAX_SAVE_BYTES = 2 * 1024 * 1024;
 
@@ -42,6 +46,14 @@ export interface RideSave {
   readonly revenue: number;
   readonly runs: number;
   readonly cost: number;
+  /** v3：耐久度（0–100）、故障、玩家安排保養、累計故障／保養／維修次數與費用 */
+  readonly durability: number;
+  readonly broken: boolean;
+  readonly maintRequested: boolean;
+  readonly breakdowns: number;
+  readonly maints: number;
+  readonly repairs: number;
+  readonly upkeep: number;
 }
 
 export interface ServiceSave {
@@ -52,6 +64,26 @@ export interface ServiceSave {
   readonly uses: number;
   readonly revenue: number;
   readonly cost: number;
+  /** v2：清潔度（公共廁所 0–100；其他設施固定 100） */
+  readonly clean: number;
+}
+
+/** v2：垃圾桶填充量 */
+export interface BinSave {
+  readonly id: number;
+  readonly fill: number;
+}
+
+/** v2：道路垃圾（位於可行走道路格） */
+export interface LitterSave {
+  readonly nextId: number;
+  readonly items: { readonly id: number; readonly x: number; readonly z: number }[];
+}
+
+/** v2：員工名單（不含即時位置、路線與任務占用） */
+export interface StaffSaveData {
+  readonly nextId: number;
+  readonly members: { readonly id: number; readonly kind: StaffKind; readonly roomId: number; readonly jobsToday: number; readonly jobsTotal: number }[];
 }
 
 export interface FinanceSave {
@@ -69,6 +101,8 @@ export interface OpsSave {
   readonly minute: number;
   readonly speed: Speed;
   readonly settledDay: number;
+  /** v2：已支付員工薪資的營業日（與 settledDay 相同） */
+  readonly wagesPaidDay: number;
   readonly startMoney: number;
   readonly ticketPrice: number;
   readonly reports: DayReport[];
@@ -82,6 +116,9 @@ export interface ParkSave {
   readonly placements: PlacementSave[];
   readonly rides: RideSave[];
   readonly services: ServiceSave[];
+  readonly bins: BinSave[];
+  readonly litter: LitterSave;
+  readonly staff: StaffSaveData;
   readonly finance: FinanceSave;
   readonly ops: OpsSave;
   readonly guests: { readonly rngState: number; readonly nextGuestId: number; readonly simTime: number };
@@ -138,7 +175,111 @@ export class SaveError extends Error {
 
 /** 版本遷移：MIGRATIONS[n] 將版本 n 的資料升級為 n + 1 */
 export type Migration = (raw: Record<string, unknown>) => Record<string, unknown>;
-export const MIGRATIONS: Readonly<Record<number, Migration>> = {};
+export const MIGRATIONS: Readonly<Record<number, Migration>> = {
+  // v1（MVP v0.1.0）→ v2（M07-A）：補上新資料的安全預設值；原有建築、資金、價格、報表與進度完全保留
+  1: migrateV1toV2,
+  // v2（M07-A）→ v3（M07-B）：遊樂設施耐久度 100、沒有故障、沒有維修技師、維修統計 0；員工、垃圾、清潔度等完全保留
+  2: migrateV2toV3,
+};
+
+/** v2 存檔沒有的財務類型：補 0（不覆寫已存在的值） */
+const V3_KINDS = ['mechanic-wage', 'ride-maint', 'ride-repair'] as const;
+const ZERO_UPKEEP_REPORT = { breakdowns: 0, maints: 0, maintCost: 0, repairs: 0, repairCost: 0, downtime: 0, brokenAtClose: 0 };
+
+function migrateV2toV3(raw: Record<string, unknown>): Record<string, unknown> {
+  if (!isObj(raw.park)) return raw;
+  const park: Record<string, unknown> = { ...raw.park };
+  const addKinds = (t: unknown) => {
+    if (!isObj(t)) return t;
+    const o: Record<string, unknown> = { ...t };
+    for (const k of V3_KINDS) o[k] ??= 0;
+    return o;
+  };
+  if (isObj(park.finance)) {
+    const f = park.finance;
+    park.finance = { ...f, lifetime: addKinds(f.lifetime), lifetimeCount: addKinds(f.lifetimeCount), today: addKinds(f.today), todayCount: addKinds(f.todayCount) };
+  }
+  if (Array.isArray(park.rides)) {
+    park.rides = park.rides.map((x) =>
+      isObj(x)
+        ? { durability: 100, broken: false, maintRequested: false, breakdowns: 0, maints: 0, repairs: 0, upkeep: 0, ...x }
+        : x,
+    );
+  }
+  if (isObj(park.ops)) {
+    const ops = park.ops;
+    park.ops = {
+      ...ops,
+      reports: Array.isArray(ops.reports)
+        ? ops.reports.map((r) =>
+            isObj(r)
+              ? {
+                  mechanicWages: 0,
+                  mechanicCount: 0,
+                  upkeep: { ...ZERO_UPKEEP_REPORT },
+                  ...r,
+                  totals: addKinds(r.totals),
+                  rides: Array.isArray(r.rides)
+                    ? r.rides.map((x) => (isObj(x) ? { breakdowns: 0, maints: 0, repairs: 0, upkeep: 0, downtime: 0, ...x } : x))
+                    : r.rides,
+                }
+              : r,
+          )
+        : ops.reports,
+    };
+  }
+  return { ...raw, park };
+}
+
+function migrateV1toV2(raw: Record<string, unknown>): Record<string, unknown> {
+  if (!isObj(raw.park)) return raw;
+  const park: Record<string, unknown> = { ...raw.park };
+  const addWage = (t: unknown) => (isObj(t) ? { ...t, 'staff-wage': t['staff-wage'] ?? 0 } : t);
+  if (isObj(park.finance)) {
+    const f = park.finance;
+    park.finance = { ...f, lifetime: addWage(f.lifetime), lifetimeCount: addWage(f.lifetimeCount), today: addWage(f.today), todayCount: addWage(f.todayCount) };
+  }
+  // 廁所清潔度 100；無垃圾桶、無道路垃圾、無員工
+  if (Array.isArray(park.services)) park.services = park.services.map((x) => (isObj(x) ? { ...x, clean: 100 } : x));
+  park.bins = [];
+  park.litter = { nextId: 1, items: [] };
+  park.staff = { nextId: 1, members: [] };
+  if (isObj(park.ops)) {
+    const ops = park.ops;
+    park.ops = {
+      ...ops,
+      wagesPaidDay: ops.settledDay,
+      reports: Array.isArray(ops.reports)
+        ? ops.reports.map((r) =>
+            isObj(r)
+              ? {
+                  ...r,
+                  totals: addWage(r.totals),
+                  wages: 0,
+                  staffCount: 0,
+                  cleaning: { ...ZERO_CLEANING_REPORT },
+                }
+              : r,
+          )
+        : ops.reports,
+    };
+  }
+  return { ...raw, park };
+}
+
+/** 舊報表（v1）沒有清潔統計：全部為 0，平均清潔度無資料 */
+const ZERO_CLEANING_REPORT = {
+  litterGenerated: 0,
+  litterBinned: 0,
+  litterDropped: 0,
+  litterCleaned: 0,
+  binsEmptied: 0,
+  restroomsCleaned: 0,
+  litterAtClose: 0,
+  fullBinsAtClose: 0,
+  cleanlinessAvg: null,
+  cleanlinessEnd: 100,
+};
 
 export function migrate(raw: unknown, migrations: Readonly<Record<number, Migration>> = MIGRATIONS, target = SAVE_VERSION): Record<string, unknown> {
   if (!isObj(raw) || raw.format !== SAVE_FORMAT) throw new SaveError('invalid', '不是 Tiny Park Tycoon 的存檔');
@@ -312,6 +453,7 @@ function validatePark(v: V, raw: unknown, env: SaveEnv): ParkSave {
       revenue: e.at('revenue').num(o.revenue, { min: 0 }),
       runs: e.at('runs').num(o.runs, { int: true, min: 0 }),
       cost: e.at('cost').num(o.cost, { min: 0 }),
+      ...rideCondition(e, o),
     };
   });
   const sv = v.at('services');
@@ -330,6 +472,7 @@ function validatePark(v: V, raw: unknown, env: SaveEnv): ParkSave {
       uses: e.at('uses').num(o.uses, { int: true, min: 0 }),
       revenue: e.at('revenue').num(o.revenue, { min: 0 }),
       cost: e.at('cost').num(o.cost, { min: 0 }),
+      clean: e.at('clean').num(o.clean, SERVICE_SPECS[pl.type]!.kind === 'restroom' ? { min: 0, max: 100 } : { min: 100, max: 100 }),
     };
   });
   const expectSettings = (list: { id: number }[], pred: (t: string) => boolean, e: V) => {
@@ -342,6 +485,56 @@ function validatePark(v: V, raw: unknown, env: SaveEnv): ParkSave {
   };
   expectSettings(rides, isRideDef, rv);
   expectSettings(services, isServiceDef, sv);
+
+  // v2：垃圾桶（每座恰好一筆）、道路垃圾（只能在可行走道路上）、員工（休息室容量與上限）
+  const bv = v.at('bins');
+  const bins: BinSave[] = bv.arr(p.bins, placements.length).map((r, i) => {
+    const e = bv.at(i);
+    const o = e.obj(r);
+    const id = e.at('id').num(o.id, { int: true, min: 1 });
+    if (defOf(byId.get(id)?.type ?? '')?.role !== 'trash-bin') e.at('id').fail(`#${id} 不是垃圾桶`);
+    return { id, fill: e.at('fill').num(o.fill, { int: true, min: 0, max: CLEANING_RULES.binCapacity }) };
+  });
+  expectSettings(bins, (t) => defOf(t)?.role === 'trash-bin', bv);
+  const roads = new RoadNetwork(env.map, env.entrance, scratch);
+  const lv2 = v.at('litter');
+  const lo = lv2.obj(p.litter);
+  const litterNext = lv2.at('nextId').num(lo.nextId, { int: true, min: 1 });
+  const lit = lv2.at('items');
+  const litterIds = new Set<number>();
+  const items = lit.arr(lo.items, CLEANING_RULES.maxLitter).map((r, i) => {
+    const e = lit.at(i);
+    const o = e.obj(r);
+    const id = e.at('id').num(o.id, { int: true, min: 1, max: litterNext - 1 });
+    if (litterIds.has(id)) e.at('id').fail('重複');
+    litterIds.add(id);
+    const x = e.at('x').num(o.x, { int: true, min: 0, max: env.map.width - 1 });
+    const z = e.at('z').num(o.z, { int: true, min: 0, max: env.map.depth - 1 });
+    if (!roads.isWalkable(x, z)) e.fail(`垃圾位置 (${x}, ${z}) 不是道路`);
+    return { id, x, z };
+  });
+  const stv = v.at('staff');
+  const so = stv.obj(p.staff);
+  const staffNext = stv.at('nextId').num(so.nextId, { int: true, min: 1 });
+  const mv = stv.at('members');
+  const staffIds = new Set<number>();
+  const perRoom = new Map<number, number>();
+  const members = mv.arr(so.members, STAFF_RULES.maxStaff).map((r, i) => {
+    const e = mv.at(i);
+    const o = e.obj(r);
+    const id = e.at('id').num(o.id, { int: true, min: 1, max: staffNext - 1 });
+    if (staffIds.has(id)) e.at('id').fail('員工編號重複');
+    staffIds.add(id);
+    const kind = e.at('kind').oneOf(o.kind, Object.keys(STAFF_KINDS) as StaffKind[]);
+    const roomId = e.at('roomId').num(o.roomId, { int: true, min: 1 });
+    if (defOf(byId.get(roomId)?.type ?? '')?.role !== 'staff-room') e.at('roomId').fail(`#${roomId} 不是員工休息室`);
+    const n = (perRoom.get(roomId) ?? 0) + 1;
+    if (n > STAFF_RULES.roomCapacity) e.at('roomId').fail(`休息室 #${roomId} 超過 ${STAFF_RULES.roomCapacity} 人`);
+    perRoom.set(roomId, n);
+    const jobsTotal = e.at('jobsTotal').num(o.jobsTotal, { int: true, min: 0 });
+    const jobsToday = e.at('jobsToday').num(o.jobsToday, { int: true, min: 0, max: jobsTotal });
+    return { id, kind, roomId, jobsToday, jobsTotal };
+  });
 
   const ops = validateOps(v.at('ops'), p.ops);
   const finance = validateFinance(v.at('finance'), p.finance, ops);
@@ -361,7 +554,39 @@ function validatePark(v: V, raw: unknown, env: SaveEnv): ParkSave {
   const last = ops.reports[ops.reports.length - 1];
   if (last && Math.abs(last.endMoney - ops.startMoney) > EPS) v.at('ops.reports').fail('最後一日的期末資金與目前記帳日期初資金不一致');
 
-  return { land: { width, depth }, startingMoney, money, nextFacilityId, placements, rides, services, finance, ops, guests };
+  return {
+    land: { width, depth },
+    startingMoney,
+    money,
+    nextFacilityId,
+    placements,
+    rides,
+    services,
+    bins,
+    litter: { nextId: litterNext, items },
+    staff: { nextId: staffNext, members },
+    finance,
+    ops,
+    guests,
+  };
+}
+
+/** v3：耐久度與故障（故障只在完成一輪後降到門檻以下時發生，因此兩者必須一致） */
+function rideCondition(e: V, o: Record<string, unknown>) {
+  const durability = e.at('durability').num(o.durability, { min: 0, max: DURABILITY_RULES.max });
+  const broken = e.at('broken').bool(o.broken);
+  if (broken !== durability <= DURABILITY_RULES.brokenAt) e.at('broken').fail('與耐久度不一致');
+  const maintRequested = e.at('maintRequested').bool(o.maintRequested);
+  if (maintRequested && durability >= DURABILITY_RULES.max) e.at('maintRequested').fail('耐久度已滿不需要保養');
+  return {
+    durability,
+    broken,
+    maintRequested,
+    breakdowns: e.at('breakdowns').num(o.breakdowns, { int: true, min: 0 }),
+    maints: e.at('maints').num(o.maints, { int: true, min: 0 }),
+    repairs: e.at('repairs').num(o.repairs, { int: true, min: 0 }),
+    upkeep: e.at('upkeep').num(o.upkeep, { min: 0 }),
+  };
 }
 
 function validateOps(v: V, raw: unknown): OpsSave {
@@ -375,6 +600,8 @@ function validateOps(v: V, raw: unknown): OpsSave {
   const settledDay = v.at('settledDay').num(o.settledDay, { int: true, min: 0 });
   // 準備中：前一日已結算；結算：今日已結算（讀檔後不會重複結算或重複扣除維護費）
   if (settledDay !== (phase === 'settlement' ? day : day - 1)) v.at('settledDay').fail('與營業日及階段不一致');
+  const wagesPaidDay = v.at('wagesPaidDay').num(o.wagesPaidDay, { int: true, min: 0 });
+  if (wagesPaidDay !== settledDay) v.at('wagesPaidDay').fail('與已結算營業日不一致');
   const startMoney = v.at('startMoney').num(o.startMoney);
   const ticketPrice = v.at('ticketPrice').num(o.ticketPrice, priceOpts);
   const rv = v.at('reports');
@@ -384,7 +611,7 @@ function validateOps(v: V, raw: unknown): OpsSave {
   if (settledDay > 0 && last?.day !== settledDay) rv.fail('最後一份報表與已結算營業日不一致');
   if (settledDay === 0 && reports.length) rv.fail('尚未結算卻有報表');
   if (settledDay > 0 && reports.length < Math.min(settledDay, ECONOMY.historyDays)) rv.fail('報表數量不足');
-  return { day, phase, minute, speed, settledDay, startMoney, ticketPrice, reports };
+  return { day, phase, minute, speed, settledDay, wagesPaidDay, startMoney, ticketPrice, reports };
 }
 
 function validateFinance(v: V, raw: unknown, ops: OpsSave): FinanceSave {
@@ -494,6 +721,11 @@ function validateReport(v: V, raw: unknown): DayReport {
       cost: e.at('cost').num(x.cost),
       net: e.at('net').num(x.net),
       load: e.at('load').numOrNull(x.load),
+      breakdowns: e.at('breakdowns').num(x.breakdowns, { int: true, min: 0 }),
+      maints: e.at('maints').num(x.maints, { int: true, min: 0 }),
+      repairs: e.at('repairs').num(x.repairs, { int: true, min: 0 }),
+      upkeep: e.at('upkeep').num(x.upkeep, { min: 0 }),
+      downtime: e.at('downtime').num(x.downtime, { min: 0 }),
     };
   });
   const sv = v.at('services');
@@ -529,6 +761,39 @@ function validateReport(v: V, raw: unknown): DayReport {
     stars: ra.at('stars').numOrNull(rao.stars),
     samples: ra.at('samples').num(rao.samples, { int: true, min: 0 }),
   };
+  const t = totals(v.at('totals'), o.totals);
+  const wages = v.at('wages').num(o.wages, { min: 0 });
+  if (Math.abs(wages - t['staff-wage'] - t['mechanic-wage']) > EPS) v.at('wages').fail('與員工薪資總額不一致');
+  const mechanicWages = v.at('mechanicWages').num(o.mechanicWages, { min: 0 });
+  if (Math.abs(mechanicWages - t['mechanic-wage']) > EPS) v.at('mechanicWages').fail('與維修技師薪資不一致');
+  const uv = v.at('upkeep');
+  const uo = uv.obj(o.upkeep);
+  const ucnt = (k: string) => uv.at(k).num(uo[k], { int: true, min: 0 });
+  const upkeep = {
+    breakdowns: ucnt('breakdowns'),
+    maints: ucnt('maints'),
+    maintCost: uv.at('maintCost').num(uo.maintCost, { min: 0 }),
+    repairs: ucnt('repairs'),
+    repairCost: uv.at('repairCost').num(uo.repairCost, { min: 0 }),
+    downtime: uv.at('downtime').num(uo.downtime, { min: 0 }),
+    brokenAtClose: ucnt('brokenAtClose'),
+  };
+  if (Math.abs(upkeep.maintCost - t['ride-maint']) > EPS || Math.abs(upkeep.repairCost - t['ride-repair']) > EPS) uv.fail('與保養／維修費用總額不一致');
+  const cv2 = v.at('cleaning');
+  const co = cv2.obj(o.cleaning);
+  const cnt = (k: string) => cv2.at(k).num(co[k], { int: true, min: 0 });
+  const cleaning = {
+    litterGenerated: cnt('litterGenerated'),
+    litterBinned: cnt('litterBinned'),
+    litterDropped: cnt('litterDropped'),
+    litterCleaned: cnt('litterCleaned'),
+    binsEmptied: cnt('binsEmptied'),
+    restroomsCleaned: cnt('restroomsCleaned'),
+    litterAtClose: cnt('litterAtClose'),
+    fullBinsAtClose: cnt('fullBinsAtClose'),
+    cleanlinessAvg: co.cleanlinessAvg === null ? null : cv2.at('cleanlinessAvg').num(co.cleanlinessAvg, { min: 0, max: 100 }),
+    cleanlinessEnd: cv2.at('cleanlinessEnd').num(co.cleanlinessEnd, { min: 0, max: 100 }),
+  };
   return {
     day: v.at('day').num(o.day, { int: true, min: 1 }),
     ...nums,
@@ -537,7 +802,13 @@ function validateReport(v: V, raw: unknown): DayReport {
     services,
     complaints,
     rating,
-    totals: totals(v.at('totals'), o.totals),
+    totals: t,
+    wages,
+    staffCount: v.at('staffCount').num(o.staffCount, { int: true, min: 0, max: STAFF_RULES.maxStaff }),
+    cleaning,
+    mechanicWages,
+    mechanicCount: v.at('mechanicCount').num(o.mechanicCount, { int: true, min: 0, max: STAFF_RULES.maxStaff }),
+    upkeep,
   };
 }
 
@@ -552,8 +823,11 @@ export function newPark(env: SaveEnv, seed: number): ParkSave {
     placements: [],
     rides: [],
     services: [],
+    bins: [],
+    litter: { nextId: 1, items: [] },
+    staff: { nextId: 1, members: [] },
     finance: { nextId: 1, lifetime: zero(), lifetimeCount: zero(), today: zero(), todayCount: zero(), recent: [] },
-    ops: { day: 1, phase: 'preparing', minute: ECONOMY.openMinute, speed: 1, settledDay: 0, startMoney: STARTING_MONEY, ticketPrice: ECONOMY.ticketPrice, reports: [] },
+    ops: { day: 1, phase: 'preparing', minute: ECONOMY.openMinute, speed: 1, settledDay: 0, wagesPaidDay: 0, startMoney: STARTING_MONEY, ticketPrice: ECONOMY.ticketPrice, reports: [] },
     guests: { rngState: seed >>> 0, nextGuestId: 1, simTime: 0 },
   };
 }

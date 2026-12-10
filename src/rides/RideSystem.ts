@@ -3,7 +3,18 @@ import type { ParkBuildings, Placement, Wallet } from '../build/ParkBuildings';
 import type { Guest, Waypoint } from '../guests/Guest';
 import { clampPrice } from '../economy/economyConfig';
 import { willingToPay } from '../economy/pricing';
-import { DEFAULT_RIDE_RULES, isRideDef, RIDE_SPECS, type RideRules, type RideSpec, type RideStatus } from './rideConfig';
+import {
+  DEFAULT_RIDE_RULES,
+  DURABILITY_RULES,
+  isRideDef,
+  RIDE_SPECS,
+  type DurabilityRules,
+  type RidePhase,
+  type RideRules,
+  type RideSpec,
+  type RideStatus,
+  type ServiceWork,
+} from './rideConfig';
 import {
   boardTail,
   carouselCenter,
@@ -28,10 +39,10 @@ import {
 } from './rideGeometry';
 
 /** 遊客離開設施的原因 */
-export type ReleaseReason = 'done' | 'timeout' | 'full' | 'no-money' | 'closed' | 'disconnected' | 'leave' | 'removed' | 'resume';
+export type ReleaseReason = 'done' | 'timeout' | 'full' | 'no-money' | 'closed' | 'disconnected' | 'leave' | 'removed' | 'resume' | 'broken' | 'maintenance';
 
 /** 設施不接受遊客的原因 */
-export type Unavailable = 'closed' | 'disconnected' | 'full' | 'no-money' | 'too-expensive';
+export type Unavailable = 'closed' | 'disconnected' | 'full' | 'no-money' | 'too-expensive' | 'broken' | 'maintenance';
 
 /** RideSystem 需要的外部功能（由 GuestManager 實作） */
 export interface RideHost {
@@ -46,6 +57,22 @@ export interface RideHost {
   paid(g: Guest, ride: Ride, amount: number): void;
   /** 開始運轉（已扣除本輪營運成本） */
   runStarted(ride: Ride, riders: number, cost: number): void;
+  /** M07-B：完成一輪後耐久度降到門檻以下，進入故障 */
+  brokeDown?(ride: Ride): void;
+  /** M07-B：保養／維修完成（已扣除費用一次） */
+  serviced?(ride: Ride, work: ServiceWork, cost: number, staffId: number): void;
+}
+
+/** M07-B：技師對設施的工作（抵達後才建立；只在記憶體中，不存檔） */
+export interface RideService {
+  readonly staffId: number;
+  /** 預定的工作；開始工作時依當下是否故障決定（等待期間最後一輪可能使設施故障） */
+  work: ServiceWork;
+  /** hold：已暫停新登乘，等待乘客完成並下乘；work：保養／維修中 */
+  stage: 'hold' | 'work';
+  /** 工作經過秒數、等待秒數 */
+  elapsed: number;
+  waited: number;
 }
 
 type Side = 'entrance' | 'exit';
@@ -70,7 +97,7 @@ export interface Ride {
   price: number;
   /** 入口道路是否連通園區入口 */
   connected: boolean;
-  phase: Exclude<RideStatus, 'closed'>;
+  phase: RidePhase;
   /** 排隊佇列（先到先搭乘） */
   readonly queue: Guest[];
   /** 已付款、正走向座位的遊客 */
@@ -100,6 +127,20 @@ export interface Ride {
   revenue: number;
   runs: number;
   cost: number;
+  // —— M07-B：耐久度、故障與保養 ——
+  /** 耐久度（0–100%）；只在實際完成一輪後扣除 */
+  durability: number;
+  /** 故障：不接受排隊與登乘；只有維修完成才解除（開關營運不會解除） */
+  broken: boolean;
+  /** 玩家手動安排保養 */
+  maintRequested: boolean;
+  /** 技師正在處理（暫停新登乘）；null＝沒有 */
+  service: RideService | null;
+  /** 累計故障次數、保養次數、維修次數、保養與維修費用（建造以來） */
+  breakdowns: number;
+  maints: number;
+  repairs: number;
+  upkeep: number;
   /** 快取：占地中心、旋轉、排隊路線長度 */
   center: Pt;
   rot: number;
@@ -118,16 +159,18 @@ const smooth = (t: number) => t * t * (3 - 2 * t);
  */
 export class RideSystem {
   readonly rules: RideRules;
+  readonly durabilityRules: DurabilityRules;
   private readonly host: RideHost;
   private readonly wallet: Wallet;
   private readonly rides = new Map<number, Ride>();
   private readonly exitInfo = new Map<Guest, ExitInfo>();
   private readonly pose: SeatPose = { x: 0, y: 0, z: 0, yaw: 0, roll: 0, straddle: false };
 
-  constructor(host: RideHost, wallet: Wallet, rules: RideRules = DEFAULT_RIDE_RULES) {
+  constructor(host: RideHost, wallet: Wallet, rules: RideRules = DEFAULT_RIDE_RULES, durability: DurabilityRules = DURABILITY_RULES) {
     this.host = host;
     this.wallet = wallet;
     this.rules = rules;
+    this.durabilityRules = durability;
   }
 
   // —— 查詢 ——
@@ -144,13 +187,24 @@ export class RideSystem {
     return isRideDef(p.def.id);
   }
 
-  /** 對外顯示的營運狀態 */
+  /** 對外顯示的營運狀態（保養／維修中 → 故障 → 停止營運 → 營運循環階段） */
   status(r: Ride): RideStatus {
-    return r.phase === 'idle' && !r.open ? 'closed' : r.phase;
+    if (r.service && (r.service.stage === 'work' || r.phase === 'idle')) return r.service.work === 'repair' || r.broken ? 'repairing' : 'maintaining';
+    if (r.phase !== 'idle') return r.phase;
+    if (r.broken) return 'broken';
+    return r.open ? 'idle' : 'closed';
   }
 
+  /** 是否接受新遊客排隊與登乘：玩家開放、道路連通、沒有故障、沒有技師正在處理 */
   accepting(r: Ride): boolean {
-    return r.open && r.connected;
+    return r.open && r.connected && !r.broken && !r.service;
+  }
+
+  /** 不接受遊客時，讓排隊者離開的原因 */
+  private refuseReason(r: Ride): ReleaseReason {
+    if (r.broken) return 'broken';
+    if (r.service) return 'maintenance';
+    return r.open ? 'disconnected' : 'closed';
   }
 
   riders(r: Ride): number {
@@ -183,7 +237,10 @@ export class RideSystem {
   /** 遊客是否可以選擇此設施；可以時回傳 null */
   unavailable(id: number, g: Guest): Unavailable | null {
     const r = this.rides.get(id);
-    if (!r || !r.open) return 'closed';
+    if (!r) return 'closed';
+    if (r.broken) return 'broken';
+    if (r.service) return 'maintenance';
+    if (!r.open) return 'closed';
     if (!r.connected) return 'disconnected';
     if (r.queue.length >= r.spec.queueMax) return 'full';
     if (g.money < r.price) return 'no-money';
@@ -225,7 +282,7 @@ export class RideSystem {
   refreshConnectivity(): void {
     for (const r of this.rides.values()) {
       r.connected = this.host.isConnected(r.placement);
-      if (!this.accepting(r)) this.kickQueue(r, r.open ? 'disconnected' : 'closed');
+      if (!this.accepting(r)) this.kickQueue(r, this.refuseReason(r));
     }
   }
 
@@ -262,6 +319,14 @@ export class RideSystem {
       revenue: 0,
       runs: 0,
       cost: 0,
+      durability: this.durabilityRules.max,
+      broken: false,
+      maintRequested: false,
+      service: null,
+      breakdowns: 0,
+      maints: 0,
+      repairs: 0,
+      upkeep: 0,
       center: { x: 0, z: 0 },
       rot: 0,
       geoKey: '',
@@ -369,6 +434,128 @@ export class RideSystem {
     return -2;
   }
 
+  // —— M07-B：耐久度、故障與保養 ——
+
+  /** 完成一輪：扣除耐久度（不低於 0），降到故障門檻以下時進入故障 */
+  private wear(r: Ride): void {
+    const d = this.durabilityRules;
+    r.durability = Math.max(0, Math.min(d.max, Math.round((r.durability - r.spec.wear) * 1000) / 1000));
+    if (!r.broken && r.durability <= d.brokenAt) {
+      r.broken = true;
+      r.breakdowns++;
+      // 未付款的排隊遊客在下一步離開隊伍（已付款者完成本輪）
+      this.host.brokeDown?.(r);
+    }
+  }
+
+  /** 技師工作優先序：1 故障、2 玩家安排保養、3 耐久度 ≤ 建議保養門檻；不需要時 null */
+  servicePriority(r: Ride): 1 | 2 | 3 | null {
+    if (r.broken) return 1;
+    if (r.maintRequested) return 2;
+    if (r.durability <= this.durabilityRules.recommendAt) return 3;
+    return null;
+  }
+
+  /** 預估費用（故障為維修費，否則為保養費） */
+  serviceCost(r: Ride): number {
+    return r.broken ? r.spec.repairCost : r.spec.maintCost;
+  }
+
+  /** 工作進度（0–1；沒有工作時 null） */
+  serviceProgress(r: Ride): number | null {
+    const s = r.service;
+    if (!s || s.stage !== 'work') return null;
+    const need = s.work === 'repair' ? this.durabilityRules.repairTime : this.durabilityRules.maintTime;
+    return Math.min(1, s.elapsed / need);
+  }
+
+  /** 玩家安排／取消保養；故障設施與耐久度已滿的設施不需要安排 */
+  requestMaintenance(id: number, on: boolean): { ok: boolean; reason?: string } {
+    const r = this.rides.get(id);
+    if (!r) return { ok: false, reason: '找不到設施' };
+    if (on && r.broken) return { ok: false, reason: '設施已故障，維修技師會優先前往維修' };
+    if (on && r.durability >= this.durabilityRules.max) return { ok: false, reason: '耐久度已滿，不需要保養' };
+    r.maintRequested = on;
+    return { ok: true };
+  }
+
+  /** 技師抵達：暫停新登乘，未付款的排隊者離開；已付款的乘客完成本輪後才開始工作 */
+  beginService(id: number, staffId: number): boolean {
+    const r = this.rides.get(id);
+    if (!r || this.servicePriority(r) === null) return false;
+    if (r.service) return r.service.staffId === staffId;
+    r.service = { staffId, work: r.broken ? 'repair' : 'maint', stage: 'hold', elapsed: 0, waited: 0 };
+    this.kickQueue(r, 'maintenance');
+    return true;
+  }
+
+  /** 設施內是否已沒有任何遊客且停止運轉（可以開始工作） */
+  private clearForWork(r: Ride): boolean {
+    if (r.phase !== 'idle' || r.queue.length || r.boarders.length || r.exiting.size || r.unloading.size) return false;
+    for (const g of r.seats) if (g) return false;
+    return true;
+  }
+
+  /**
+   * 技師每步呼叫：等待乘客 → 工作（保養 8 秒／維修 15 秒，依開始工作時是否故障）→ 完成時扣費一次、耐久度恢復 100、解除故障。
+   * 回傳 waiting／working／done／timeout（等待過久：放棄並恢復營運）／lost（工作已不存在）。
+   */
+  tickService(id: number, staffId: number, dt: number): 'waiting' | 'working' | 'done' | 'timeout' | 'lost' {
+    const r = this.rides.get(id);
+    const s = r?.service;
+    if (!r || !s || s.staffId !== staffId) return 'lost';
+    const d = this.durabilityRules;
+    if (s.stage === 'hold') {
+      if (!this.clearForWork(r)) {
+        s.waited += dt;
+        if (s.waited >= d.holdTimeout) {
+          r.service = null;
+          return 'timeout';
+        }
+        return 'waiting';
+      }
+      s.stage = 'work';
+      s.work = r.broken ? 'repair' : 'maint';
+      s.elapsed = 0;
+    }
+    s.elapsed += dt;
+    const need = s.work === 'repair' ? d.repairTime : d.maintTime;
+    if (s.elapsed < need - 1e-9) return 'working';
+    // 完成：同一工作只扣一次費用
+    const cost = s.work === 'repair' ? r.spec.repairCost : r.spec.maintCost;
+    const work = s.work;
+    r.service = null;
+    this.wallet.charge(cost, { kind: work === 'repair' ? 'ride-repair' : 'ride-maint', facilityId: r.id });
+    r.durability = d.max;
+    r.broken = false;
+    r.maintRequested = false;
+    if (work === 'repair') r.repairs++;
+    else r.maints++;
+    r.upkeep += cost;
+    this.host.serviced?.(r, work, cost, s.staffId);
+    return 'done';
+  }
+
+  /** 取消技師工作（員工離開、閉園、道路中斷）：不扣費，恢復依原營運條件接待 */
+  endService(id: number, staffId: number): void {
+    const r = this.rides.get(id);
+    if (r?.service && r.service.staffId === staffId) r.service = null;
+  }
+
+  /** 讀檔：還原耐久度資料（已驗證） */
+  restoreCondition(id: number, c: { durability: number; broken: boolean; maintRequested: boolean; breakdowns: number; maints: number; repairs: number; upkeep: number }): void {
+    const r = this.rides.get(id);
+    if (!r) return;
+    r.durability = c.durability;
+    r.broken = c.broken;
+    r.maintRequested = c.maintRequested;
+    r.breakdowns = c.breakdowns;
+    r.maints = c.maints;
+    r.repairs = c.repairs;
+    r.upkeep = c.upkeep;
+    r.service = null;
+  }
+
   // —— 模擬 ——
 
   step(dt: number): void {
@@ -381,7 +568,7 @@ export class RideSystem {
 
   private updateRide(r: Ride, dt: number): void {
     const accepting = this.accepting(r);
-    if (!accepting && r.queue.length) this.kickQueue(r, r.open ? 'disconnected' : 'closed');
+    if (!accepting && r.queue.length) this.kickQueue(r, this.refuseReason(r));
     switch (r.phase) {
       case 'idle':
         // 沒有遊客時不運轉；第一位成功登乘（付款）後開始收集搭乘者
@@ -426,6 +613,8 @@ export class RideSystem {
         else if (r.model === 'ferris-wheel') r.anim = r.runBase + ferrisRunAngle(t / d);
         else r.anim = pirateSwing(t, d);
         if (r.timer >= d) {
+          // M07-B：實際完成一輪 → 扣除耐久度一次；降到門檻以下即故障（本輪乘客照常下乘）
+          this.wear(r);
           if (r.model === 'ferris-wheel') r.anim = r.runBase + Math.PI * 2;
           else if (r.model === 'pirate-ship') r.anim = 0;
           r.phase = 'unloading';
