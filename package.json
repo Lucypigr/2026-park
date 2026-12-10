@@ -1,7 +1,7 @@
 {
   "name": "tiny-park-tycoon",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Tiny Park Tycoon — 寫實微縮模型風遊樂園經營模擬（Three.js + TypeScript + Vite）",
   "type": "module",
   "engines": {
@@ -12,7 +12,7 @@
     "typecheck": "tsc --noEmit",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
-    "test:e2e": "node tests/e2e.mjs && node tests/e2e-build.mjs --skip-build && node tests/e2e-guests.mjs --skip-build && node tests/e2e-rides.mjs --skip-build && node tests/e2e-economy.mjs --skip-build && node tests/e2e-services.mjs --skip-build && node tests/e2e-save.mjs --skip-build && node tests/e2e-staff.mjs --skip-build",
+    "test:e2e": "node tests/e2e.mjs && node tests/e2e-build.mjs --skip-build && node tests/e2e-guests.mjs --skip-build && node tests/e2e-rides.mjs --skip-build && node tests/e2e-economy.mjs --skip-build && node tests/e2e-services.mjs --skip-build && node tests/e2e-save.mjs --skip-build && node tests/e2e-staff.mjs --skip-build && node tests/e2e-maint.mjs --skip-build",
     "test:unit": "node --import ./tests/register-ts.mjs --test tests/unit/*.test.ts",
     "test:e2e:build": "node tests/e2e-build.mjs"
   },

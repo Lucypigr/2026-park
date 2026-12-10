@@ -198,6 +198,8 @@ export class GuestsView {
   update(guests: Iterable<Figure>, alpha: number, dt: number, selectedId: number | null, poses: RidePoseSource | null = null): void {
     const map = this.map;
     let i = 0;
+    let anyMech = false;
+    let anyJanitor = false;
     const seen = new Set<number>();
     this.ring.visible = false;
     for (const g of guests) {
@@ -327,6 +329,8 @@ export class GuestsView {
       this.setPart(this.legs, i * 2, -0.034, HIP_Y, 0, swing * ws + legX * sit, -legZ);
       this.setPart(this.legs, i * 2 + 1, 0.034, HIP_Y, 0, -swing * ws + legX * sit, legZ);
       const mech = g.kind === 'mechanic';
+      if (mech) anyMech = true;
+      else anyJanitor = true;
       if (mech) {
         // 維修技師：雙手前伸、交替上下（扳手／敲打動作）
         const bobL = Math.sin(a.sweep * 1.4) * 0.35 * a.work;
@@ -389,8 +393,15 @@ export class GuestsView {
     }
     this.visibleCount = i;
     for (const m of [this.torso, this.head, this.hair]) this.commit(m, i);
-    if (this.broom) this.commit(this.broom, i);
-    if (this.toolbox) this.commit(this.toolbox, i);
+    // 沒有該職業時整個 InstancedMesh 不繪製（不多佔 Draw Call 與陰影）
+    if (this.broom) {
+      this.commit(this.broom, i);
+      this.broom.visible = anyJanitor;
+    }
+    if (this.toolbox) {
+      this.commit(this.toolbox, i);
+      this.toolbox.visible = anyMech;
+    }
     for (const m of [this.legs, this.arms]) this.commit(m, i * 2);
   }
 

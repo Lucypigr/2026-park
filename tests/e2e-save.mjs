@@ -453,7 +453,7 @@ if (only('recovery')) {
   await page.setInputFiles('.menu-file', { name: 'park.json', mimeType: 'application/json', buffer: importBuf });
   await page.waitForFunction(() => window.__TPT__.save.dialog() === 'confirm-import', null, { timeout: 5000 }).catch(() => {});
   const preview = (await page.locator('.dialog-card').innerText()).replace(/\s+/g, ' ');
-  check(`[${L}] 匯入預覽：營業日、資金、版本、存檔時間`, preview.includes(`Day ${imp.park.ops.day}`) && preview.includes(money$(imp.park.money)) && preview.includes('v0.1.0') && preview.includes('存檔時間'), preview);
+  check(`[${L}] 匯入預覽：營業日、資金、版本、存檔時間`, preview.includes(`Day ${imp.park.ops.day}`) && preview.includes(money$(imp.park.money)) && preview.includes(`v${imp.gameVersion}`) && preview.includes('存檔時間'), preview);
   await page.screenshot({ path: join(SHOTS, 'save-import-preview-desktop.png') });
   await page.click('[data-action="dialog-cancel"]');
   check(`[${L}] 取消匯入：存檔未變更`, (await rawSlot(page)) === before);

@@ -288,7 +288,7 @@ if (only('desktop')) {
     .catch(() => false);
   check(`[${L}] 下一日自動存檔`, savedOk);
   const raw = JSON.parse(await G(page, () => window.__TPT__.save.raw('main')));
-  check(`[${L}] 存檔 v2：員工、垃圾桶、地面垃圾、廁所清潔度、已扣薪日`, raw.version === 2 && raw.park.staff.members.length === 2 && raw.park.bins.length === 3 && Array.isArray(raw.park.litter.items) && raw.park.ops.wagesPaidDay === 1, JSON.stringify({ v: raw.version, staff: raw.park.staff, bins: raw.park.bins, w: raw.park.ops.wagesPaidDay }));
+  check(`[${L}] 存檔（v3，含 M07-A 員工、垃圾桶、地面垃圾、廁所清潔度、已扣薪日）`, raw.version === 3 && raw.park.staff.members.length === 2 && raw.park.bins.length === 3 && Array.isArray(raw.park.litter.items) && raw.park.ops.wagesPaidDay === 1, JSON.stringify({ v: raw.version, staff: raw.park.staff, bins: raw.park.bins, w: raw.park.ops.wagesPaidDay }));
   await page.reload();
   await page.waitForFunction(() => window.__TPT__?.ready === true, null, { timeout: 30000 });
   await sleep(800);

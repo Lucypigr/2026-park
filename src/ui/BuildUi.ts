@@ -719,7 +719,11 @@ export class BuildUi {
         : `#${r.service.staffId} 等待乘客下乘`
       : r.assigned !== null
         ? `#${r.assigned} 前往・預估 ${fmtMoney(r.cost)}`
-        : `${r.broken ? '維修' : '保養'}費 ${fmtMoney(r.cost)}${r.maintRequested ? '・已安排' : ''}`;
+        : r.broken
+          ? `故障・維修費 ${fmtMoney(r.cost)}`
+          : r.maintRequested || r.durability <= r.autoAt
+            ? `待保養・保養費 ${fmtMoney(r.cost)}${r.maintRequested ? '（已安排）' : ''}`
+            : `正常・保養費 ${fmtMoney(r.cost)}`;
     this.detail([
       ['耐久度', `${d}%・${r.condition}`, durTone, r.durability],
       ['維修', svcText, r.service ? 'ok' : r.broken ? 'warn' : undefined],

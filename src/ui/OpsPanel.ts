@@ -509,7 +509,7 @@ function upkeepSection(r: DayReport): string {
     `<div class="rep-grid">` +
     `<table class="ops-table"><tbody>` +
     line('維修技師', `${r.mechanicCount} 名`) +
-    line('技師薪資', money(-r.mechanicWages), 'exp') +
+    line('維修技師薪資', money(-r.mechanicWages), 'exp') +
     line('故障次數', `${u.breakdowns} 次`, u.breakdowns ? 'neg' : '') +
     line('結算時故障', `${u.brokenAtClose} 座`, u.brokenAtClose ? 'neg' : '') +
     `</tbody></table>` +
