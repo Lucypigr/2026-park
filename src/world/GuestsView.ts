@@ -146,9 +146,9 @@ export class GuestsView {
     this.hair = make(hair, capacity, 'hair', false);
     if (style === 'janitor') {
       // 掃帚：握把＋刷頭合併為單一幾何，樞軸在右手
-      const handle = new THREE.CylinderGeometry(0.009, 0.009, 0.42, 6);
+      const handle = new THREE.CylinderGeometry(0.013, 0.013, 0.42, 6);
       handle.translate(0, -0.1, 0);
-      const head = new THREE.BoxGeometry(0.11, 0.045, 0.035);
+      const head = new THREE.BoxGeometry(0.15, 0.06, 0.05);
       head.translate(0, -0.32, 0);
       const g = mergeGeometries([handle.toNonIndexed(), head.toNonIndexed()]);
       handle.dispose();

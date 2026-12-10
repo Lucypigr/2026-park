@@ -174,10 +174,10 @@ export class StaffPanel {
             (r) =>
               `<tr data-staff="${r.id}" class="st-${r.stateKey}${r.stranded ? ' stranded' : ''}">` +
               `<td class="who">${duty ? `<button type="button" class="link-btn" data-action="staff-focus" data-staff="${r.id}" aria-label="在場景中選取清潔人員 #${r.id}">` : ''}${esc(r.kind)} #${r.id}${duty ? '</button>' : ''}</td>` +
-              `<td><span class="staff-state">${esc(r.state)}</span>${r.task ? `<small class="staff-task">${esc(r.task)}</small>` : ''}${r.stranded ? '<small class="staff-task warn">無法抵達道路</small>' : ''}</td>` +
-              `<td><select data-action="staff-room" data-staff="${r.id}" aria-label="清潔人員 #${r.id} 的休息室"${manage && rooms.length > 1 ? '' : ' disabled'}>${roomOpts(r)}</select></td>` +
-              `<td>${r.jobsToday} 項<small class="staff-task">累計 ${r.jobsTotal}</small></td>` +
-              `<td><button type="button" class="ctx-btn tone-danger staff-fire" data-action="staff-fire" data-staff="${r.id}" aria-label="解僱清潔人員 #${r.id}"${manage ? '' : ' disabled'}>解僱</button></td>` +
+              `<td class="st"><span class="staff-state">${esc(r.state)}</span>${r.task ? `<small class="staff-task">${esc(r.task)}</small>` : ''}${r.stranded ? '<small class="staff-task warn">無法抵達道路</small>' : ''}</td>` +
+              `<td class="room"><select data-action="staff-room" data-staff="${r.id}" aria-label="清潔人員 #${r.id} 的休息室"${manage && rooms.length > 1 ? '' : ' disabled'}>${roomOpts(r)}</select></td>` +
+              `<td class="jobs">${r.jobsToday} 項<small class="staff-task">累計 ${r.jobsTotal}</small></td>` +
+              `<td class="act"><button type="button" class="ctx-btn tone-danger staff-fire" data-action="staff-fire" data-staff="${r.id}" aria-label="解僱清潔人員 #${r.id}"${manage ? '' : ' disabled'}>解僱</button></td>` +
               `</tr>`,
           )
           .join('') +
