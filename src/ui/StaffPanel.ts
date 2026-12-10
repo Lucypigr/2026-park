@@ -70,15 +70,15 @@ export class StaffPanel {
     this.root.setAttribute('role', 'dialog');
     this.root.setAttribute('aria-label', '員工管理');
     this.root.hidden = true;
-    const head = el('div', 'ops-head');
-    head.append(el('h2', 'ops-title', '員工管理'));
+    const head = el('div', 'staff-head');
+    head.append(el('h2', 'staff-title', '員工管理'));
     const close = el('button', 'help-close ops-close', '✕') as HTMLButtonElement;
     close.type = 'button';
     close.setAttribute('aria-label', '關閉員工管理');
     close.addEventListener('click', () => this.close());
     head.append(el('span', 'staff-head-gap'), close);
 
-    const body = el('div', 'ops-body staff-body');
+    const body = el('div', 'staff-scroll staff-body');
     this.summary = el('div', 'staff-summary');
     const hireRow = el('div', 'staff-hire');
     this.hireBtn = el('button', 'ctx-btn tone-primary', '') as HTMLButtonElement;
