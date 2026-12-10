@@ -4,13 +4,14 @@ import type { Guest } from '../guests/Guest';
 import { clampPrice } from '../economy/economyConfig';
 import { willingToPay } from '../economy/pricing';
 import { localToTile, tileToLocal, type Pt } from '../rides/rideGeometry';
+import { CLEANING_RULES } from '../staff/staffConfig';
 import { DEFAULT_SERVICE_RULES, isServiceDef, SERVICE_SPECS, type ServiceRules, type ServiceSpec, type ServiceStatus } from './serviceConfig';
 
 /** 遊客離開服務設施的原因 */
 export type ServiceRelease = 'done' | 'timeout' | 'no-money' | 'closed' | 'disconnected' | 'removed' | 'park-closed';
 
 /** 服務設施不接受遊客的原因 */
-export type ServiceUnavailable = 'closed' | 'disconnected' | 'full' | 'no-money' | 'too-expensive';
+export type ServiceUnavailable = 'closed' | 'disconnected' | 'full' | 'no-money' | 'too-expensive' | 'cleaning';
 
 /** ServiceSystem 需要的外部功能（由 GuestManager 實作） */
 export interface ServiceHost {
@@ -19,8 +20,8 @@ export interface ServiceHost {
   /** 道路格索引是否仍可行走 */
   isWalkableIndex(i: number): boolean;
   index(x: number, z: number): number;
-  /** 服務完成（已付款）：恢復需求、增加滿意度 */
-  served(g: Guest, s: Service, price: number, cost: number): void;
+  /** 服務完成（已付款）：恢復需求、增加滿意度；cleanBefore＝使用時的廁所清潔度（其他設施 100） */
+  served(g: Guest, s: Service, price: number, cost: number, cleanBefore: number): void;
   /** 遊客交回道路系統；outTile 為入口道路格索引（-1＝道路已不存在，受困等待） */
   released(g: Guest, s: Service, reason: ServiceRelease, outTile: number): void;
 }
@@ -43,6 +44,10 @@ export interface Service {
   uses: number;
   revenue: number;
   cost: number;
+  /** M07：清潔度 0–100（只有公共廁所會變髒；其他設施固定 100） */
+  clean: number;
+  /** M07：清潔人員已抵達，暫停接受新遊客（使用中與已排隊的遊客先完成） */
+  cleanHold: boolean;
   /** 快取：占地中心、旋轉、入口邊緣與朝外方向 */
   center: Pt;
   rot: number;
@@ -114,12 +119,13 @@ export class ServiceSystem {
   }
 
   accepting(s: Service): boolean {
-    return s.open && s.connected && this.acceptingNew;
+    return s.open && s.connected && this.acceptingNew && !s.cleanHold;
   }
 
   status(s: Service): ServiceStatus {
     if (!s.open) return 'closed';
     if (!s.connected) return 'disconnected';
+    if (s.cleanHold) return 'cleaning';
     return this.users(s) + s.queue.length > 0 ? 'busy' : 'idle';
   }
 
@@ -141,6 +147,7 @@ export class ServiceSystem {
     const s = this.services.get(id);
     if (!s || !s.open || !this.acceptingNew) return 'closed';
     if (!s.connected) return 'disconnected';
+    if (s.cleanHold) return 'cleaning';
     if (this.users(s) >= s.spec.capacity && s.queue.length >= s.spec.queueMax) return 'full';
     if (g.money < s.price) return 'no-money';
     if (!willingToPay(s.price, s.spec.price, g.tolerance)) return 'too-expensive';
@@ -201,6 +208,8 @@ export class ServiceSystem {
       uses: 0,
       revenue: 0,
       cost: 0,
+      clean: 100,
+      cleanHold: false,
       center: zero,
       rot: 0,
       geoKey: '',
@@ -281,6 +290,25 @@ export class ServiceSystem {
       g.stateTime = 0;
     }
     return null;
+  }
+
+  /** M07：清潔人員抵達／離開：暫停或恢復接受新遊客 */
+  setCleanHold(id: number, on: boolean): void {
+    const s = this.services.get(id);
+    if (s) s.cleanHold = on;
+  }
+
+  /** M07：清潔完成，恢復清潔度並重新接受遊客 */
+  cleaned(id: number): void {
+    const s = this.services.get(id);
+    if (!s) return;
+    s.clean = 100;
+    s.cleanHold = false;
+  }
+
+  /** 公共廁所（清潔任務與園區清潔度） */
+  *restrooms(): IterableIterator<Service> {
+    for (const s of this.services.values()) if (s.spec.kind === 'restroom') yield s;
   }
 
   /** 移除遊客的服務紀錄（遊客被清除時） */
@@ -392,7 +420,10 @@ export class ServiceSystem {
       s.cost += cost;
     }
     s.uses++;
-    this.host.served(g, s, price, cost);
+    const before = s.clean;
+    // M07：每位遊客完成使用後，廁所清潔度下降
+    if (s.spec.kind === 'restroom') s.clean = Math.max(0, s.clean - CLEANING_RULES.restroomDirtPerUse);
+    this.host.served(g, s, price, cost, before);
     this.release(s, g, 'done');
   }
 

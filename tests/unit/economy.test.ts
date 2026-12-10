@@ -594,10 +594,13 @@ test('連續 3 個完整營業日：每日報表對帳、期末＝下一日期�
 });
 
 test('財務摘要公式與類型', () => {
-  const t = { ticket: 100, 'ride-fare': 300, 'food-sale': 0, 'ride-cost': 120, 'food-cost': 0, maintenance: 50, build: 400, refund: 60 };
+  const t = { ticket: 100, 'ride-fare': 300, 'food-sale': 0, 'ride-cost': 120, 'food-cost': 0, maintenance: 50, 'staff-wage': 0, build: 400, refund: 60 };
   assert.deepEqual(summarize(t), { operatingRevenue: 400, operatingCost: 170, operatingProfit: 230, netChange: -110 });
   // M06：營業收入含餐飲收入、營業成本含餐飲商品成本
   const f = { ...t, 'food-sale': 80, 'food-cost': 24 };
   assert.deepEqual(summarize(f), { operatingRevenue: 480, operatingCost: 194, operatingProfit: 286, netChange: -54 });
-  assert.equal(FINANCE_KINDS.length, 8);
+  assert.equal(FINANCE_KINDS.length, 9);
+  // M07：員工薪資計入營業成本
+  const w = { ...f, 'staff-wage': 200 };
+  assert.deepEqual(summarize(w), { operatingRevenue: 480, operatingCost: 394, operatingProfit: 86, netChange: -254 });
 });

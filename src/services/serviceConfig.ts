@@ -4,7 +4,7 @@ import type { NeedKey } from '../guests/needsConfig';
  * M06 商店與服務設施的集中設定（初始平衡數值）。以建造資料的設施 id 為鍵。
  *  - 漢堡店／飲料店：付費商品（售價可調 $0–100，預設售價也是價格接受程度的參考價格）。
  *  - 公共廁所／休息長椅：免費。
- * 本階段不含庫存、補貨、商品種類、員工、清潔與故障。
+ * 本階段不含庫存、補貨、商品種類與故障；廁所清潔度與清潔人員見 `staff/`（M07-A）。
  */
 
 export type ServiceKind = 'food' | 'restroom' | 'bench';
@@ -57,11 +57,12 @@ export const DEFAULT_SERVICE_RULES: ServiceRules = {
 export const isServiceDef = (defId: string): boolean => defId in SERVICE_SPECS;
 
 /** 營運狀態 */
-export type ServiceStatus = 'closed' | 'disconnected' | 'idle' | 'busy';
+export type ServiceStatus = 'closed' | 'disconnected' | 'idle' | 'busy' | 'cleaning';
 
 export const SERVICE_STATUS_LABELS: Record<ServiceStatus, string> = {
   closed: '停止營運',
   disconnected: '未連接道路',
   idle: '等待顧客',
   busy: '服務中',
+  cleaning: '清潔中（暫停使用）',
 };

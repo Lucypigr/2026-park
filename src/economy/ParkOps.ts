@@ -132,7 +132,32 @@ export interface DayReport {
   /** 主要不滿原因（依累計扣除量排序，最多 3 項） */
   readonly complaints: readonly ComplaintStat[];
   readonly services: readonly ServiceReport[];
+  // —— M07-A：員工與清潔 ——
+  /** 員工薪資（依開園時的員工名單，結算前扣除一次）與當日名單人數 */
+  readonly wages: number;
+  readonly staffCount: number;
+  readonly cleaning: CleaningReport;
 }
+
+/** 每日清潔統計 */
+export interface CleaningReport {
+  /** 購買後產生的垃圾、投入垃圾桶、留在道路上 */
+  readonly litterGenerated: number;
+  readonly litterBinned: number;
+  readonly litterDropped: number;
+  /** 清潔人員完成：清理道路垃圾、清空垃圾桶、清潔廁所 */
+  readonly litterCleaned: number;
+  readonly binsEmptied: number;
+  readonly restroomsCleaned: number;
+  /** 閉園時仍留在道路上的垃圾與已滿的垃圾桶 */
+  readonly litterAtClose: number;
+  readonly fullBinsAtClose: number;
+  /** 營業時間的平均園區清潔度（每模擬秒取樣；沒有樣本為 null）與結算時的清潔度 */
+  readonly cleanlinessAvg: number | null;
+  readonly cleanlinessEnd: number;
+}
+
+const zeroCleaning = () => ({ litterGenerated: 0, litterBinned: 0, litterDropped: 0, litterCleaned: 0, binsEmptied: 0, restroomsCleaned: 0 });
 
 export const loadOf = (s: { riders: number; seats: number; runs: number }): number | null => (s.runs > 0 && s.seats > 0 ? s.riders / s.seats : null);
 
@@ -169,6 +194,11 @@ export class ParkOps {
   private abnormalLeaves = 0;
   private satisfactionSum = 0;
   private lost = new Map<MoodReason, { points: number; guests: number }>();
+  /** M07：開園時確定的員工名單（薪資依此計算）、已支付薪資的營業日 */
+  private wageRoster = { wages: 0, count: 0 };
+  private wagesPaidDay = 0;
+  private cleaningStats = zeroCleaning();
+  private cleanSamples = { sum: 0, n: 0, timer: 0 };
   private readonly reports: DayReport[] = [];
   private readonly listeners = new Set<() => void>();
 
@@ -182,7 +212,31 @@ export class ParkOps {
     guests.setAdmission({ ticketReference: config.ticketPrice, toleranceMin: config.toleranceMin, toleranceMax: config.toleranceMax }, config.ticketPrice);
     guests.setSpawning(false);
     guests.subscribe((e) => this.onGuestEvent(e));
+    guests.staff.setManageable(true);
     state.setDay(clock.day);
+  }
+
+  /** 今日員工薪資：營業中為開園名單（確定），準備中為目前名單（預估），結算後為剛結算的金額 */
+  get wagesToday(): { amount: number; staff: number; fixed: boolean } {
+    if (this.phase === 'settlement' && this.lastReport) return { amount: this.lastReport.wages, staff: this.lastReport.staffCount, fixed: true };
+    if (this.phase === 'open' || this.phase === 'closing') return { amount: this.wageRoster.wages, staff: this.wageRoster.count, fixed: true };
+    return { amount: this.guests.staff.dailyWages, staff: this.guests.staff.count, fixed: false };
+  }
+
+  /** 今日清潔統計（結算畫面時為剛結算的那一天） */
+  get cleaningToday(): CleaningReport {
+    if (this.phase === 'settlement' && this.lastReport) return this.lastReport.cleaning;
+    return this.cleaningReport();
+  }
+
+  private cleaningReport(): CleaningReport {
+    return {
+      ...this.cleaningStats,
+      litterAtClose: this.guests.cleaning.litterCount,
+      fullBinsAtClose: this.guests.cleaning.fullBins,
+      cleanlinessAvg: this.cleanSamples.n ? this.cleanSamples.sum / this.cleanSamples.n : null,
+      cleanlinessEnd: this.guests.cleanlinessDetail().score,
+    };
   }
 
   // —— 查詢 ——
@@ -300,6 +354,12 @@ export class ParkOps {
     this.openTime = 0;
     this.clock.minute = this.config.openMinute;
     if (this.clock.speed === 0) this.clock.speed = 1;
+    // M07：薪資依開園時的員工名單計算；營業中不可聘僱或解僱；員工從休息室開始工作
+    const staff = this.guests.staff;
+    this.wageRoster = { wages: staff.dailyWages, count: staff.count };
+    staff.setManageable(false);
+    staff.setOnDuty(true);
+    this.cleanSamples = { sum: 0, n: 0, timer: 0 };
     this.guests.setSpawning(true);
     this.emit();
     return true;
@@ -373,6 +433,7 @@ export class ParkOps {
       minute: this.clock.minute,
       speed: this.clock.speed,
       settledDay: this.settledDay,
+      wagesPaidDay: this.wagesPaidDay,
       startMoney: this.startMoney,
       ticketPrice: this.ticketPrice,
       reports: this.reports.map((r) => structuredCloneReport(r)),
@@ -389,6 +450,10 @@ export class ParkOps {
     this.openTime = 0;
     this.closingTime = 0;
     this.settledDay = s.settledDay;
+    this.wagesPaidDay = s.wagesPaidDay;
+    this.wageRoster = { wages: 0, count: 0 };
+    this.cleaningStats = zeroCleaning();
+    this.cleanSamples = { sum: 0, n: 0, timer: 0 };
     this.startMoney = s.startMoney;
     this.admissions = 0;
     this.rejected = 0;
@@ -405,6 +470,8 @@ export class ParkOps {
     this.reports.length = 0;
     this.reports.push(...s.reports.map((r) => structuredCloneReport(r)));
     this.guests.setSpawning(false);
+    this.guests.staff.setOnDuty(false);
+    this.guests.staff.setManageable(true);
     this.guests.setTicketPrice(s.ticketPrice);
     this.state.setDay(s.day);
     this.emit();
@@ -451,6 +518,15 @@ export class ParkOps {
       if (this.openTime >= c.dayRealSeconds - 1e-6) this.startClosing();
     }
     this.guests.step(dt);
+    // M07：營業中每模擬秒取樣園區清潔度（每日平均）
+    if (phase === 'open') {
+      this.cleanSamples.timer += dt;
+      if (this.cleanSamples.timer >= 1 - 1e-9) {
+        this.cleanSamples.timer -= 1;
+        this.cleanSamples.sum += this.guests.cleanliness;
+        this.cleanSamples.n++;
+      }
+    }
     if (this.clock.phase === 'closing') {
       this.closingTime += dt;
       if (this.closingTime >= c.closingTimeout && this.guests.count > 0) this.evacuated += this.guests.evacuate();
@@ -464,6 +540,8 @@ export class ParkOps {
     this.closingTime = 0;
     // 停止生成；尚未登乘（未付款）的遊客退出隊伍並離園，已付款者完成本輪後離開
     this.guests.setSpawning(false);
+    // M07：員工不再接新工作：取消未完成的工作與占用、離開場景（未清理的環境保留到下一日）
+    this.guests.staff.setOnDuty(false);
     this.emit();
   }
 
@@ -472,11 +550,17 @@ export class ParkOps {
     return true;
   }
 
-  /** 結算（每日只執行一次）：扣除維護費 → 產生報表 → 開始新的記帳日 */
+  /** 結算（每日只執行一次）：扣除維護費與員工薪資 → 產生報表 → 開始新的記帳日 */
   private settle(): void {
     if (this.settledDay === this.clock.day) return;
     this.settledDay = this.clock.day;
     this.finance.charge(this.config.dailyMaintenance, { kind: 'maintenance' });
+    // M07：員工薪資（開園時的名單）每日只扣一次；已支付的營業日隨存檔保存，讀檔與跨日不重複扣除
+    if (this.wagesPaidDay !== this.clock.day) {
+      this.wagesPaidDay = this.clock.day;
+      this.finance.charge(this.wageRoster.wages, { kind: 'staff-wage' });
+    }
+    const cleaning = this.cleaningReport();
     const { totals } = this.finance.closeDay();
     const sum = summarize(totals);
     for (const r of this.guests.rides.all) if (!this.rideStats.has(r.id)) this.rideStats.set(r.id, this.emptyStats(r.id, r.placement.def.id, r.placement.def.name));
@@ -511,6 +595,9 @@ export class ParkOps {
         ...[...this.guests.services.all].map((sv) => this.serviceToday(sv.id)!),
         ...[...this.serviceStats.values()].filter((x) => !this.guests.services.get(x.id)).map((x) => ({ ...x, net: x.revenue - x.cost })),
       ],
+      wages: totals['staff-wage'],
+      staffCount: this.wageRoster.count,
+      cleaning,
     };
     this.reports.push(report);
     while (this.reports.length > this.config.historyDays) this.reports.shift();
@@ -528,7 +615,11 @@ export class ParkOps {
     this.abnormalLeaves = 0;
     this.satisfactionSum = 0;
     this.lost = new Map();
+    this.cleaningStats = zeroCleaning();
+    this.cleanSamples = { sum: 0, n: 0, timer: 0 };
+    this.wageRoster = { wages: 0, count: 0 };
     this.clock.phase = 'settlement';
+    this.guests.staff.setManageable(true);
     this.emit();
   }
 
@@ -581,6 +672,16 @@ export class ParkOps {
         if (top) this.lost.get(top)!.guests++;
         break;
       }
+      case 'litter':
+        if (e.action === 'generate') this.cleaningStats.litterGenerated++;
+        else if (e.action === 'bin') this.cleaningStats.litterBinned++;
+        else this.cleaningStats.litterDropped++;
+        break;
+      case 'staff-job':
+        if (e.task === 'litter') this.cleaningStats.litterCleaned++;
+        else if (e.task === 'bin') this.cleaningStats.binsEmptied++;
+        else this.cleaningStats.restroomsCleaned++;
+        break;
       case 'ride-run': {
         const s = this.statsFor(e.placement.id, e.placement.def.id, e.placement.def.name);
         s.runs++;
@@ -621,6 +722,8 @@ export interface OpsSnapshot {
   readonly speed: Speed;
   /** 最後一個已結算的營業日（防止重複結算與重複扣維護費） */
   readonly settledDay: number;
+  /** M07：最後一個已支付員工薪資的營業日（與 settledDay 相同；讀檔與跨日不重複扣除） */
+  readonly wagesPaidDay: number;
   /** 目前記帳日的期初資金 */
   readonly startMoney: number;
   readonly ticketPrice: number;

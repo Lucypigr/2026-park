@@ -30,6 +30,8 @@ test('建造清單：數值與規格一致', () => {
     'drink-shop': [1500, 2, 2],
     restroom: [1000, 2, 2],
     bench: [100, 2, 1],
+    'trash-bin': [75, 1, 1],
+    'staff-room': [1200, 2, 2],
     'park-tree': [150, 1, 1],
   };
   assert.equal(FACILITIES.length, Object.keys(expected).length);

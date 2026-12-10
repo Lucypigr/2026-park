@@ -159,6 +159,11 @@ export interface Guest {
   inside: boolean;
   /** 因滿意度過低提早離園 */
   earlyLeave: boolean;
+  // —— M07：垃圾 ——
+  /** 攜帶的垃圾（0 或 1 單位；成功購買漢堡或飲料後可能產生） */
+  litter: number;
+  /** 找不到垃圾桶時，再走幾格道路後留在地上（0＝尚未決定） */
+  litterDrop: number;
 }
 
 export const tileIndex = (width: number, x: number, z: number) => z * width + x;

@@ -26,7 +26,11 @@ export function capturePark(t: SaveTarget): ParkSave {
     .map((p) => ({ id: p.id, type: p.def.id, x: p.x, z: p.z, rot: p.rot, paid: p.paid }))
     .sort((a, b) => a.id - b.id);
   const rides = [...t.guests.rides.all].map((r) => ({ id: r.id, open: r.open, price: r.price, served: r.served, revenue: r.revenue, runs: r.runs, cost: r.cost })).sort((a, b) => a.id - b.id);
-  const services = [...t.guests.services.all].map((s) => ({ id: s.id, open: s.open, price: s.price, uses: s.uses, revenue: s.revenue, cost: s.cost })).sort((a, b) => a.id - b.id);
+  const services = [...t.guests.services.all].map((s) => ({ id: s.id, open: s.open, price: s.price, uses: s.uses, revenue: s.revenue, cost: s.cost, clean: s.clean })).sort((a, b) => a.id - b.id);
+  const cleaning = t.guests.cleaning;
+  const bins = [...cleaning.allBins].map((b) => ({ id: b.id, fill: b.fill })).sort((a, b) => a.id - b.id);
+  const litter = { nextId: cleaning.nextLitterId, items: [...cleaning.litter].map((l) => ({ id: l.id, x: l.x, z: l.z })).sort((a, b) => a.id - b.id) };
+  const staff = t.guests.staff.snapshot();
   return {
     land: { width: map.width, depth: map.depth },
     startingMoney: STARTING_MONEY,
@@ -35,6 +39,9 @@ export function capturePark(t: SaveTarget): ParkSave {
     placements,
     rides,
     services,
+    bins,
+    litter,
+    staff: { nextId: staff.nextId, members: staff.members.map((m) => ({ ...m })) },
     finance: t.finance.snapshot(),
     ops: t.ops.snapshot(),
     guests: t.guests.snapshot(),
@@ -73,9 +80,15 @@ export function applyPark(t: SaveTarget, park: ParkSave): void {
     sv.uses = s.uses;
     sv.revenue = s.revenue;
     sv.cost = s.cost;
+    sv.clean = s.clean;
+    sv.cleanHold = false;
   }
   // 開放狀態改變後重新判斷可接受遊客
   t.guests.worldChanged();
+  // M07：道路垃圾、垃圾桶填充量與員工名單（員工不在場景中，營業時從休息室出發）
+  t.guests.cleaning.restoreLitter(park.litter.items, park.litter.nextId);
+  for (const b of park.bins) t.guests.cleaning.setFill(b.id, b.fill);
+  t.guests.staff.restore(park.staff.members, park.staff.nextId);
   t.finance.restore(park.finance);
   t.state.restore(park.money, park.ops.day);
   t.ops.restore(park.ops);

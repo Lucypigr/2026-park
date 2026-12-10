@@ -26,7 +26,12 @@ export type MoodReason =
   | 'queue'
   | 'price'
   | 'missing'
-  | 'stranded';
+  | 'stranded'
+  // M07：環境清潔
+  | 'clean'
+  | 'litter'
+  | 'bin-full'
+  | 'dirty-restroom';
 
 export const MOOD_REASON_LABELS: Record<MoodReason, string> = {
   ride: '遊樂設施',
@@ -40,6 +45,10 @@ export const MOOD_REASON_LABELS: Record<MoodReason, string> = {
   price: '價格太高',
   missing: '找不到需要的設施',
   stranded: '道路不通受困',
+  clean: '園區整潔',
+  litter: '地上垃圾多',
+  'bin-full': '垃圾桶滿了',
+  'dirty-restroom': '廁所太髒',
 };
 
 export interface NeedsConfig {
