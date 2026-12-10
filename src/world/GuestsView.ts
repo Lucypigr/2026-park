@@ -34,8 +34,8 @@ export interface Figure {
 
 export type FigureStyle = 'guest' | 'janitor';
 
-/** 清潔人員制服（與遊客衣著區隔：墨綠工作服＋芥末黃工作帽） */
-const UNIFORM = { shirt: '#2f6b5f', pants: '#33445c', cap: '#d6a940', broom: '#8b6443' };
+/** 清潔人員制服（與遊客衣著區隔：上下同色的藍綠連身工作服＋芥末黃工作帽、掃帚） */
+const UNIFORM = { shirt: '#2b7a86', pants: '#2b7a86', cap: '#e2b33c', broom: '#9a6b40' };
 /** 工作中的狀態（面向工作目標並做掃地動作） */
 const WORK_STATES = new Set(['cleaning', 'emptying-bin', 'cleaning-restroom']);
 

@@ -11,7 +11,8 @@ import type { CleaningSystem } from '../staff/CleaningSystem';
 
 const MAX_PER_TILE = 5;
 const MAX_INSTANCES = 3000;
-const COLORS = ['#eeeae0', '#b5563f', '#d8b04a', '#e3ddd0', '#6c8fa8', '#c9c2b0'];
+// 微縮模型風略為放大（實際比例下在預設鏡頭幾乎看不見）；以白紙為主，少量紙杯紅與包裝黃
+const COLORS = ['#f4f1e8', '#c4553c', '#e0b84a', '#ebe6da', '#f4f1e8', '#7c9fb8'];
 
 function hash(n: number): number {
   let h = (n ^ 0x9e3779b9) >>> 0;
@@ -39,7 +40,7 @@ export class LitterView {
     this.map = map;
     this.root.name = 'litter';
     // 揉皺的紙團：低細分的二十面體，壓扁後像紙屑／杯子
-    this.geometry = new THREE.IcosahedronGeometry(0.035, 0);
+    this.geometry = new THREE.IcosahedronGeometry(0.055, 0);
     this.material = new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.9, flatShading: true });
     this.mesh = new THREE.InstancedMesh(this.geometry, this.material, MAX_INSTANCES);
     this.mesh.name = 'litter-pieces';
@@ -68,8 +69,8 @@ export class LitterView {
       const n = Math.min(ids.length, MAX_PER_TILE);
       for (let k = 0; k < n && i < MAX_INSTANCES; k++) {
         const h = hash(ids[k]);
-        const ox = ((h & 0xff) / 255 - 0.5) * 0.7;
-        const oz = (((h >>> 8) & 0xff) / 255 - 0.5) * 0.7;
+        const ox = ((h & 0xff) / 255 - 0.5) * 0.6;
+        const oz = (((h >>> 8) & 0xff) / 255 - 0.5) * 0.6;
         this.place(i++, this.map.minX + (tx + 0.5 + ox) * ts, 0.012, this.map.minZ + (tz + 0.5 + oz) * ts, h);
       }
     }
@@ -107,7 +108,7 @@ export class LitterView {
     else this.s.set(1, 0.8, 1);
     this.e.set(0, ((h >>> 20) & 0xff) / 255 * Math.PI * 2, 0);
     this.q.setFromEuler(this.e);
-    this.p.set(x, y + 0.035 * this.s.y * 0.6, z);
+    this.p.set(x, y + 0.055 * this.s.y * 0.6, z);
     this.m.compose(this.p, this.q, this.s);
     this.mesh.setMatrixAt(i, this.m);
     this.mesh.setColorAt(i, this.color.set(COLORS[(h >>> 24) % COLORS.length]));

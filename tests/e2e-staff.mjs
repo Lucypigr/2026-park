@@ -96,6 +96,18 @@ async function closeUp(page, zoom = 2.6) {
   await sleep(500);
 }
 
+/** 鏡頭對準地格座標（可為小數）並放大 */
+async function closeAt(page, x, z, zoom) {
+  await G(page, ([x, z, zoom]) => {
+    const g = window.__TPT__.game;
+    const m = g.park.map;
+    g.rig.reset(false);
+    g.rig.panBy(m.minX + x * m.tileSize - g.rig.state.targetX, m.minZ + z * m.tileSize - g.rig.state.targetZ);
+    g.rig.transformAround({ x: 0, y: 0 }, zoom, 0);
+  }, [x, z, zoom]);
+  await sleep(500);
+}
+
 /** 員工面板內部：按鈕與選單不超出面板 */
 async function panelInner(page, label) {
   const bad = await G(page, () => {
@@ -197,6 +209,14 @@ if (only('desktop')) {
   txt = await ctxText(page);
   check(`[${L}] 點選清潔人員：情境列顯示狀態、目前工作、休息室與今日完成`, picked && txt.includes('清潔人員 #') && txt.includes('目前工作') && txt.includes('今日完成') && txt.includes('員工休息室'), txt);
   await page.screenshot({ path: join(SHOTS, 'staff-selected-desktop.png') });
+  // 近景：暫停後對準工作中的清潔人員（制服、掃帚、選取光圈、地面垃圾）
+  await G(page, () => window.__TPT__.ops.setSpeed(0));
+  const sel = (await staffList(page)).find((m) => m.onDuty);
+  const selId = await G(page, () => window.__TPT__.staff.selected());
+  const me = (await staffList(page)).find((m) => m.id === selId) ?? sel;
+  await closeAt(page, me.x, me.z, 5);
+  await page.screenshot({ path: join(SHOTS, 'staff-closeup-desktop.png') });
+  await G(page, () => window.__TPT__.ops.setSpeed(1));
   await G(page, () => window.__TPT__.staff.select(null));
 
   // —— 垃圾桶與廁所資訊 ——
@@ -291,6 +311,66 @@ if (only('desktop')) {
   await page.click('.staff-card .ops-close');
   const removed = await G(page, (id) => window.__TPT__.game.buildings.remove(id).ok, built.ids.room);
   check(`[${L}] 沒有員工隸屬後可拆除休息室`, removed === true);
+  await finish(ctx);
+}
+
+// ———————————————————— 效能（20 名清潔人員＋300 件垃圾） ————————————————————
+if (only('perf')) {
+  const L = 'staff-perf';
+  const ctx = await openPage({ viewport: { width: 1280, height: 800 }, deviceScaleFactor: 1 }, L);
+  const { page } = ctx;
+  const built = await buildPark(page);
+  const extra = await G(page, () => {
+    const g = window.__TPT__.game;
+    g.build.selectFacility('staff-room');
+    const d = g.build.state.def;
+    g.build.cancel();
+    return [[7, 19, 2], [13, 24, 3], [19, 23, 2], [25, 18, 1]].map(([x, z, r]) => g.buildings.place(d, x, z, r).ok);
+  });
+  check(`[${L}] 建造 5 座員工休息室`, built.ok && extra.every(Boolean));
+  const measure = async (label) => {
+    await sleep(2500);
+    const perf = await G(page, () => window.__TPT__.perf());
+    const st = await cleanState(page);
+    const drawn = await G(page, () => window.__TPT__.staff.drawn());
+    const guests = await G(page, () => window.__TPT__.guests.count());
+    results.push(`ℹ ${label}：遊客 ${guests}、清潔人員 ${drawn}、地面垃圾 ${st.litter}（繪製 ${st.drawnLitter} 件）：FPS ${perf.fps.toFixed(1)}，Frame ${perf.frameMs.toFixed(0)} ms，Draw Calls ${perf.drawCalls}，Triangles ${perf.triangles.toLocaleString('en-US')}`);
+    return perf;
+  };
+  // 基準：營業中約 50 名遊客、沒有員工與垃圾
+  await G(page, () => {
+    const t = window.__TPT__;
+    t.ops.open();
+    t.cleaning.state();
+    for (let i = 0; i < 200 && t.game.guests.count < 50; i++) {
+      t.game.guests.spawnNow();
+      t.game.guests.simulate(0.35);
+    }
+    for (const l of [...t.game.guests.cleaning.litter]) t.game.guests.cleaning.remove(l.id);
+    t.ops.setSpeed(0);
+  });
+  const p0 = await measure('基準（無員工、無垃圾）');
+  // 20 名清潔人員（結算後聘僱，下一日出勤）＋300 件垃圾
+  await G(page, () => {
+    const t = window.__TPT__;
+    t.ops.simulateUntil('settlement', 4000);
+    for (let i = 0; i < 20; i++) t.staff.hire();
+    t.ops.nextDay();
+    t.ops.open();
+    for (let i = 0; i < 200 && t.game.guests.count < 50; i++) {
+      t.game.guests.spawnNow();
+      t.game.guests.simulate(0.35);
+    }
+    const m = t.game.park.map;
+    const walk = [];
+    for (let i = 0; i < m.width * m.depth; i++) if (t.game.guests.pathfinder.isWalkableIndex(i)) walk.push(i);
+    for (let i = 0; i < 300; i++) t.game.guests.cleaning.drop(walk[(i * 7) % walk.length]);
+    t.ops.setSpeed(1);
+  });
+  const p1 = await measure('20 名清潔人員＋300 件垃圾（1×）');
+  check(`[${L}] 20 名清潔人員全部出勤並繪製`, (await G(page, () => window.__TPT__.staff.drawn())) === 20);
+  check(`[${L}] 增加的 Draw Calls ≤ 12（員工 6 個 InstancedMesh＋垃圾 1 個，含陰影）`, p1.drawCalls - p0.drawCalls <= 12, `${p0.drawCalls} → ${p1.drawCalls}`);
+  await page.screenshot({ path: join(SHOTS, 'staff-perf-desktop.png') });
   await finish(ctx);
 }
 
