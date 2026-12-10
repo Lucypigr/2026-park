@@ -66,7 +66,7 @@ export class StaffPanel {
   constructor(parent: HTMLElement, src: StaffPanelSource, onClose: () => void = () => {}) {
     this.src = src;
     this.onClose = onClose;
-    this.root = el('section', 'ops-card staff-card panel');
+    this.root = el('section', 'staff-card panel');
     this.root.setAttribute('role', 'dialog');
     this.root.setAttribute('aria-label', '員工管理');
     this.root.hidden = true;

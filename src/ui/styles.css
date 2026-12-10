@@ -1252,7 +1252,8 @@ body {
 }
 
 /* 營運面板（置中對話框） */
-.ops-card {
+.ops-card,
+.staff-card {
   position: absolute;
   left: 50%;
   top: 50%;

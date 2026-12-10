@@ -27,7 +27,7 @@ const staffList = (page) => G(page, () => window.__TPT__.staff.list());
 const cleanState = (page) => G(page, () => window.__TPT__.cleaning.state());
 const ctxText = (page) => page.locator('.context-bar').innerText().then((s) => s.replace(/\s+/g, ' '));
 const staffText = (page) => page.locator('.staff-card').innerText().then((s) => s.replace(/\s+/g, ' '));
-const opsText = (page) => page.locator('.ops-card:not(.staff-card)').innerText().then((s) => s.replace(/\s+/g, ' '));
+const opsText = (page) => page.locator('.ops-card').innerText().then((s) => s.replace(/\s+/g, ' '));
 
 /** 以 API 建造測試園區（建造互動已由 e2e-build 驗證）：遊樂設施、商店、廁所、3 個垃圾桶、員工休息室 */
 async function buildPark(page) {
@@ -238,7 +238,7 @@ if (only('desktop')) {
   await sleep(250);
   txt = await opsText(page);
   check(`[${L}] 營運面板：園區清潔度、地面垃圾、已滿垃圾桶、待處理工作、員工薪資`, ['園區清潔度', '地面垃圾', '已滿垃圾桶', '待處理清潔工作', '員工薪資', '結算時扣除 $200'].every((k) => txt.includes(k)), txt.slice(-500));
-  await G(page, () => document.querySelector('.ops-card:not(.staff-card) .ops-body').scrollTo(0, 1e6));
+  await G(page, () => document.querySelector('.ops-card .ops-body').scrollTo(0, 1e6));
   await sleep(150);
   await page.screenshot({ path: join(SHOTS, 'staff-ops-desktop.png') });
   await page.click('.ops-card .ops-close');
@@ -407,7 +407,7 @@ for (const [name, dev] of [
   await G(page, () => window.__TPT__.game.build.cancel());
   await page.tap('.ops-btn');
   await sleep(300);
-  await G(page, () => document.querySelector('.ops-card:not(.staff-card) .ops-body').scrollTo(0, 1e6));
+  await G(page, () => document.querySelector('.ops-card .ops-body').scrollTo(0, 1e6));
   await sleep(150);
   await layoutCheck(page, `${L} 營運面板`);
   await page.screenshot({ path: join(SHOTS, `staff-ops-mobile-${name}.png`) });
