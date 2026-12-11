@@ -280,7 +280,7 @@ test('驗證：拒絕損毀 JSON、不支援的版本、缺欄位、非有限數
   };
   assert.throws(() => parseSave('{"format":"tiny-park', env), (e: unknown) => e instanceof SaveError && e.code === 'corrupt');
   assert.throws(() => parseSave('[]', env), (e: unknown) => e instanceof SaveError && e.code === 'invalid');
-  expectErr((f) => (f.version = 4), 'unsupported', '較新版本');
+  expectErr((f) => (f.version = SAVE_VERSION + 1), 'unsupported', '較新版本');
   expectErr((f) => (f.version = 0), 'unsupported', '沒有遷移的舊版本');
   expectErr((f) => (f.format = 'other'), 'invalid', '格式');
   expectErr((f) => delete f.park.money, 'invalid', '缺少資金');

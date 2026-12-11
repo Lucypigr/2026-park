@@ -61,7 +61,12 @@ export type GuestEvent =
   /** M07：員工完成一項清潔工作 */
   | { type: 'staff-job'; staffId: number; task: TaskKind }
   | { type: 'ride-breakdown'; placement: Placement }
-  | { type: 'ride-service'; placement: Placement; work: ServiceWork; cost: number; staffId: number };
+  | { type: 'ride-service'; placement: Placement; work: ServiceWork; cost: number; staffId: number }
+  /** M08-A：生成嘗試未進行入園檢查即中止：園內已達人數上限、入口道路未連接任何可參觀設施 */
+  | { type: 'turned-away'; reason: TurnAwayReason };
+
+/** M08-A：潛在遊客無法入園（不屬於門票／設施價格等入園檢查的拒絕） */
+export type TurnAwayReason = 'capacity' | 'unreachable';
 
 export type DespawnReason = 'left' | 'timeout' | 'blocked' | 'evacuated';
 
@@ -89,6 +94,8 @@ export class GuestManager {
   private acc = 0;
   private spawnTimer = 0;
   private spawningOn = false;
+  /** M08-A：遊客吸引力倍率；生成嘗試間隔 = spawnInterval ÷ 倍率（ParkOps 每日開園時設定） */
+  private spawnRate = 1;
   private admission: AdmissionRules | null = null;
   private ticket = 0;
   private readonly recheck: number[] = [];
@@ -98,7 +105,7 @@ export class GuestManager {
   private readonly listeners = new Set<(e: GuestEvent) => void>();
   private readonly countListeners = new Set<(count: number) => void>();
   private lastCount = 0;
-  readonly stats = { spawned: 0, left: 0, timedOut: 0, blocked: 0, evacuated: 0, rejected: 0, rechecks: 0, replans: 0, earlyLeft: 0 };
+  readonly stats = { spawnAttempts: 0, capacityBlocked: 0, spawned: 0, left: 0, timedOut: 0, blocked: 0, evacuated: 0, rejected: 0, rechecks: 0, replans: 0, earlyLeft: 0 };
   /** 遊樂設施營運（排隊、登乘、運轉、下乘、收費） */
   readonly rides: RideSystem;
   /** 商店與服務設施營運（排隊、服務、交易） */
@@ -310,6 +317,20 @@ export class GuestManager {
 
   // —— 控制 ——
 
+  /** M08-A：設定遊客吸引力倍率（> 0）；只改變生成嘗試間隔，不改變入園檢查 */
+  setSpawnRate(rate: number): void {
+    this.spawnRate = Number.isFinite(rate) && rate > 0 ? rate : 1;
+  }
+
+  get attraction(): number {
+    return this.spawnRate;
+  }
+
+  /** 目前的生成嘗試間隔（模擬秒） */
+  get spawnInterval(): number {
+    return this.config.spawnInterval / this.spawnRate;
+  }
+
   /** 啟用入園規則（門票與價格接受程度）；null＝獨立測試場景 */
   setAdmission(rules: AdmissionRules | null, ticketPrice = rules?.ticketReference ?? 0): void {
     this.admission = rules;
@@ -430,9 +451,11 @@ export class GuestManager {
       }
     }
     if (this.spawningOn) {
+      // 保留餘數，使長時間的平均嘗試頻率精確等於 吸引力倍率 ÷ 基準間隔
       this.spawnTimer += dt;
-      if (this.spawnTimer >= this.config.spawnInterval) {
-        this.spawnTimer = 0;
+      const interval = this.spawnInterval;
+      if (this.spawnTimer >= interval) {
+        this.spawnTimer -= interval;
         this.trySpawn();
       }
     }
@@ -458,7 +481,16 @@ export class GuestManager {
   // —— 生成 ——
 
   private trySpawn(): boolean {
-    if (this.guests.size >= this.config.maxGuests || !this.canSpawn()) return false;
+    this.stats.spawnAttempts++;
+    if (this.guests.size >= this.config.maxGuests) {
+      this.stats.capacityBlocked++;
+      this.emit({ type: 'turned-away', reason: 'capacity' });
+      return false;
+    }
+    if (!this.canSpawn()) {
+      this.emit({ type: 'turned-away', reason: 'unreachable' });
+      return false;
+    }
     const c = this.config;
     const rr = this.rides.rules;
     let money = 0;

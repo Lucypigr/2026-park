@@ -571,7 +571,7 @@ test('M07-A 真實存檔（v2，2 日營運後）：遷移為 v3，耐久度 100
   assert.equal(old.version, 2);
   const w = world({ shops: false });
   const file = parseSave(raw, w.env);
-  assert.equal(file.version, 3);
+  assert.equal(file.version, SAVE_VERSION);
   const p = file.park;
   // 原有資料
   assert.equal(p.money, old.park.money);
@@ -626,7 +626,7 @@ test('MVP v0.1.0 真實存檔：v1 → v2 → v3 連續遷移，保留舊資料�
     assert.equal(old.version, 1);
     const w = world({ shops: false });
     const file = parseSave(raw, w.env);
-    assert.equal(file.version, 3);
+    assert.equal(file.version, SAVE_VERSION);
     assert.equal(file.park.money, old.park.money);
     assert.deepEqual(file.park.placements, old.park.placements);
     assert.equal(file.park.staff.members.length, 0);

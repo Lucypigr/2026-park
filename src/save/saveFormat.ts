@@ -4,7 +4,8 @@ import { RoadNetwork } from '../build/RoadNetwork';
 import type { Rotation } from '../build/footprint';
 import { ECONOMY, type Speed } from '../economy/economyConfig';
 import { FINANCE_KINDS, isIncomeKind, type FinanceKind, type FinanceRecord, type KindTotals } from '../economy/Finance';
-import type { DayReport, SafePhase } from '../economy/ParkOps';
+import type { DayReport, DemandReport, SafePhase } from '../economy/ParkOps';
+import { levelFor, MAX_LEVEL, REPUTATION_RULES, type ReputationDay, type ReputationSnapshot } from '../economy/reputation';
 import type { GridMap } from '../map/GridMap';
 import type { EntranceArea } from '../map/parkLayout';
 import { DURABILITY_RULES, isRideDef } from '../rides/rideConfig';
@@ -20,9 +21,10 @@ import { GAME_VERSION } from '../version';
  *  - `version` 為存檔格式版本；舊版本經由 MIGRATIONS 逐版升級，較新的版本拒絕讀取。
  *    v1：MVP v0.1.0（M06）。v2：M07-A 員工、垃圾、垃圾桶、廁所清潔度、員工薪資。
  *    v3：M07-B（v0.2.0）設施耐久度、故障、玩家安排的保養、維修技師、保養與維修費用及統計。
+ *    v4：M08-A 園區聲望、歷史最高解鎖等級、最後更新聲望的營業日、聲望歷史；報表加上聲望與客源。
  */
 export const SAVE_FORMAT = 'tiny-park-tycoon-save';
-export const SAVE_VERSION = 3;
+export const SAVE_VERSION = 4;
 /** 匯入檔案大小上限（位元組） */
 export const MAX_SAVE_BYTES = 2 * 1024 * 1024;
 
@@ -106,6 +108,8 @@ export interface OpsSave {
   readonly startMoney: number;
   readonly ticketPrice: number;
   readonly reports: DayReport[];
+  /** v4：聲望（0–100）、歷史最高解鎖等級、最後更新聲望的營業日（＝settledDay）與聲望歷史 */
+  readonly reputation: ReputationSnapshot;
 }
 
 export interface ParkSave {
@@ -180,7 +184,24 @@ export const MIGRATIONS: Readonly<Record<number, Migration>> = {
   1: migrateV1toV2,
   // v2（M07-A）→ v3（M07-B）：遊樂設施耐久度 100、沒有故障、沒有維修技師、維修統計 0；員工、垃圾、清潔度等完全保留
   2: migrateV2toV3,
+  // v3（M07-B／v0.2.0）→ v4（M08-A）：聲望 50、Lv.1、沒有聲望歷史；舊報表沒有聲望與客源資料（null）。其餘資料完全保留
+  3: migrateV3toV4,
 };
+
+function migrateV3toV4(raw: Record<string, unknown>): Record<string, unknown> {
+  if (!isObj(raw.park)) return raw;
+  const park: Record<string, unknown> = { ...raw.park };
+  if (isObj(park.ops)) {
+    const ops = park.ops;
+    park.ops = {
+      ...ops,
+      // 舊存檔已結算的營業日不再更新聲望（lastDay＝settledDay），下一次結算才開始累積
+      reputation: ops.reputation ?? { value: REPUTATION_RULES.initial, maxLevel: 1, lastDay: ops.settledDay, history: [] },
+      reports: Array.isArray(ops.reports) ? ops.reports.map((r) => (isObj(r) ? { reputation: null, demand: null, ...r } : r)) : ops.reports,
+    };
+  }
+  return { ...raw, park };
+}
 
 /** v2 存檔沒有的財務類型：補 0（不覆寫已存在的值） */
 const V3_KINDS = ['mechanic-wage', 'ride-maint', 'ride-repair'] as const;
@@ -611,7 +632,61 @@ function validateOps(v: V, raw: unknown): OpsSave {
   if (settledDay > 0 && last?.day !== settledDay) rv.fail('最後一份報表與已結算營業日不一致');
   if (settledDay === 0 && reports.length) rv.fail('尚未結算卻有報表');
   if (settledDay > 0 && reports.length < Math.min(settledDay, ECONOMY.historyDays)) rv.fail('報表數量不足');
-  return { day, phase, minute, speed, settledDay, wagesPaidDay, startMoney, ticketPrice, reports };
+  const reputation = validateReputation(v.at('reputation'), o.reputation, settledDay);
+  return { day, phase, minute, speed, settledDay, wagesPaidDay, startMoney, ticketPrice, reports, reputation };
+}
+
+const repOpts = { min: REPUTATION_RULES.min, max: REPUTATION_RULES.max };
+
+function validateRepDay(e: V, raw: unknown): ReputationDay {
+  const x = e.obj(raw);
+  const before = e.at('before').num(x.before, repOpts);
+  const after = e.at('after').num(x.after, repOpts);
+  const delta = e.at('delta').num(x.delta);
+  if (Math.abs(after - before - delta) > EPS) e.at('delta').fail('與前後聲望不一致');
+  const rating = x.rating === null ? null : e.at('rating').num(x.rating, { min: 0, max: 100 });
+  const weight = e.at('weight').num(x.weight, { min: 0, max: 1 });
+  if ((rating === null) !== (weight === 0)) e.at('weight').fail('與當日評價不一致');
+  const maxLevel = e.at('maxLevel').num(x.maxLevel, { int: true, min: 1, max: MAX_LEVEL });
+  if (maxLevel < levelFor(after)) e.at('maxLevel').fail('低於聲望對應的等級');
+  const uv = e.at('unlocked');
+  const unlocked = uv.arr(x.unlocked, MAX_LEVEL).map((n, i) => uv.at(i).num(n, { int: true, min: 2, max: maxLevel }));
+  return { day: e.at('day').num(x.day, { int: true, min: 1 }), before, after, delta, rating, samples: e.at('samples').num(x.samples, { int: true, min: 0 }), weight, maxLevel, unlocked };
+}
+
+function validateReputation(v: V, raw: unknown, settledDay: number): ReputationSnapshot {
+  const o = v.obj(raw);
+  const value = v.at('value').num(o.value, repOpts);
+  const maxLevel = v.at('maxLevel').num(o.maxLevel, { int: true, min: 1, max: MAX_LEVEL });
+  if (maxLevel < levelFor(value)) v.at('maxLevel').fail('低於目前聲望對應的等級');
+  const lastDay = v.at('lastDay').num(o.lastDay, { int: true, min: 0 });
+  // 聲望與結算同步：每個已結算的營業日都已更新（讀檔後不會重複更新）
+  if (lastDay !== settledDay) v.at('lastDay').fail('與已結算營業日不一致');
+  const hv = v.at('history');
+  const history = hv.arr(o.history, REPUTATION_RULES.historyDays).map((r, i) => validateRepDay(hv.at(i), r));
+  for (let i = 1; i < history.length; i++) if (history[i]!.day <= history[i - 1]!.day) hv.fail('營業日必須遞增');
+  const last = history[history.length - 1];
+  if (last && last.day > lastDay) hv.fail('晚於最後更新的營業日');
+  if (last && last.day === lastDay && (Math.abs(last.after - value) > EPS || last.maxLevel !== maxLevel)) hv.fail('最後一日與目前聲望不一致');
+  return { value, maxLevel, lastDay, history };
+}
+
+function validateDemand(v: V, raw: unknown, admissions: number, rejected: number): DemandReport {
+  const o = v.obj(raw);
+  const cnt = (k: string) => v.at(k).num(o[k], { int: true, min: 0 });
+  const d: DemandReport = {
+    attraction: v.at('attraction').num(o.attraction, { min: 0.01, max: 10 }),
+    interval: v.at('interval').num(o.interval, { min: 0 }),
+    potential: cnt('potential'),
+    admitted: cnt('admitted'),
+    rejected: cnt('rejected'),
+    capacity: cnt('capacity'),
+    unreachable: cnt('unreachable'),
+    maxGuests: cnt('maxGuests'),
+  };
+  if (d.admitted !== admissions || d.rejected !== rejected) v.fail('與入園／拒絕人數不一致');
+  if (d.potential !== d.admitted + d.rejected + d.capacity + d.unreachable) v.at('potential').fail('與各項加總不一致');
+  return d;
 }
 
 function validateFinance(v: V, raw: unknown, ops: OpsSave): FinanceSave {
@@ -794,8 +869,11 @@ function validateReport(v: V, raw: unknown): DayReport {
     cleanlinessAvg: co.cleanlinessAvg === null ? null : cv2.at('cleanlinessAvg').num(co.cleanlinessAvg, { min: 0, max: 100 }),
     cleanlinessEnd: cv2.at('cleanlinessEnd').num(co.cleanlinessEnd, { min: 0, max: 100 }),
   };
+  const day = v.at('day').num(o.day, { int: true, min: 1 });
+  const reputation = o.reputation === null ? null : validateRepDay(v.at('reputation'), o.reputation);
+  if (reputation && reputation.day !== day) v.at('reputation.day').fail('與報表營業日不一致');
   return {
-    day: v.at('day').num(o.day, { int: true, min: 1 }),
+    day,
     ...nums,
     rejectReasons,
     rides,
@@ -809,6 +887,8 @@ function validateReport(v: V, raw: unknown): DayReport {
     mechanicWages,
     mechanicCount: v.at('mechanicCount').num(o.mechanicCount, { int: true, min: 0, max: STAFF_RULES.maxStaff }),
     upkeep,
+    reputation,
+    demand: o.demand === null ? null : validateDemand(v.at('demand'), o.demand, nums.admissions, nums.rejected),
   };
 }
 
@@ -827,7 +907,7 @@ export function newPark(env: SaveEnv, seed: number): ParkSave {
     litter: { nextId: 1, items: [] },
     staff: { nextId: 1, members: [] },
     finance: { nextId: 1, lifetime: zero(), lifetimeCount: zero(), today: zero(), todayCount: zero(), recent: [] },
-    ops: { day: 1, phase: 'preparing', minute: ECONOMY.openMinute, speed: 1, settledDay: 0, wagesPaidDay: 0, startMoney: STARTING_MONEY, ticketPrice: ECONOMY.ticketPrice, reports: [] },
+    ops: { day: 1, phase: 'preparing', minute: ECONOMY.openMinute, speed: 1, settledDay: 0, wagesPaidDay: 0, startMoney: STARTING_MONEY, ticketPrice: ECONOMY.ticketPrice, reports: [], reputation: { value: REPUTATION_RULES.initial, maxLevel: 1, lastDay: 0, history: [] } },
     guests: { rngState: seed >>> 0, nextGuestId: 1, simTime: 0 },
   };
 }

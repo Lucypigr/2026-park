@@ -4,6 +4,7 @@ import { ECONOMY, minutesPerSecond, type EconomyConfig, type Speed } from './eco
 import { summarize, type Finance, type FinanceClock, type KindTotals } from './Finance';
 import { MOOD_REASON_LABELS, type MoodReason } from '../guests/needsConfig';
 import type { ServiceKind } from '../services/serviceConfig';
+import { Reputation, type ReputationDay, type ReputationSnapshot } from './reputation';
 
 /** 園區營運階段：準備中 → 營業中 → 閉園清場 → 結算 →（下一日）準備中 */
 export type ParkPhase = 'preparing' | 'open' | 'closing' | 'settlement';
@@ -167,6 +168,26 @@ export interface DayReport {
   readonly mechanicWages: number;
   readonly mechanicCount: number;
   readonly upkeep: UpkeepReport;
+  // —— M08-A：聲望與客源（v3 以前的舊報表沒有資料，為 null） ——
+  readonly reputation: ReputationDay | null;
+  readonly demand: DemandReport | null;
+}
+
+/**
+ * M08-A：每日客源。潛在客源＝生成嘗試次數（依吸引力倍率）；
+ * 潛在客源 = 實際入園 + 入園檢查拒絕（門票、設施、資金） + 人數上限 + 道路未連接。
+ */
+export interface DemandReport {
+  /** 當日吸引力倍率與生成嘗試間隔（模擬秒） */
+  readonly attraction: number;
+  readonly interval: number;
+  readonly potential: number;
+  readonly admitted: number;
+  readonly rejected: number;
+  readonly capacity: number;
+  readonly unreachable: number;
+  /** 園內人數上限 */
+  readonly maxGuests: number;
 }
 
 /** 每日清潔統計 */
@@ -230,6 +251,11 @@ export class ParkOps {
   private cleaningStats = zeroCleaning();
   private cleanSamples = { sum: 0, n: 0, timer: 0 };
   private readonly reports: DayReport[] = [];
+  /** M08-A：長期聲望與園區等級；當日吸引力倍率（開園時確定）與客源統計 */
+  readonly reputation = new Reputation();
+  private dayAttraction = 1;
+  private capacityBlocked = 0;
+  private unreachable = 0;
   private readonly listeners = new Set<() => void>();
 
   constructor(clock: GameClock, state: GameState, finance: Finance, guests: GuestManager, config: EconomyConfig = ECONOMY) {
@@ -333,6 +359,36 @@ export class ParkOps {
     return this.reports[this.reports.length - 1] ?? null;
   }
 
+  /**
+   * M08-A：今日遊客吸引力倍率。營業中／清場為開園時確定的倍率；準備中為依目前聲望的預估（開園時確定）；
+   * 結算畫面為剛結算那一天的倍率。
+   */
+  get attractionToday(): { value: number; fixed: boolean } {
+    if (this.phase === 'open' || this.phase === 'closing') return { value: this.dayAttraction, fixed: true };
+    if (this.phase === 'settlement' && this.lastReport?.demand) return { value: this.lastReport.demand.attraction, fixed: true };
+    return { value: this.reputation.attraction, fixed: false };
+  }
+
+  /** M08-A：今日客源（結算畫面時為剛結算的那一天） */
+  get demandToday(): DemandReport {
+    if (this.phase === 'settlement' && this.lastReport?.demand) return this.lastReport.demand;
+    return this.demandReport();
+  }
+
+  private demandReport(): DemandReport {
+    const a = this.phase === 'preparing' ? this.reputation.attraction : this.dayAttraction;
+    return {
+      attraction: a,
+      interval: this.guests.config.spawnInterval / a,
+      potential: this.admissions + this.rejected + this.capacityBlocked + this.unreachable,
+      admitted: this.admissions,
+      rejected: this.rejected,
+      capacity: this.capacityBlocked,
+      unreachable: this.unreachable,
+      maxGuests: this.guests.config.maxGuests,
+    };
+  }
+
   /** 今日入園人數與拒絕入園人數 */
   get todayGuests(): { admissions: number; rejected: number; ridesCompleted: number } {
     return { admissions: this.admissions, rejected: this.rejected, ridesCompleted: this.ridesCompleted };
@@ -419,6 +475,9 @@ export class ParkOps {
     staff.setManageable(false);
     staff.setOnDuty(true);
     this.cleanSamples = { sum: 0, n: 0, timer: 0 };
+    // M08-A：當日吸引力倍率在開園時依聲望確定（營業中不變）
+    this.dayAttraction = this.reputation.attraction;
+    this.guests.setSpawnRate(this.dayAttraction);
     this.guests.setSpawning(true);
     this.emit();
     return true;
@@ -496,6 +555,7 @@ export class ParkOps {
       startMoney: this.startMoney,
       ticketPrice: this.ticketPrice,
       reports: this.reports.map((r) => structuredCloneReport(r)),
+      reputation: this.reputation.snapshot(),
     };
   }
 
@@ -517,6 +577,8 @@ export class ParkOps {
     this.admissions = 0;
     this.rejected = 0;
     this.rejectReasons = zeroReasons();
+    this.capacityBlocked = 0;
+    this.unreachable = 0;
     this.ridesCompleted = 0;
     this.evacuated = 0;
     this.rideStats = new Map();
@@ -526,6 +588,8 @@ export class ParkOps {
     this.abnormalLeaves = 0;
     this.satisfactionSum = 0;
     this.lost = new Map();
+    this.reputation.restore(s.reputation);
+    this.dayAttraction = this.reputation.attraction;
     this.reports.length = 0;
     this.reports.push(...s.reports.map((r) => structuredCloneReport(r)));
     this.guests.setSpawning(false);
@@ -630,6 +694,10 @@ export class ParkOps {
     const { totals } = this.finance.closeDay();
     const { wages: _w, upkeep: _u, ...sum } = summarize(totals);
     for (const r of this.guests.rides.all) if (!this.rideStats.has(r.id)) this.rideStats.set(r.id, this.emptyStats(r.id, r.placement.def.id, r.placement.def.name));
+    const rating = ratingOf(this.satisfactionSum, this.guestsLeft);
+    const demand = this.demandReport();
+    // M08-A：聲望每個營業日只更新一次（Reputation 依營業日防重複；settledDay 已保證本函式每日一次）
+    const reputation = this.reputation.settle(this.clock.day, rating);
     const report: DayReport = {
       day: this.clock.day,
       admissions: this.admissions,
@@ -654,7 +722,7 @@ export class ParkOps {
       guestsLeft: this.guestsLeft,
       earlyLeaves: this.earlyLeaves,
       abnormalLeaves: this.abnormalLeaves,
-      rating: ratingOf(this.satisfactionSum, this.guestsLeft),
+      rating,
       complaints: topComplaints(this.lost, 3),
       // 現有設施＋今日曾營業但已拆除的設施（與遊樂設施相同，確保逐店加總＝餐飲總額）
       services: [
@@ -667,6 +735,8 @@ export class ParkOps {
       mechanicWages: totals['mechanic-wage'],
       mechanicCount: this.wageRoster.mechanicCount,
       upkeep,
+      reputation,
+      demand,
     };
     this.reports.push(report);
     while (this.reports.length > this.config.historyDays) this.reports.shift();
@@ -675,6 +745,8 @@ export class ParkOps {
     this.admissions = 0;
     this.rejected = 0;
     this.rejectReasons = zeroReasons();
+    this.capacityBlocked = 0;
+    this.unreachable = 0;
     this.ridesCompleted = 0;
     this.evacuated = 0;
     this.rideStats = new Map();
@@ -700,6 +772,10 @@ export class ParkOps {
       case 'reject':
         this.rejected++;
         this.rejectReasons[e.reason]++;
+        break;
+      case 'turned-away':
+        if (e.reason === 'capacity') this.capacityBlocked++;
+        else this.unreachable++;
         break;
       case 'ride-end':
         this.ridesCompleted++;
@@ -807,6 +883,8 @@ export interface OpsSnapshot {
   readonly startMoney: number;
   readonly ticketPrice: number;
   readonly reports: DayReport[];
+  /** M08-A（v4）：聲望、歷史最高解鎖等級、最後更新聲望的營業日與聲望歷史 */
+  readonly reputation: ReputationSnapshot;
 }
 
 /** 報表為純資料（數字、字串、陣列），以 JSON 深拷貝避免共用參照 */
