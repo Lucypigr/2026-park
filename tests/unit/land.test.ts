@@ -479,13 +479,14 @@ test('存檔驗證：非法地塊、重複、不相連、購買紀錄與財務�
   assert.throws(() => parseSave('{"format":', w.env), SaveError);
 });
 
-test('舊存檔遷移到 v6（v0.1.0 ×2、M07-A、v0.2.0、M08-A 真實存檔）：預設原 32×32、其他資料完整保留', () => {
+test('舊存檔遷移到 v6（v0.1.0 ×2、M07-A、v0.2.0、M08-A、M08-B 真實存檔）：預設原 32×32、其他資料完整保留', () => {
   const files: [string, number][] = [
     ['save-v0.1.0-day3.json', 1],
     ['save-v0.1.0-browser-day1.json', 1],
     ['save-m07a-day3.json', 2],
     ['save-v0.2.0-day4.json', 3],
     ['save-m08a-day4.json', 4],
+    ['save-m08b-day4.json', 5],
   ];
   for (const [f, ver] of files) {
     const raw = readFileSync(new URL(`../fixtures/${f}`, import.meta.url), 'utf8');
@@ -503,6 +504,15 @@ test('舊存檔遷移到 v6（v0.1.0 ×2、M07-A、v0.2.0、M08-A 真實存檔�
       assert.equal(r.landTotal, 0);
     }
     if (ver >= 4) assert.deepEqual(p.ops.reputation, old.park.ops.reputation, f);
+    if (ver >= 5) {
+      // M08-B：升級、外觀與投資累計原樣保留；舊報表的投資欄位不變
+      const pick = (r: Record<string, unknown>) => [r.id, r.upgrades, r.skin, r.skins, r.upgradeSpent, r.skinSpent];
+      assert.deepEqual(p.rides.map((r) => pick(r as never)), old.park.rides.map(pick), f);
+      assert.equal(p.finance.lifetime['ride-upgrade'], old.park.finance.lifetime['ride-upgrade']);
+      assert.equal(p.finance.lifetime['ride-skin'], old.park.finance.lifetime['ride-skin']);
+      assert.deepEqual(p.ops.reports.map((r) => [r.upgradeSpend, r.skinSpend, r.investment]), old.park.ops.reports.map((r: DayReport) => [r.upgradeSpend, r.skinSpend, r.investment]));
+      assert.ok(p.rides.some((r) => r.upgrades.comfort === 1) && p.rides.some((r) => r.skin === 'seaside'));
+    }
     applyPark({ ...w, land: w.land } as never, p);
     assert.deepEqual(w.land.ownedIds(), INITIAL);
     mapMatches(w);

@@ -2,7 +2,7 @@
  * M08-C e2e：土地購買、園區擴建與動態地圖範圍（桌面滑鼠＋手機觸控模擬）。
  * 情境：初始園區 → 未擁有土地拒絕建造 → 土地模式 → 等級／相鄰／資金條件 → 確認購買（重複點擊只扣一次）
  * → 不規則邊界 → 跨地塊道路與設施 → 新區域遊客、清潔與維修 → 營業中不能購買 → 買滿 12 塊
- * → 存檔重新整理繼續 → 匯入舊存檔（v0.2.0）→ 手機直向／橫向（點擊選取、拖曳／雙指不選取、排版）。
+ * → 存檔重新整理繼續 → 匯入舊存檔（v0.2.0、M08-B）→ 手機直向／橫向（點擊選取、拖曳／雙指不選取、排版）。
  * 執行：node tests/e2e-land.mjs [--skip-build]；E2E_ONLY=desktop,legacy,mobile 可只跑部分情境。
  * 手機為 Playwright 裝置模擬（SwiftShader 軟體渲染），不等同真機測試。
  */
@@ -321,23 +321,34 @@ if (only('desktop')) {
   await finish(ctx);
 }
 
-// ———————————————————— 舊存檔：v0.2.0 真實存檔匯入 → 預設 32×32 ————————————————————
-if (only('legacy')) {
-  const L = 'land-legacy';
+// ———————————————————— 舊存檔：v0.2.0（v3）與 M08-B（v5）真實存檔匯入 → 預設 32×32 ————————————————————
+for (const [tag, fixture] of [
+  ['v020', 'save-v0.2.0-day4.json'],
+  ['m08b', 'save-m08b-day4.json'],
+]) {
+  if (!only('legacy')) break;
+  const L = `land-legacy-${tag}`;
   const ctx = await openPage({ viewport: { width: 1280, height: 800 } }, L, { menu: 'keep' });
   const { page } = ctx;
-  const buf = await readFile(join(ROOT, 'tests/fixtures/save-v0.2.0-day4.json'));
+  const buf = await readFile(join(ROOT, 'tests/fixtures', fixture));
   const old = JSON.parse(buf.toString());
-  await page.setInputFiles('.menu-file', { name: 'v020.json', mimeType: 'application/json', buffer: buf });
+  await page.setInputFiles('.menu-file', { name: `${tag}.json`, mimeType: 'application/json', buffer: buf });
   await page.waitForFunction(() => window.__TPT__.save.dialog() === 'confirm-import', null, { timeout: 5000 }).catch(() => {});
   await page.click('[data-action="dialog-confirm"]');
   await page.waitForFunction(() => !window.__TPT__.save.menuOpen());
   await sleep(600);
   const s = await land(page);
-  check(`[${L}] v0.2.0 存檔遷移：原 32×32（4 塊）、無購買紀錄、資金與建築不變`, s.owned.join() === '9,10,13,14' && s.purchases.length === 0 && (await money(page)) === old.park.money && (await facilityCount(page)) === old.park.placements.length, JSON.stringify(s.summary));
+  check(`[${L}] 存檔 v${old.version} 遷移：原 32×32（4 塊）、無購買紀錄、資金與建築不變`, s.owned.join() === '9,10,13,14' && s.purchases.length === 0 && (await money(page)) === old.park.money && (await facilityCount(page)) === old.park.placements.length, JSON.stringify(s.summary));
+  if (old.version >= 5) {
+    const rides = await G(page, () => window.__TPT__.rides.list().map((r) => [r.id, r.upgrades, r.skin, r.skins]));
+    const want = old.park.rides.map((r) => [r.id, r.upgrades, r.skin, r.skins]);
+    check(`[${L}] M08-B 升級與外觀完整保留`, JSON.stringify(rides) === JSON.stringify(want), JSON.stringify(rides));
+    const rep = await G(page, () => window.__TPT__.ops.reputation());
+    check(`[${L}] 聲望與歷史最高等級保留`, Math.abs(rep.value - old.park.ops.reputation.value) < 1e-9 && rep.maxLevel === old.park.ops.reputation.maxLevel);
+  }
   const saved = await G(page, () => window.__TPT__.save.read('main'));
   check(`[${L}] 匯入後主存檔為 v6`, saved.file.version === 6 && saved.file.park.land.owned.length === 4);
-  await G(page, () => window.__TPT__.ops.setReputation(65, 2));
+  await G(page, () => window.__TPT__.ops.setReputation(window.__TPT__.ops.reputation().value, 2));
   const b = await G(page, () => window.__TPT__.land.buy(5));
   check(`[${L}] 遷移後可購買土地`, b.ok && b.cost === 8000, JSON.stringify(b));
   await finish(ctx);

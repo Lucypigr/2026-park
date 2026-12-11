@@ -1,0 +1,43 @@
+// 以 M08-B 分支最終 commit 09c07e1（存檔格式 v5）的原始程式碼產生 3 日營運後（第 4 日準備中）的真實存檔：
+// 3 個垃圾桶、1 座員工休息室、1 名清潔人員＋1 名維修技師；含耐久度、保養／維修統計與技師薪資；摩天輪已安排保養；含聲望、最高等級、聲望歷史與報表客源；第 4 日準備中為旋轉木馬購買「乘坐舒適」第 1 階、海盜船購買並使用「海濱度假」外觀（含升級／外觀費用與報表投資欄位）。
+import { createInitialPark } from './src/map/parkLayout.ts';
+import { GameState } from './src/state/GameState.ts';
+import { getFacility } from './src/build/catalog.ts';
+import { ParkBuildings } from './src/build/ParkBuildings.ts';
+import { RoadNetwork } from './src/build/RoadNetwork.ts';
+import { GuestManager } from './src/guests/GuestManager.ts';
+import { DEFAULT_GUEST_CONFIG } from './src/guests/guestConfig.ts';
+import { Finance } from './src/economy/Finance.ts';
+import { GameClock, ParkOps } from './src/economy/ParkOps.ts';
+import { capturePark } from './src/save/parkSave.ts';
+import { SAVE_FORMAT, SAVE_VERSION, parseSave } from './src/save/saveFormat.ts';
+import { GAME_VERSION } from './src/version.ts';
+const layout = createInitialPark();
+const state = new GameState();
+const clock = new GameClock();
+const finance = new Finance(state, clock);
+const buildings = new ParkBuildings(layout.map, layout.entrance, finance);
+const network = new RoadNetwork(layout.map, layout.entrance, buildings);
+const guests = new GuestManager(buildings, network, layout.entrance, DEFAULT_GUEST_CONFIG, 20261213);
+buildings.subscribe(() => { network.recompute(); guests.worldChanged(); });
+const ops = new ParkOps(clock, state, finance, guests);
+const path = getFacility('stone-path');
+const road = (a: any, b: any) => { if (!buildings.buildPath(path, a, b).ok) throw new Error('road'); };
+const put = (id: string, x: number, z: number, rot: any = 0) => { const r = buildings.place(getFacility(id), x, z, rot); if (!r.ok) throw new Error(id); return r.placement.id; };
+road({ x: 15, z: 29 }, { x: 15, z: 18 });
+road({ x: 8, z: 18 }, { x: 24, z: 18 });
+road({ x: 15, z: 22 }, { x: 22, z: 22 });
+const carousel = put('carousel', 16, 14); const wheel = put('ferris-wheel', 8, 15); const pirate = put('pirate-ship', 20, 15);
+const burger = put('burger-shop', 12, 19, 2); put('drink-shop', 17, 19, 2); put('restroom', 20, 20, 0); put('bench', 9, 19, 2); put('bench', 17, 23, 2);
+put('trash-bin', 14, 19, 2); put('trash-bin', 22, 19, 2); put('trash-bin', 16, 21, 0); put('staff-room', 22, 20, 0);
+ops.setServicePrice(burger, 13);
+if (!guests.staff.hire('janitor').ok) throw new Error('hire'); if (!guests.staff.hire('mechanic').ok) throw new Error('hire2');
+for (let d = 0; d < 3; d++) { ops.open(); ops.simulateUntil('settlement', 4000); ops.nextDay(); }
+if (!guests.rides.requestMaintenance(wheel, true).ok) throw new Error('maint');
+const up = ops.upgradeRide(carousel, 'comfort', 1); if (!up.ok) throw new Error('upgrade: ' + up.reason);
+const sk = ops.applySkin(pirate, 'seaside'); if (!sk.ok) throw new Error('skin: ' + sk.reason);
+const env = { map: layout.map, entrance: layout.entrance };
+const file = { format: SAVE_FORMAT, version: SAVE_VERSION, gameVersion: GAME_VERSION, savedAt: '2026-12-11T12:00:00.000Z', revision: 9, saveId: 'm08b-fixture', park: capturePark({ state, clock, finance, buildings, network, guests, ops } as any) };
+const text = JSON.stringify(file);
+parseSave(text, env); // M08-B 自身驗證
+process.stdout.write(text);
