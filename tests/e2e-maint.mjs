@@ -281,7 +281,7 @@ if (only('desktop')) {
   check(`[${L}] 下一日自動存檔`, savedOk);
   const raw = JSON.parse(await G(page, () => window.__TPT__.save.raw('main')));
   const rs = raw.park.buildings?.rides ?? raw.park.rides;
-  check(`[${L}] 存檔 v3：員工職業、設施耐久度`, raw.version === 3 && raw.park.staff.members.some((m) => m.kind === 'mechanic') && JSON.stringify(raw).includes('"durability":47.5'), JSON.stringify({ v: raw.version, staff: raw.park.staff, rides: rs }).slice(0, 400));
+  check(`[${L}] 存檔 v3 起：員工職業、設施耐久度`, raw.version >= 3 && raw.park.staff.members.some((m) => m.kind === 'mechanic') && JSON.stringify(raw).includes('"durability":47.5'), JSON.stringify({ v: raw.version, staff: raw.park.staff, rides: rs }).slice(0, 400));
   await page.reload();
   await page.waitForFunction(() => window.__TPT__?.ready === true, null, { timeout: 30000 });
   await sleep(800);
