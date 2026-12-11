@@ -289,7 +289,7 @@ function boot(): void {
       /** 在道路格放置垃圾（測試注入） */
       drop: (x: number, z: number, n = 1) => {
         let k = 0;
-        for (let i = 0; i < n; i++) if (game.guests.cleaning.drop(z * game.park.map.width + x)) k++;
+        for (let i = 0; i < n; i++) if (game.guests.cleaning.drop(game.park.map.inBounds(x, z) ? game.park.map.index(x, z) : -1)) k++;
         return k;
       },
       setBinFill: (id: number, fill: number) => game.guests.cleaning.setFill(id, fill),

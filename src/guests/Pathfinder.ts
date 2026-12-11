@@ -6,6 +6,9 @@ export interface WalkGraph {
   readonly walkable: Uint8Array;
   readonly width: number;
   readonly depth: number;
+  /** M08-C：索引 0 對應的地格座標（最大地圖西北角，可為負；未提供時為 0） */
+  readonly x0?: number;
+  readonly z0?: number;
   /** 道路資料每次變更遞增 */
   readonly revision: number;
 }
@@ -50,17 +53,28 @@ export class Pathfinder {
     return this.graph.width;
   }
 
+  get x0(): number {
+    return this.graph.x0 ?? 0;
+  }
+
+  get z0(): number {
+    return this.graph.z0 ?? 0;
+  }
+
+  /** 地格 → 索引（索引空間為 0..width×depth-1，內部搜尋只使用相對位置） */
   index(x: number, z: number): number {
-    return z * this.graph.width + x;
+    return (z - this.z0) * this.graph.width + (x - this.x0);
   }
 
   coord(i: number): TileCoord {
     const x = i % this.graph.width;
-    return { x, z: (i - x) / this.graph.width };
+    return { x: x + this.x0, z: (i - x) / this.graph.width + this.z0 };
   }
 
   inBounds(x: number, z: number): boolean {
-    return x >= 0 && z >= 0 && x < this.graph.width && z < this.graph.depth;
+    const lx = x - this.x0;
+    const lz = z - this.z0;
+    return lx >= 0 && lz >= 0 && lx < this.graph.width && lz < this.graph.depth;
   }
 
   isWalkable(x: number, z: number): boolean {

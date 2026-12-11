@@ -288,8 +288,11 @@ test('驗證：拒絕損毀 JSON、不支援的版本、缺欄位、非有限數
   expectErr((f) => (f.park.money = 'lots'), 'invalid', '字串資金');
   expectErr((f) => (f.park.money = null), 'invalid', 'null 資金');
   expectErr((f) => (f.park.money += 1), 'invalid', '資金與財務不一致');
-  expectErr((f) => (f.park.land.width = 64), 'invalid', '土地大小');
-  expectErr((f) => (f.park.placements[0].x = 40), 'invalid', '超出範圍');
+  expectErr((f) => (f.park.land.width = 32), 'invalid', '地圖範圍不符');
+  expectErr((f) => (f.park.land.owned = [9, 10, 13]), 'invalid', '缺少初始地塊');
+  expectErr((f) => (f.park.land.owned = [9, 10, 13, 14, 0]), 'invalid', '不相連的地塊');
+  expectErr((f) => (f.park.land.mapVersion = 2), 'invalid', '地圖設定版本');
+  expectErr((f) => (f.park.placements[0].x = 48), 'invalid', '超出範圍');
   expectErr((f) => (f.park.placements[0].x = 1.5), 'invalid', '非整數座標');
   expectErr((f) => (f.park.placements[0].rot = 4), 'invalid', '旋轉');
   expectErr((f) => (f.park.placements[0].type = 'ufo'), 'invalid', '未知設施');

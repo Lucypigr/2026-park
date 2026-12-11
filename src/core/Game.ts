@@ -54,6 +54,10 @@ import { comfortBonus, DEFAULT_SKIN, RIDE_UPGRADES, skinDef } from '../rides/rid
  */
 export class Game implements SaveHost {
   readonly park: ParkLayout;
+  /** M08-C：土地擁有狀態（存檔目標的一部分） */
+  get land() {
+    return this.park.land;
+  }
   readonly state = new GameState();
   readonly settings = new Settings();
   readonly render: RenderSystem;
@@ -155,6 +159,7 @@ export class Game implements SaveHost {
     );
     this.thumbs.subscribe(() => this.buildUi.refreshContext());
     this.ops = new ParkOps(this.clock, this.state, this.finance, this.guests);
+    this.ops.attachLand(this.park.land);
     this.opsPanel = new OpsPanel(this.hud.root, this.opsSource());
     this.staffPanel = new StaffPanel(this.hud.root, this.staffSource());
     this.ops.subscribe(() => this.onOpsChanged());
@@ -533,8 +538,8 @@ export class Game implements SaveHost {
     const t = s.task;
     if (!t) return null;
     if (t.kind === 'litter') {
-      const tx = t.tile % this.park.map.width;
-      return `${TASK_LABELS.litter}（${tx}, ${(t.tile - tx) / this.park.map.width}）`;
+      const c = this.park.map.coord(t.tile);
+      return `${TASK_LABELS.litter}（${c.x}, ${c.z}）`;
     }
     const name = this.buildings.get(t.targetId)?.def.name ?? '設施';
     if (t.kind === 'ride') {

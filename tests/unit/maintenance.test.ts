@@ -77,7 +77,7 @@ function world(o: Opts = {}) {
   for (let i = 0; i < (o.janitors ?? 0); i++) assert.ok(guests.staff.hire('janitor').ok);
   for (let i = 0; i < (o.mechanics ?? 0); i++) assert.ok(guests.staff.hire('mechanic').ok);
   const env = { map: layout.map, entrance: layout.entrance };
-  const tile = (x: number, z: number) => z * layout.map.width + x;
+  const tile = (x: number, z: number) => layout.map.index(x, z);
   const ride = (id: number): Ride => guests.rides.get(id)!;
   return { layout, env, state, clock, finance, buildings, network, guests, ops, events, road, put, ids, tile, ride };
 }

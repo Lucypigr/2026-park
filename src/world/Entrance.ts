@@ -39,9 +39,9 @@ export function buildEntrance(
   const edgeZ = map.maxZ;
 
   // —— 地面鋪面 ——
-  const ex0 = map.minX + entrance.x0 * map.tileSize;
-  const ex1 = map.minX + (entrance.x1 + 1) * map.tileSize;
-  const ez0 = map.minZ + entrance.z0 * map.tileSize;
+  const ex0 = map.originX + entrance.x0 * map.tileSize;
+  const ex1 = map.originX + (entrance.x1 + 1) * map.tileSize;
+  const ez0 = map.originZ + entrance.z0 * map.tileSize;
   b.add(worldPlane(ex0, ez0, ex1, edgeZ, PAVE_Y), lib.paving);
   const p = layout.plaza;
   b.add(worldPlane(-GATE_GAP_HALF, edgeZ, GATE_GAP_HALF, p.z0, PAVE_Y), lib.paving);

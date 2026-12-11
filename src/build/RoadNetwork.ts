@@ -25,13 +25,13 @@ export class RoadNetwork {
     this.map = map;
     this.entrance = entrance;
     this.buildings = buildings;
-    this.walkable = new Uint8Array(map.width * map.depth);
-    this.connected = new Uint8Array(map.width * map.depth);
+    this.walkable = new Uint8Array(map.size);
+    this.connected = new Uint8Array(map.size);
     this.recompute();
   }
 
   private idx(x: number, z: number): number {
-    return z * this.map.width + x;
+    return this.map.index(x, z);
   }
 
   isEntranceTile(x: number, z: number): boolean {
@@ -68,14 +68,23 @@ export class RoadNetwork {
     return this.map.depth;
   }
 
+  /** M08-C：最大地圖西北角地格座標（索引 0 對應的地格） */
+  get x0(): number {
+    return this.map.x0;
+  }
+
+  get z0(): number {
+    return this.map.z0;
+  }
+
   recompute(): void {
     this.rev++;
     const { map } = this;
     this.walkable.fill(0);
     this.connected.fill(0);
     const queue: number[] = [];
-    for (let z = 0; z < map.depth; z++) {
-      for (let x = 0; x < map.width; x++) {
+    for (let z = map.z0; z < map.z1; z++) {
+      for (let x = map.x0; x < map.x1; x++) {
         const i = this.idx(x, z);
         if (this.isEntranceTile(x, z)) {
           this.walkable[i] = 1;
@@ -88,8 +97,7 @@ export class RoadNetwork {
     }
     for (let head = 0; head < queue.length; head++) {
       const i = queue[head];
-      const x = i % map.width;
-      const z = (i - x) / map.width;
+      const { x, z } = map.coord(i);
       for (const v of DIR_VECTORS) {
         const nx = x + v.x;
         const nz = z + v.z;

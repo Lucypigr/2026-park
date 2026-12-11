@@ -112,7 +112,7 @@ export class RideAlertView {
       s.material = this.materials[a.kind];
       // 輕微上下浮動（只有視覺，暫停時 dt 為 0 不動）
       const bob = Math.sin(this.time * 2.4 + a.id) * 0.05;
-      s.position.set(m.minX + a.x * m.tileSize, HEIGHT + bob, m.minZ + a.z * m.tileSize);
+      s.position.set(m.originX + a.x * m.tileSize, HEIGHT + bob, m.originZ + a.z * m.tileSize);
     }
     for (const [id, s] of this.sprites) {
       if (seen.has(id)) continue;

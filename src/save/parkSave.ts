@@ -6,7 +6,8 @@ import type { ParkOps } from '../economy/ParkOps';
 import type { GuestManager } from '../guests/GuestManager';
 import type { GameState } from '../state/GameState';
 import { STARTING_MONEY } from '../state/GameState';
-import type { ParkSave } from './saveFormat';
+import type { LandOwnership } from '../map/land';
+import { legacyLand, type ParkSave } from './saveFormat';
 
 /** 存檔讀寫的遊戲核心（皆不依賴 Three.js） */
 export interface SaveTarget {
@@ -16,12 +17,13 @@ export interface SaveTarget {
   readonly network: RoadNetwork;
   readonly guests: GuestManager;
   readonly ops: ParkOps;
+  /** M08-C：土地擁有狀態（未提供時視為原有 32×32 土地） */
+  readonly land?: LandOwnership;
 }
 
 /** 擷取目前遊戲資料（只在安全時點：準備中或結算、園內沒有遊客） */
 export function capturePark(t: SaveTarget): ParkSave {
   if (!t.ops.safeToSave) throw new Error('只能在準備中或結算時存檔');
-  const { map } = t.buildings;
   const placements = [...t.buildings.all]
     .map((p) => ({ id: p.id, type: p.def.id, x: p.x, z: p.z, rot: p.rot, paid: p.paid }))
     .sort((a, b) => a.id - b.id);
@@ -55,7 +57,7 @@ export function capturePark(t: SaveTarget): ParkSave {
   const litter = { nextId: cleaning.nextLitterId, items: [...cleaning.litter].map((l) => ({ id: l.id, x: l.x, z: l.z })).sort((a, b) => a.id - b.id) };
   const staff = t.guests.staff.snapshot();
   return {
-    land: { width: map.width, depth: map.depth },
+    land: t.land ? { ...legacyLand(t.land.rules), ...t.land.snapshot() } : legacyLand(),
     startingMoney: STARTING_MONEY,
     money: t.state.money,
     nextFacilityId: t.buildings.nextPlacementId,
@@ -78,6 +80,11 @@ export function capturePark(t: SaveTarget): ParkSave {
  */
 export function applyPark(t: SaveTarget, park: ParkSave): void {
   t.guests.reset(park.guests);
+  // M08-C：先還原土地擁有狀態，建築才能放回新土地
+  if (t.land) {
+    const l = t.land.restore(park.land.owned, park.land.purchases);
+    if (!l.ok) throw new Error(l.reason);
+  }
   const r = t.buildings.restore(
     park.placements.map((p) => ({ id: p.id, def: getFacility(p.type), x: p.x, z: p.z, rot: p.rot, paid: p.paid })),
     park.nextFacilityId,

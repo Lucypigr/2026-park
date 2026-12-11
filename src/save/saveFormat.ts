@@ -6,7 +6,8 @@ import { ECONOMY, type Speed } from '../economy/economyConfig';
 import { FINANCE_KINDS, isIncomeKind, type FinanceKind, type FinanceRecord, type KindTotals } from '../economy/Finance';
 import type { DayReport, DemandReport, SafePhase } from '../economy/ParkOps';
 import { levelFor, MAX_LEVEL, REPUTATION_RULES, type ReputationDay, type ReputationSnapshot } from '../economy/reputation';
-import type { GridMap } from '../map/GridMap';
+import { GridMap } from '../map/GridMap';
+import { LAND_RULES, LandOwnership, type LandPurchase, type LandRules } from '../map/land';
 import type { EntranceArea } from '../map/parkLayout';
 import { DURABILITY_RULES, isRideDef } from '../rides/rideConfig';
 import { DEFAULT_SKIN, isSkin, MAX_TIER, SKIN_IDS, UPGRADE_TRACKS, type RideSkin, type RideUpgrades } from '../rides/rideUpgrades';
@@ -24,9 +25,13 @@ import { GAME_VERSION } from '../version';
  *    v3：M07-B（v0.2.0）設施耐久度、故障、玩家安排的保養、維修技師、保養與維修費用及統計。
  *    v4：M08-A 園區聲望、歷史最高解鎖等級、最後更新聲望的營業日、聲望歷史；報表加上聲望與客源。
  *    v5：M08-B 遊樂設施三條升級路線的階級、已擁有與使用中的外觀、升級／外觀投資；財務新增設施升級支出與外觀購買支出。
+ *    v6：M08-C 地圖設定版本與最大範圍、已擁有地塊、土地購買紀錄；財務新增土地購買支出；報表加上土地購買支出。
  */
 export const SAVE_FORMAT = 'tiny-park-tycoon-save';
-export const SAVE_VERSION = 5;
+export const SAVE_VERSION = 6;
+
+/** M08-C：地圖設定版本（最大範圍／地塊大小改變時遞增） */
+export const LAND_MAP_VERSION = 1;
 /** 匯入檔案大小上限（位元組） */
 export const MAX_SAVE_BYTES = 2 * 1024 * 1024;
 
@@ -120,8 +125,24 @@ export interface OpsSave {
   readonly reputation: ReputationSnapshot;
 }
 
+/** v6：地圖設定與土地擁有狀態 */
+export interface LandSave {
+  /** 地圖設定版本（LAND_MAP_VERSION） */
+  readonly mapVersion: number;
+  /** 最大地圖範圍（西北角地格座標與格數）與地塊邊長 */
+  readonly x0: number;
+  readonly z0: number;
+  readonly width: number;
+  readonly depth: number;
+  readonly chunkSize: number;
+  /** 已擁有的地塊編號（含初始地塊，遞增） */
+  readonly owned: number[];
+  /** 購買紀錄（依時間順序） */
+  readonly purchases: LandPurchase[];
+}
+
 export interface ParkSave {
-  readonly land: { readonly width: number; readonly depth: number };
+  readonly land: LandSave;
   readonly startingMoney: number;
   readonly money: number;
   readonly nextFacilityId: number;
@@ -196,7 +217,43 @@ export const MIGRATIONS: Readonly<Record<number, Migration>> = {
   3: migrateV3toV4,
   // v4（M08-A）→ v5（M08-B）：設施沒有升級、擁有並使用經典原版外觀；財務新增兩個投資類型（0）；舊報表投資欄位以建造支出補齊。其餘資料完全保留
   4: migrateV4toV5,
+  // v5（M08-B）→ v6（M08-C）：土地為原有 32×32（四個初始地塊）、沒有購買紀錄；財務新增土地購買支出（0）；舊報表土地支出 0。座標、建築與其餘資料完全保留
+  5: migrateV5toV6,
 };
+
+/** v5 以前的存檔只有原有 32×32 土地：擁有初始地塊 */
+export function legacyLand(rules: LandRules = LAND_RULES): LandSave {
+  return {
+    mapVersion: LAND_MAP_VERSION,
+    x0: rules.x0,
+    z0: rules.z0,
+    width: rules.cols * rules.chunkSize,
+    depth: rules.rows * rules.chunkSize,
+    chunkSize: rules.chunkSize,
+    owned: rules.initial.map(([cx, cz]) => cz * rules.cols + cx).sort((a, b) => a - b),
+    purchases: [],
+  };
+}
+
+function migrateV5toV6(raw: Record<string, unknown>): Record<string, unknown> {
+  if (!isObj(raw.park)) return raw;
+  const park: Record<string, unknown> = { ...raw.park };
+  // 舊土地必須是原有的 32×32；其他大小保留原值，由驗證拒絕
+  if (isObj(park.land) && park.land.width === 32 && park.land.depth === 32 && park.land.owned === undefined) park.land = legacyLand();
+  const addKinds = (t: unknown) => (isObj(t) ? { ...t, land: t.land ?? 0 } : t);
+  if (isObj(park.finance)) {
+    const f = park.finance;
+    park.finance = { ...f, lifetime: addKinds(f.lifetime), lifetimeCount: addKinds(f.lifetimeCount), today: addKinds(f.today), todayCount: addKinds(f.todayCount) };
+  }
+  if (isObj(park.ops)) {
+    const ops = park.ops;
+    park.ops = {
+      ...ops,
+      reports: Array.isArray(ops.reports) ? ops.reports.map((r) => (isObj(r) ? { landSpend: 0, ...r, totals: addKinds(r.totals) } : r)) : ops.reports,
+    };
+  }
+  return { ...raw, park };
+}
 
 /** v4 存檔沒有的財務類型：補 0（不覆寫已存在的值） */
 const V5_KINDS = ['ride-upgrade', 'ride-skin'] as const;
@@ -368,6 +425,18 @@ export function migrate(raw: unknown, migrations: Readonly<Record<number, Migrat
 export interface SaveEnv {
   readonly map: GridMap;
   readonly entrance: EntranceArea;
+  /** M08-C：土地規則（預設 LAND_RULES） */
+  readonly landRules?: LandRules;
+}
+
+/** 驗證用的獨立地圖：複製地格種類，擁有狀態由存檔決定（不影響目前遊戲） */
+function scratchLand(env: SaveEnv): { map: GridMap; land: LandOwnership } {
+  const m = env.map;
+  const map = new GridMap(m.width, m.depth, m.tileSize, { x0: m.x0, z0: m.z0, originX: m.originX, originZ: m.originZ });
+  m.forEach((t) => {
+    if (t.kind !== 'grass' || !t.buildable) map.setKind(t.x, t.z, t.kind, t.buildable);
+  });
+  return { map, land: new LandOwnership(map, env.landRules ?? LAND_RULES) };
 }
 
 /** 解析 JSON 字串 → 遷移 → 完整驗證。失敗時丟出 SaveError。 */
@@ -473,17 +542,44 @@ function validatePark(v: V, raw: unknown, env: SaveEnv): ParkSave {
   const p = v.obj(raw);
   // 土地
   const lv = v.at('land');
-  const land = lv.obj(p.land);
-  const width = lv.at('width').num(land.width, { int: true });
-  const depth = lv.at('depth').num(land.depth, { int: true });
-  if (width !== env.map.width || depth !== env.map.depth) lv.fail(`土地大小 ${width}×${depth} 與遊戲（${env.map.width}×${env.map.depth}）不符`);
+  const lo0 = lv.obj(p.land);
+  const rules = env.landRules ?? LAND_RULES;
+  const mapVersion = lv.at('mapVersion').num(lo0.mapVersion, { int: true, min: 1 });
+  if (mapVersion !== LAND_MAP_VERSION) lv.at('mapVersion').fail(`不支援的地圖設定版本 ${mapVersion}`);
+  const lx0 = lv.at('x0').num(lo0.x0, { int: true });
+  const lz0 = lv.at('z0').num(lo0.z0, { int: true });
+  const width = lv.at('width').num(lo0.width, { int: true });
+  const depth = lv.at('depth').num(lo0.depth, { int: true });
+  const chunkSize = lv.at('chunkSize').num(lo0.chunkSize, { int: true });
+  if (width !== env.map.width || depth !== env.map.depth || lx0 !== env.map.x0 || lz0 !== env.map.z0 || chunkSize !== rules.chunkSize)
+    lv.fail(`地圖範圍 ${width}×${depth}（${lx0}, ${lz0}）與遊戲（${env.map.width}×${env.map.depth}（${env.map.x0}, ${env.map.z0}））不符`);
+  const sc = scratchLand(env);
+  const ov = lv.at('owned');
+  const owned = ov.arr(lo0.owned, sc.land.count).map((x, i) => ov.at(i).num(x, { int: true, min: 0, max: sc.land.count - 1 }));
+  for (let i = 1; i < owned.length; i++) if (owned[i] <= owned[i - 1]) ov.fail('地塊編號必須遞增且不重複');
+  const landOk = sc.land.restore(owned);
+  if (!landOk.ok) ov.fail(landOk.reason);
+  const pcv = lv.at('purchases');
+  const bought = new Set<number>();
+  const purchases: LandPurchase[] = pcv.arr(lo0.purchases, sc.land.count).map((r, i) => {
+    const e = pcv.at(i);
+    const o = e.obj(r);
+    const id = e.at('id').num(o.id, { int: true, min: 0, max: sc.land.count - 1 });
+    if (!owned.includes(id) || sc.land.isInitial(id)) e.at('id').fail(`地塊 ${id} 不是已購買的地塊`);
+    if (bought.has(id)) e.at('id').fail(`地塊 ${id} 重複購買`);
+    bought.add(id);
+    return { id, day: e.at('day').num(o.day, { int: true, min: 1 }), price: e.at('price').num(o.price, { min: 0, max: 1e9 }) };
+  });
+  if (purchases.length !== sc.land.purchased) pcv.fail(`購買紀錄 ${purchases.length} 筆與已購買地塊 ${sc.land.purchased} 塊不一致`);
+  sc.land.restore(owned, purchases);
+  const land: LandSave = { mapVersion, x0: lx0, z0: lz0, width, depth, chunkSize, owned, purchases };
   const startingMoney = v.at('startingMoney').num(p.startingMoney);
   const money = v.at('money').num(p.money);
   const nextFacilityId = v.at('nextFacilityId').num(p.nextFacilityId, { int: true, min: 1 });
 
   // 建築與道路：以與建造相同的規則在獨立的暫存資料上驗證（範圍、入口、重疊、入口通道、編號唯一）
   const pv = v.at('placements');
-  const placements: PlacementSave[] = pv.arr(p.placements, env.map.width * env.map.depth).map((r, i) => {
+  const placements: PlacementSave[] = pv.arr(p.placements, env.map.size).map((r, i) => {
     const e = pv.at(i);
     const o = e.obj(r);
     const type = e.at('type').str(o.type, 40);
@@ -491,13 +587,14 @@ function validatePark(v: V, raw: unknown, env: SaveEnv): ParkSave {
     return {
       id: e.at('id').num(o.id, { int: true, min: 1 }),
       type,
-      x: e.at('x').num(o.x, { int: true, min: 0, max: env.map.width - 1 }),
-      z: e.at('z').num(o.z, { int: true, min: 0, max: env.map.depth - 1 }),
+      x: e.at('x').num(o.x, { int: true, min: env.map.x0, max: env.map.x1 - 1 }),
+      z: e.at('z').num(o.z, { int: true, min: env.map.z0, max: env.map.z1 - 1 }),
       rot: e.at('rot').num(o.rot, { int: true, min: 0, max: 3 }) as Rotation,
       paid: e.at('paid').num(o.paid, { min: 0, max: 1e9 }),
     };
   });
-  const scratch = new ParkBuildings(env.map, env.entrance, NULL_WALLET);
+  // 以存檔的土地擁有狀態驗證：所有建築的完整占地必須在已擁有的土地上
+  const scratch = new ParkBuildings(sc.map, env.entrance, NULL_WALLET);
   const placed = scratch.restore(
     placements.map((d) => ({ ...d, def: defOf(d.type)! })),
     nextFacilityId,
@@ -577,8 +674,8 @@ function validatePark(v: V, raw: unknown, env: SaveEnv): ParkSave {
     const id = e.at('id').num(o.id, { int: true, min: 1, max: litterNext - 1 });
     if (litterIds.has(id)) e.at('id').fail('重複');
     litterIds.add(id);
-    const x = e.at('x').num(o.x, { int: true, min: 0, max: env.map.width - 1 });
-    const z = e.at('z').num(o.z, { int: true, min: 0, max: env.map.depth - 1 });
+    const x = e.at('x').num(o.x, { int: true, min: env.map.x0, max: env.map.x1 - 1 });
+    const z = e.at('z').num(o.z, { int: true, min: env.map.z0, max: env.map.z1 - 1 });
     if (!roads.isWalkable(x, z)) e.fail(`垃圾位置 (${x}, ${z}) 不是道路`);
     return { id, x, z };
   });
@@ -627,9 +724,13 @@ function validatePark(v: V, raw: unknown, env: SaveEnv): ParkSave {
   const spentSkin = rides.reduce((a, r) => a + r.skinSpent, 0);
   if (spentUp > finance.lifetime['ride-upgrade'] + EPS) v.at('rides').fail('升級支出超過財務紀錄');
   if (spentSkin > finance.lifetime['ride-skin'] + EPS) v.at('rides').fail('外觀支出超過財務紀錄');
+  // v6：土地購買紀錄總額＝財務累計土地購買支出（所有權永久保留，因此兩者必須完全一致）
+  const landSpent = purchases.reduce((a, x) => a + x.price, 0);
+  if (Math.abs(landSpent - finance.lifetime.land) > EPS) v.at('land.purchases').fail('土地購買金額與財務紀錄不一致');
+  if (purchases.length !== finance.lifetimeCount.land) v.at('land.purchases').fail('土地購買次數與財務紀錄不一致');
 
   return {
-    land: { width, depth },
+    land,
     startingMoney,
     money,
     nextFacilityId,
@@ -914,10 +1015,12 @@ function validateReport(v: V, raw: unknown): DayReport {
   // v5：投資支出（建造＋設施升級＋外觀購買）
   const upgradeSpend = v.at('upgradeSpend').num(o.upgradeSpend, { min: 0 });
   const skinSpend = v.at('skinSpend').num(o.skinSpend, { min: 0 });
+  const landSpend = v.at('landSpend').num(o.landSpend, { min: 0 });
   const investment = v.at('investment').num(o.investment, { min: 0 });
   if (Math.abs(upgradeSpend - t['ride-upgrade']) > EPS) v.at('upgradeSpend').fail('與設施升級支出不一致');
   if (Math.abs(skinSpend - t['ride-skin']) > EPS) v.at('skinSpend').fail('與外觀購買支出不一致');
-  if (Math.abs(investment - t.build - t['ride-upgrade'] - t['ride-skin']) > EPS) v.at('investment').fail('與投資支出總額不一致');
+  if (Math.abs(landSpend - t.land) > EPS) v.at('landSpend').fail('與土地購買支出不一致');
+  if (Math.abs(investment - t.build - t['ride-upgrade'] - t['ride-skin'] - t.land) > EPS) v.at('investment').fail('與投資支出總額不一致');
   const wages = v.at('wages').num(o.wages, { min: 0 });
   if (Math.abs(wages - t['staff-wage'] - t['mechanic-wage']) > EPS) v.at('wages').fail('與員工薪資總額不一致');
   const mechanicWages = v.at('mechanicWages').num(o.mechanicWages, { min: 0 });
@@ -964,6 +1067,7 @@ function validateReport(v: V, raw: unknown): DayReport {
     totals: t,
     upgradeSpend,
     skinSpend,
+    landSpend,
     investment,
     wages,
     staffCount: v.at('staffCount').num(o.staffCount, { int: true, min: 0, max: STAFF_RULES.maxStaff }),
@@ -980,7 +1084,7 @@ function validateReport(v: V, raw: unknown): DayReport {
 export function newPark(env: SaveEnv, seed: number): ParkSave {
   const zero = () => Object.fromEntries(FINANCE_KINDS.map((k) => [k, 0])) as KindTotals;
   return {
-    land: { width: env.map.width, depth: env.map.depth },
+    land: legacyLand(env.landRules),
     startingMoney: STARTING_MONEY,
     money: STARTING_MONEY,
     nextFacilityId: 1,

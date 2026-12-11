@@ -1,5 +1,6 @@
 import type { GuestEvent, GuestManager, RejectReason } from '../guests/GuestManager';
 import type { GameState } from '../state/GameState';
+import type { ChunkStatus, LandOwnership } from '../map/land';
 import { ECONOMY, minutesPerSecond, type EconomyConfig, type Speed } from './economyConfig';
 import { summarize, type Finance, type FinanceClock, type KindTotals } from './Finance';
 import { MOOD_REASON_LABELS, type MoodReason } from '../guests/needsConfig';
@@ -150,6 +151,8 @@ export interface DayReport {
   /** M08-B：設施升級支出、外觀購買支出與投資合計（建造＋升級＋外觀；不計入營業成本）。v4 以前的報表為 0 */
   readonly upgradeSpend: number;
   readonly skinSpend: number;
+  /** M08-C：土地購買支出（投資；v5 以前的報表為 0） */
+  readonly landSpend: number;
   readonly investment: number;
   readonly operatingRevenue: number;
   readonly operatingCost: number;
@@ -269,6 +272,8 @@ export class ParkOps {
   private readonly reports: DayReport[] = [];
   /** M08-A：長期聲望與園區等級；當日吸引力倍率（開園時確定）與客源統計 */
   readonly reputation = new Reputation();
+  /** M08-C：土地擁有狀態（attachLand） */
+  private land: LandOwnership | null = null;
   private dayAttraction = 1;
   private capacityBlocked = 0;
   private unreachable = 0;
@@ -639,6 +644,90 @@ export class ParkOps {
     return { ok: true, cost: info.owned ? 0 : info.cost, bought: !info.owned };
   }
 
+  // —— M08-C 土地 ——
+
+  /** 連結土地擁有狀態（正式遊戲由 Game 在建立時呼叫；未連結時不能購買土地） */
+  attachLand(land: LandOwnership): void {
+    this.land = land;
+  }
+
+  get landOwnership(): LandOwnership | null {
+    return this.land;
+  }
+
+  /** 土地總覽：擁有／最大面積、已購買塊數、下一塊價格與等級門檻、累計支出 */
+  landSummary(): LandSummary | null {
+    const l = this.land;
+    if (!l) return null;
+    const next = l.nextTier();
+    return {
+      ownedArea: l.ownedArea,
+      maxArea: l.maxArea,
+      ownedChunks: l.ownedIds().length,
+      totalChunks: l.count,
+      purchased: l.purchased,
+      purchasable: l.purchasable,
+      nextPrice: next?.price ?? null,
+      nextLevel: next?.minLevel ?? null,
+      level: this.reputation.maxLevel,
+      spent: l.spent,
+      phaseOk: this.phase === 'preparing' || this.phase === 'settlement',
+    };
+  }
+
+  /** 單一地塊的狀態、面積、價格、需要等級、購買後剩餘資金與不能購買的原因（null＝可以購買） */
+  landInfo(id: number): LandChunkInfo | null {
+    const l = this.land;
+    if (!l || !l.validId(id)) return null;
+    const r = l.rect(id);
+    const area = l.rules.chunkSize ** 2;
+    const status = l.status(id);
+    const next = l.nextTier();
+    const price = status === 'owned' || !next ? 0 : next.price;
+    const minLevel = status === 'owned' || !next ? null : next.minLevel;
+    const level = this.reputation.maxLevel;
+    let reason = l.structuralBlock(id);
+    if (!reason && this.phase !== 'preparing' && this.phase !== 'settlement') reason = '只能在準備中或結算時購買土地';
+    if (!reason && minLevel !== null && level < minLevel) reason = `需要園區 Lv.${minLevel} ${levelDef(minLevel).name}（歷史最高 Lv.${level}）`;
+    if (!reason && this.finance.money < price) reason = `資金不足（需要 ${fmt(price)}，目前 ${fmt(this.finance.money)}）`;
+    return {
+      id,
+      label: l.label(id),
+      direction: l.direction(id),
+      status,
+      x0: r.x0,
+      z0: r.z0,
+      x1: r.x1,
+      z1: r.z1,
+      area,
+      price,
+      minLevel,
+      level,
+      money: this.finance.money,
+      moneyAfter: this.finance.money - price,
+      reason,
+    };
+  }
+
+  /**
+   * 購買地塊：檢查全部條件（範圍、重複、相鄰、階段、等級、資金）→ 經 Finance 扣款一次（不足拒絕、不記錄）→ 標記為擁有。
+   * expectPurchased：介面確認時看到的已購買塊數；不一致時（例如重複點擊）拒絕，避免重複扣款。所有權永久保留，不能出售。
+   */
+  buyLand(id: number, expectPurchased?: number): { ok: boolean; reason?: string; cost?: number } {
+    const l = this.land;
+    if (!l) return { ok: false, reason: '土地系統未啟用' };
+    if (!l.validId(id)) return { ok: false, reason: '地塊超出最大地圖範圍' };
+    if (expectPurchased !== undefined && expectPurchased !== l.purchased) return { ok: false, reason: l.isOwned(id) ? '此地塊已擁有' : '土地狀態已改變，請重新確認' };
+    const info = this.landInfo(id)!;
+    if (info.reason) return { ok: false, reason: info.reason };
+    if (!this.finance.spend(info.price, { kind: 'land' })) return { ok: false, reason: '資金不足' };
+    l.acquire(id, this.clock.ledgerDay, info.price);
+    // 新土地不改變道路，但仍讓遊客／員工重新檢查目的地與路徑快取
+    this.guests.worldChanged();
+    this.emit();
+    return { ok: true, cost: info.price };
+  }
+
   /** 下一日：保留資金、建築、道路、價格與設施設定，回到 09:00 準備中 */
   nextDay(): boolean {
     if (this.phase !== 'settlement') return false;
@@ -841,6 +930,7 @@ export class ParkOps {
       refunds: totals.refund,
       upgradeSpend: totals['ride-upgrade'],
       skinSpend: totals['ride-skin'],
+      landSpend: totals.land,
       ...sum,
       startMoney: this.startMoney,
       endMoney: this.state.money,
@@ -1072,6 +1162,48 @@ export interface UpgradeInfo {
 }
 
 /** M08-B：外觀狀態 */
+/** M08-C 土地總覽 */
+export interface LandSummary {
+  readonly ownedArea: number;
+  readonly maxArea: number;
+  readonly ownedChunks: number;
+  readonly totalChunks: number;
+  /** 已額外購買／可額外購買的地塊數 */
+  readonly purchased: number;
+  readonly purchasable: number;
+  /** 下一塊的價格與需要等級（已買完為 null） */
+  readonly nextPrice: number | null;
+  readonly nextLevel: number | null;
+  /** 歷史最高解鎖等級 */
+  readonly level: number;
+  /** 累計土地購買支出 */
+  readonly spent: number;
+  /** 目前階段可購買（準備中或結算） */
+  readonly phaseOk: boolean;
+}
+
+/** M08-C 單一地塊 */
+export interface LandChunkInfo {
+  readonly id: number;
+  readonly label: string;
+  readonly direction: string;
+  readonly status: ChunkStatus;
+  /** 地格範圍（含端點） */
+  readonly x0: number;
+  readonly z0: number;
+  readonly x1: number;
+  readonly z1: number;
+  readonly area: number;
+  /** 價格（已擁有或無法再購買為 0） */
+  readonly price: number;
+  readonly minLevel: number | null;
+  readonly level: number;
+  readonly money: number;
+  readonly moneyAfter: number;
+  /** 不能購買的原因（null＝可以購買） */
+  readonly reason: string | null;
+}
+
 export interface SkinInfo {
   readonly skin: RideSkin;
   readonly name: string;

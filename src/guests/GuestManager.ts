@@ -176,8 +176,8 @@ export class GuestManager {
     this.services.setAccepting(false);
     this.cleaning = new CleaningSystem(
       {
-        width: pf.width,
-        depth: graph.depth,
+        index: (x, z) => (pf.inBounds(x, z) ? pf.index(x, z) : -1),
+        coord: (i) => pf.coord(i),
         isWalkableIndex: (i) => pf.isWalkableIndex(i),
         isConnected: (p) => this.facilityReachable(p),
         walkableCount: () => this.walkableCount(),
@@ -1148,15 +1148,15 @@ export class GuestManager {
 
   private rebuildScenery(): void {
     this.sceneryDirty = false;
-    const w = this.pathfinder.width;
-    const d = this.graph.depth;
-    const grid = new Uint8Array(w * d);
+    const pf = this.pathfinder;
+    const grid = new Uint8Array(pf.width * this.graph.depth);
     const rad = this.needs.sceneryRadius;
     for (const p of this.buildings.all) {
       if (p.def.category !== 'scenery') continue;
-      for (let z = Math.max(0, p.z - rad); z <= Math.min(d - 1, p.z + rad); z++) {
-        for (let x = Math.max(0, p.x - rad); x <= Math.min(w - 1, p.x + rad); x++) {
-          const i = z * w + x;
+      for (let z = p.z - rad; z <= p.z + rad; z++) {
+        for (let x = p.x - rad; x <= p.x + rad; x++) {
+          if (!pf.inBounds(x, z)) continue;
+          const i = pf.index(x, z);
           if (grid[i] < 255) grid[i]++;
         }
       }
@@ -1194,7 +1194,7 @@ export class GuestManager {
   }
 
   private startExit(g: Guest): void {
-    const tx = g.tile % this.pathfinder.width;
+    const tx = this.pathfinder.coord(g.tile).x;
     // 最接近目前入口格的閘道通道
     let lane = this.laneX(0);
     for (let i = 0; i < GATE_LANES.length; i++) if (Math.abs(this.laneX(i) - (tx + 0.5)) < Math.abs(lane - (tx + 0.5))) lane = this.laneX(i);

@@ -503,7 +503,7 @@ test('存檔 v5：升級階級、擁有與目前外觀、投資金額完整還�
   const text = JSON.stringify(fileOf(park));
   const w2 = world({ seed: 5 });
   const file = parseSave(text, w2.env);
-  assert.equal(file.version, 5);
+  assert.equal(file.version, SAVE_VERSION);
   applyPark(w2, file.park);
   for (const key of RIDES) {
     const a = rideOf(w, key);
@@ -553,7 +553,7 @@ test('舊存檔遷移到 v5（v0.1.0 ×2、M07-A、v0.2.0、M08-A 真實存檔�
     const w = world({});
     const file = parseSave(raw, w.env);
     assert.equal(file.version, SAVE_VERSION);
-    assert.equal(SAVE_VERSION, 5);
+    assert.equal(SAVE_VERSION, 6);
     const p = file.park;
     assert.equal(p.money, old.park.money, f);
     assert.deepEqual(p.placements, old.park.placements, f);

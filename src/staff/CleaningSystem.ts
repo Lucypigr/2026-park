@@ -24,8 +24,10 @@ export interface Bin {
 
 /** CleaningSystem 需要的道路資料（由 GuestManager 提供，與遊客尋路共用） */
 export interface CleaningHost {
-  readonly width: number;
-  readonly depth: number;
+  /** 地格 → 道路格索引（最大地圖範圍外為 -1） */
+  index(x: number, z: number): number;
+  /** 索引 → 地格 */
+  coord(i: number): { x: number; z: number };
   isWalkableIndex(i: number): boolean;
   /** 設施入口道路是否與園區入口連通 */
   isConnected(p: Placement): boolean;
@@ -119,7 +121,7 @@ export class CleaningSystem {
   restoreLitter(list: readonly { id: number; x: number; z: number }[], nextId: number): void {
     this.litterMap.clear();
     this.byTile.clear();
-    for (const l of list) this.add({ id: l.id, x: l.x, z: l.z, tile: l.z * this.host.width + l.x });
+    for (const l of list) this.add({ id: l.id, x: l.x, z: l.z, tile: this.host.index(l.x, l.z) });
     this.nextId = nextId;
     this.rev++;
   }
@@ -136,8 +138,7 @@ export class CleaningSystem {
         this.bins.set(p.id, b);
       }
       const a = accessTiles(p.def, p.x, p.z, p.rot).find((t) => t.kind === 'entrance');
-      const inMap = !!a && a.tile.x >= 0 && a.tile.z >= 0 && a.tile.x < this.host.width && a.tile.z < this.host.depth;
-      b.roadTile = inMap ? a!.tile.z * this.host.width + a!.tile.x : -1;
+      b.roadTile = a ? this.host.index(a.tile.x, a.tile.z) : -1;
       b.connected = this.host.isConnected(p);
     }
     for (const id of [...this.bins.keys()]) if (!seen.has(id)) this.bins.delete(id);
@@ -173,8 +174,8 @@ export class CleaningSystem {
   /** 在可行走的道路格留下一單位垃圾；不是道路或超過上限時回傳 null */
   drop(tile: number): Litter | null {
     if (tile < 0 || !this.host.isWalkableIndex(tile) || this.litterMap.size >= this.rules.maxLitter) return null;
-    const x = tile % this.host.width;
-    const l: Litter = { id: this.nextId++, tile, x, z: (tile - x) / this.host.width };
+    const { x, z } = this.host.coord(tile);
+    const l: Litter = { id: this.nextId++, tile, x, z };
     this.add(l);
     this.rev++;
     return l;
@@ -208,15 +209,11 @@ export class CleaningSystem {
   /** 以地格 (x, z) 為中心、Chebyshev 半徑 r 內的道路垃圾數 */
   litterAround(x: number, z: number, r: number): number {
     if (this.byTile.size === 0) return 0;
-    const w = this.host.width;
     let n = 0;
     for (let dz = -r; dz <= r; dz++) {
-      const zz = z + dz;
-      if (zz < 0 || zz >= this.host.depth) continue;
       for (let dx = -r; dx <= r; dx++) {
-        const xx = x + dx;
-        if (xx < 0 || xx >= w) continue;
-        n += this.byTile.get(zz * w + xx)?.length ?? 0;
+        const i = this.host.index(x + dx, z + dz);
+        if (i >= 0) n += this.byTile.get(i)?.length ?? 0;
       }
     }
     return n;
@@ -249,8 +246,6 @@ export class CleaningSystem {
    */
   findBin(from: number, maxSteps = this.rules.binSearchSteps): Bin | null {
     if (from < 0 || !this.host.isWalkableIndex(from) || this.bins.size === 0) return null;
-    const w = this.host.width;
-    const d = this.host.depth;
     let frontier = [from];
     const seen = new Set<number>([from]);
     for (let step = 0; step <= maxSteps && frontier.length; step++) {
@@ -261,12 +256,10 @@ export class CleaningSystem {
       if (best) return best;
       const next: number[] = [];
       for (const t of frontier) {
-        const x = t % w;
-        const z = (t - x) / w;
+        const { x, z } = this.host.coord(t);
         for (const [nx, nz] of [[x, z - 1], [x + 1, z], [x, z + 1], [x - 1, z]] as const) {
-          if (nx < 0 || nz < 0 || nx >= w || nz >= d) continue;
-          const j = nz * w + nx;
-          if (seen.has(j) || !this.host.isWalkableIndex(j)) continue;
+          const j = this.host.index(nx, nz);
+          if (j < 0 || seen.has(j) || !this.host.isWalkableIndex(j)) continue;
           seen.add(j);
           next.push(j);
         }

@@ -608,13 +608,14 @@ test('財務摘要公式與類型', () => {
     build: 400,
     'ride-upgrade': 0,
     'ride-skin': 0,
+    land: 0,
     refund: 60,
   };
   assert.deepEqual(summarize(t), { operatingRevenue: 400, operatingCost: 170, operatingProfit: 230, netChange: -110, wages: 0, upkeep: 0, investment: 400 });
   // M06：營業收入含餐飲收入、營業成本含餐飲商品成本
   const f = { ...t, 'food-sale': 80, 'food-cost': 24 };
   assert.deepEqual(summarize(f), { operatingRevenue: 480, operatingCost: 194, operatingProfit: 286, netChange: -54, wages: 0, upkeep: 0, investment: 400 });
-  assert.equal(FINANCE_KINDS.length, 14);
+  assert.equal(FINANCE_KINDS.length, 15);
   // M07：員工薪資計入營業成本
   const w = { ...f, 'staff-wage': 200 };
   assert.deepEqual(summarize(w), { operatingRevenue: 480, operatingCost: 394, operatingProfit: 86, netChange: -254, wages: 200, upkeep: 0, investment: 400 });

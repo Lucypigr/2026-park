@@ -5,7 +5,7 @@ import { footprintCells, pathLine, type Rotation } from './footprint';
 
 /** 資金變動的用途（財務紀錄用；M05 由 Finance 寫入交易紀錄） */
 export interface WalletMemo {
-  readonly kind: 'ticket' | 'ride-fare' | 'ride-cost' | 'maintenance' | 'build' | 'refund' | 'food-sale' | 'food-cost' | 'staff-wage' | 'mechanic-wage' | 'ride-maint' | 'ride-repair' | 'ride-upgrade' | 'ride-skin';
+  readonly kind: 'ticket' | 'ride-fare' | 'ride-cost' | 'maintenance' | 'build' | 'refund' | 'food-sale' | 'food-cost' | 'staff-wage' | 'mechanic-wage' | 'ride-maint' | 'ride-repair' | 'ride-upgrade' | 'ride-skin' | 'land';
   readonly guestId?: number;
   readonly facilityId?: number;
 }
@@ -90,9 +90,9 @@ export class ParkBuildings {
     this.map = map;
     this.entrance = entrance;
     this.wallet = wallet;
-    this.occupant = new Int32Array(map.width * map.depth);
+    this.occupant = new Int32Array(map.size);
     const z = entrance.z0 - 1;
-    for (let x = entrance.x0; x <= entrance.x1; x++) if (map.inBounds(x, z)) this.apron.add(z * map.width + x);
+    for (let x = entrance.x0; x <= entrance.x1; x++) if (map.inBounds(x, z)) this.apron.add(map.index(x, z));
   }
 
   /** 每次資料變更遞增，供視圖判斷是否需要重建 */
@@ -124,7 +124,7 @@ export class ParkBuildings {
 
   occupantAt(x: number, z: number): Placement | undefined {
     if (!this.map.inBounds(x, z)) return undefined;
-    const id = this.occupant[z * this.map.width + x];
+    const id = this.occupant[this.map.index(x, z)];
     return id ? this.placements.get(id) : undefined;
   }
 
@@ -133,7 +133,7 @@ export class ParkBuildings {
   }
 
   isApron(x: number, z: number): boolean {
-    return this.map.inBounds(x, z) && this.apron.has(z * this.map.width + x);
+    return this.map.inBounds(x, z) && this.apron.has(this.map.index(x, z));
   }
 
   /**
@@ -164,6 +164,7 @@ export class ParkBuildings {
     const out: TileCoord[] = [];
     const overlap: TileCoord[] = [];
     const entrance: TileCoord[] = [];
+    const unowned: TileCoord[] = [];
     const apron: TileCoord[] = [];
     let overlapName = '';
     for (const c of cells) {
@@ -176,6 +177,10 @@ export class ParkBuildings {
         entrance.push(c);
         continue;
       }
+      if (!tile.owned) {
+        unowned.push(c);
+        continue;
+      }
       const occ = this.occupantAt(c.x, c.z);
       if (occ && occ.id !== opts.ignoreId) {
         overlap.push(c);
@@ -186,6 +191,7 @@ export class ParkBuildings {
     }
     const fail = (reason: string, blocked: TileCoord[]): PlaceCheck => ({ ok: false, reason, cells, blocked });
     if (out.length) return fail('超出園區土地範圍', out);
+    if (unowned.length) return fail('尚未擁有此土地（可在「土地管理」購買）', unowned);
     if (entrance.length) return fail('不可建造在園區入口上', entrance);
     if (overlap.length) return fail(`與「${overlapName}」重疊`, overlap);
     if (apron.length) return fail('不可阻擋園區入口通道（僅能鋪設道路）', apron);
@@ -309,6 +315,6 @@ export class ParkBuildings {
   }
 
   private writeCells(cells: TileCoord[], id: number): void {
-    for (const c of cells) this.occupant[c.z * this.map.width + c.x] = id;
+    for (const c of cells) this.occupant[this.map.index(c.x, c.z)] = id;
   }
 }

@@ -16,7 +16,8 @@ export type FinanceKind =
   | 'ride-maint'
   | 'ride-repair'
   | 'ride-upgrade'
-  | 'ride-skin';
+  | 'ride-skin'
+  | 'land';
 
 export const FINANCE_KINDS: readonly FinanceKind[] = [
   'ticket',
@@ -32,6 +33,7 @@ export const FINANCE_KINDS: readonly FinanceKind[] = [
   'build',
   'ride-upgrade',
   'ride-skin',
+  'land',
   'refund',
 ];
 
@@ -49,6 +51,7 @@ export const FINANCE_LABELS: Record<FinanceKind, string> = {
   build: '建造支出',
   'ride-upgrade': '設施升級支出',
   'ride-skin': '外觀購買支出',
+  land: '土地購買支出',
   refund: '拆除退款',
 };
 
@@ -82,6 +85,7 @@ export const zeroTotals = (): KindTotals => ({
   build: 0,
   'ride-upgrade': 0,
   'ride-skin': 0,
+  land: 0,
   refund: 0,
 });
 
@@ -256,8 +260,8 @@ export function summarize(t: Readonly<KindTotals>) {
   const upkeep = t['ride-maint'] + t['ride-repair'];
   const operatingCost = t['ride-cost'] + t.maintenance + t['food-cost'] + wages + upkeep;
   const operatingProfit = operatingRevenue - operatingCost;
-  // M08-B：投資支出＝建造＋設施升級＋外觀購買（不計入營業成本）
-  const investment = t.build + t['ride-upgrade'] + t['ride-skin'];
+  // M08-B／M08-C：投資支出＝建造＋設施升級＋外觀購買＋土地購買（不計入營業成本）
+  const investment = t.build + t['ride-upgrade'] + t['ride-skin'] + t.land;
   const netChange = operatingProfit - investment + t.refund;
   return { operatingRevenue, operatingCost, operatingProfit, netChange, wages, upkeep, investment };
 }

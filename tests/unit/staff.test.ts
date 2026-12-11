@@ -94,7 +94,7 @@ function world(o: Opts = {}) {
   if (o.room !== false) ids.room = put('staff-room', 22, 20, 0).id;
   for (let i = 0; i < (o.janitors ?? 0); i++) assert.ok(guests.staff.hire().ok);
   const env = { map: layout.map, entrance: layout.entrance };
-  const tile = (x: number, z: number) => z * layout.map.width + x;
+  const tile = (x: number, z: number) => layout.map.index(x, z);
   return { layout, env, state, clock, finance, buildings, network, guests, ops, events, road, put, ids, tile };
 }
 type World = ReturnType<typeof world>;

@@ -37,7 +37,7 @@ export class RidePoses implements RidePoseSource {
     if (g.svcId !== null && this.services) {
       const b = this.services.seatPose(g);
       if (!b) return null;
-      pos.set(this.map.minX + b.x * this.map.tileSize, b.y, this.map.minZ + b.z * this.map.tileSize);
+      pos.set(this.map.originX + b.x * this.map.tileSize, b.y, this.map.originZ + b.z * this.map.tileSize);
       quat.setFromAxisAngle(Y, b.yaw);
       this.result.straddle = false;
       return this.result;
@@ -48,7 +48,7 @@ export class RidePoses implements RidePoseSource {
     const anim = r.prevAnim + (r.anim - r.prevAnim) * alpha;
     const p = seatPose(r.model, g.seat, anim, this.pose);
     const t = localToTile(r.center, r.rot, p);
-    pos.set(this.map.minX + t.x * this.map.tileSize, p.y, this.map.minZ + t.z * this.map.tileSize);
+    pos.set(this.map.originX + t.x * this.map.tileSize, p.y, this.map.originZ + t.z * this.map.tileSize);
     quat.setFromAxisAngle(Y, (-r.rot * Math.PI) / 2);
     if (p.roll) quat.multiply(this.qa.setFromAxisAngle(Z, p.roll));
     quat.multiply(this.qb.setFromAxisAngle(Y, p.yaw));

@@ -62,24 +62,22 @@ export class LitterView {
     this.rev = cleaning.revision;
     let i = 0;
     const ts = this.map.tileSize;
-    const w = this.map.width;
     for (const [tile, ids] of cleaning.tiles) {
-      const tx = tile % w;
-      const tz = (tile - tx) / w;
+      const { x: tx, z: tz } = this.map.coord(tile);
       const n = Math.min(ids.length, MAX_PER_TILE);
       for (let k = 0; k < n && i < MAX_INSTANCES; k++) {
         const h = hash(ids[k]);
         const ox = ((h & 0xff) / 255 - 0.5) * 0.6;
         const oz = (((h >>> 8) & 0xff) / 255 - 0.5) * 0.6;
-        this.place(i++, this.map.minX + (tx + 0.5 + ox) * ts, 0.012, this.map.minZ + (tz + 0.5 + oz) * ts, h);
+        this.place(i++, this.map.originX + (tx + 0.5 + ox) * ts, 0.012, this.map.originZ + (tz + 0.5 + oz) * ts, h);
       }
     }
     // 垃圾桶：接近滿載露出桶口、滿載時桶旁溢出
     for (const b of cleaning.allBins) {
       const cap = cleaning.capacity;
       if (b.fill < cap * 0.75) continue;
-      const cx = this.map.minX + (b.placement.x + 0.5) * ts;
-      const cz = this.map.minZ + (b.placement.z + 0.5) * ts;
+      const cx = this.map.originX + (b.placement.x + 0.5) * ts;
+      const cz = this.map.originZ + (b.placement.z + 0.5) * ts;
       const full = b.fill >= cap;
       const top = full ? 4 : 2;
       for (let k = 0; k < top && i < MAX_INSTANCES; k++) {

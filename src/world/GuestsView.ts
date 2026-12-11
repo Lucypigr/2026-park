@@ -226,7 +226,7 @@ export class GuestsView {
           sweep: 0,
           fromPos: new THREE.Vector3(),
           fromQuat: new THREE.Quaternion(),
-          pos: new THREE.Vector3(map.minX + tx * map.tileSize, 0, map.minZ + tz * map.tileSize),
+          pos: new THREE.Vector3(map.originX + tx * map.tileSize, 0, map.originZ + tz * map.tileSize),
           quat: new THREE.Quaternion(),
         };
         this.anim.set(g.id, a);
@@ -297,7 +297,7 @@ export class GuestsView {
         if (a.work > 0.01) a.sweep += dt * 7;
         bob = Math.abs(Math.cos(a.phase)) * 0.014 * a.walk;
         const ground = inRide && poses ? poses.groundY(g as Guest, tx + a.ox, tz + a.oz) : 0;
-        this.tPos.set(map.minX + (tx + a.ox) * map.tileSize, ground + bob, map.minZ + (tz + a.oz) * map.tileSize);
+        this.tPos.set(map.originX + (tx + a.ox) * map.tileSize, ground + bob, map.originZ + (tz + a.oz) * map.tileSize);
         this.tQuat.setFromAxisAngle(this.yAxis, a.heading);
       } else {
         a.walk = 0;

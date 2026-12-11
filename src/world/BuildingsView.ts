@@ -52,8 +52,8 @@ class FootprintRect {
     this.mesh.visible = false;
   }
   show(map: GridMap, x: number, z: number, w: number, d: number, color: THREE.Color, fill: number): void {
-    this.mesh.position.x = map.minX + x + w / 2;
-    this.mesh.position.z = map.minZ + z + d / 2;
+    this.mesh.position.x = map.originX + x + w / 2;
+    this.mesh.position.z = map.originZ + z + d / 2;
     this.mesh.scale.set(w, 1, d);
     this.mat.uniforms.uSize.value.set(w, d);
     this.mat.uniforms.uColor.value.copy(color);
@@ -276,7 +276,7 @@ export class BuildingsView {
 
   private placeObject(obj: THREE.Object3D, def: Placement['def'], x: number, z: number, rot: Rotation): void {
     const s = rotatedSize(def, rot);
-    obj.position.set(this.map.minX + x + s.w / 2, 0, this.map.minZ + z + s.d / 2);
+    obj.position.set(this.map.originX + x + s.w / 2, 0, this.map.originZ + z + s.d / 2);
     obj.rotation.set(0, (-rot * Math.PI) / 2, 0);
     obj.updateMatrixWorld(true);
   }
@@ -302,7 +302,7 @@ export class BuildingsView {
       }
       const size = rotatedSize(p.def, p.rot);
       const h = this.models.get(p.def.model).height;
-      s.position.set(this.map.minX + p.x + size.w / 2, h + 0.5, this.map.minZ + p.z + size.d / 2);
+      s.position.set(this.map.originX + p.x + size.w / 2, h + 0.5, this.map.originZ + p.z + size.d / 2);
     }
   }
 
@@ -320,8 +320,8 @@ export class BuildingsView {
     for (const p of buildings.all) {
       if (!p.def.isPath) continue;
       any = true;
-      const x0 = map.minX + p.x;
-      const z0 = map.minZ + p.z;
+      const x0 = map.originX + p.x;
+      const z0 = map.originZ + p.z;
       b.add(worldPlane(x0, z0, x0 + 1, z0 + 1, PATH_Y), this.lib.paving);
       DIR_VECTORS.forEach((v, dir) => {
         if (network.isWalkable(p.x + v.x, p.z + v.z)) return;
@@ -388,7 +388,7 @@ export class BuildingsView {
     const n = Math.min(list.length, this.cells.instanceMatrix.count);
     for (let i = 0; i < n; i++) {
       const { c, color } = list[i];
-      m.makeTranslation(this.map.minX + c.x + 0.5, 0, this.map.minZ + c.z + 0.5);
+      m.makeTranslation(this.map.originX + c.x + 0.5, 0, this.map.originZ + c.z + 0.5);
       this.cells.setMatrixAt(i, m);
       this.cells.setColorAt(i, color);
     }
@@ -404,8 +404,8 @@ export class BuildingsView {
     tiles.forEach((t, i) => {
       const arrow = this.arrows[t.kind === 'entrance' ? 0 : 1];
       if (!arrow || (i > 0 && arrow.visible)) return;
-      arrow.position.x = this.map.minX + t.tile.x + 0.5;
-      arrow.position.z = this.map.minZ + t.tile.z + 0.5;
+      arrow.position.x = this.map.originX + t.tile.x + 0.5;
+      arrow.position.z = this.map.originZ + t.tile.z + 0.5;
       // 箭頭指向設施內部（與朝外方向相反）
       const inward = (t.dir + 2) % 4;
       arrow.rotation.y = (-inward * Math.PI) / 2;
