@@ -427,6 +427,7 @@ function boot(): void {
         const next = { ...park, startingMoney: park.startingMoney + delta, money, ops: { ...park.ops, startMoney: park.ops.startMoney + delta } };
         const file = validateSave({ format: 'tiny-park-tycoon-save', version: 6, gameVersion: 'test', savedAt: new Date().toISOString(), revision: 1, saveId: 'test', park: next }, { map: game.park.map, entrance: game.park.entrance });
         game.loadPark(file.park);
+        game.saves.changed();
         return true;
       },
     },

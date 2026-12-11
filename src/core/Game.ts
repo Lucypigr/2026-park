@@ -665,7 +665,9 @@ export class Game implements SaveHost {
       const p = this.rig.state;
       this.landReturnPose = { targetX: p.targetX, targetZ: p.targetZ, zoom: p.zoom };
       const m = this.park.map;
-      this.rig.focus((m.minX + m.maxX) / 2, (m.minZ + m.maxZ) / 2, this.rig.limits.minZoom * 1.05);
+      const zoom = this.rig.limits.minZoom * 1.05;
+      const c = this.landFocusTarget((m.minX + m.maxX) / 2, (m.minZ + m.maxZ) / 2, zoom);
+      this.rig.focus(c.x, c.z, zoom);
     } else if (this.landReturnPose) {
       const p = this.landReturnPose;
       this.landReturnPose = null;
@@ -675,6 +677,38 @@ export class Game implements SaveHost {
     }
     this.refreshLand();
     this.hoverDirty = true;
+  }
+
+  /**
+   * 土地模式的鏡頭焦點：讓地圖中心出現在未被土地面板遮住的區域中央
+   * （桌面／手機橫向面板在右側 → 地圖往左；手機直向面板在下方 → 地圖往上）。
+   */
+  private landFocusTarget(cx: number, cz: number, zoom: number): { x: number; z: number } {
+    const panel = this.landPanel.root.getBoundingClientRect();
+    const view = this.render.canvas.getBoundingClientRect();
+    if (!panel.width || !view.width) return { x: cx, z: cz };
+    // 面板遮住的寬度／高度（只考慮貼齊右側或下方的面板）
+    const right = panel.left > view.left + view.width / 2 ? view.right - panel.left : 0;
+    const bottom = right === 0 && panel.top > view.top + view.height / 3 ? view.bottom - panel.top : 0;
+    if (!right && !bottom) return { x: cx, z: cz };
+    // 目前縮放下每世界單位的像素（正交投影：與縮放成正比）
+    const yaw = this.rig.state.yaw;
+    const rx = Math.cos(yaw);
+    const rz = -Math.sin(yaw);
+    const fx = -Math.sin(yaw);
+    const fz = -Math.cos(yaw);
+    const t = this.rig.state;
+    const o = this.rig.worldToScreen(t.targetX, 0, t.targetZ);
+    const pr = this.rig.worldToScreen(t.targetX + rx, 0, t.targetZ + rz);
+    const pf = this.rig.worldToScreen(t.targetX + fx, 0, t.targetZ + fz);
+    const k = zoom / t.zoom;
+    const pxRight = Math.hypot(pr.x - o.x, pr.y - o.y) * k;
+    const pxForward = Math.hypot(pf.x - o.x, pf.y - o.y) * k;
+    if (!(pxRight > 0) || !(pxForward > 0)) return { x: cx, z: cz };
+    // 地圖中心要向左移 right/2 像素 → 鏡頭焦點向畫面右方移；向上移 bottom/2 → 焦點向鏡頭方向（畫面下方）移
+    const r = right / 2 / pxRight;
+    const f = -bottom / 2 / pxForward;
+    return { x: cx + r * rx + f * fx, z: cz + r * rz + f * fz };
   }
 
   /** 選取地塊（-1 或 null＝取消選取） */
