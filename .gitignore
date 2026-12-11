@@ -8,3 +8,4 @@ screenshots/tmp/
 dist-e2e/
 screenshots/
 dist-bench/
+dist-*/
