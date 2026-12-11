@@ -29,9 +29,11 @@ const { OUT, SUB, SHOTS, URL_BASE, browser, check, results, sleep, openPage, T, 
     const m = g.park.map;
     let entrance = 0;
     m.forEach((t) => (entrance += t.kind === 'entrance' ? 1 : 0));
-    return { w: m.width, d: m.depth, entrance, grid: g.world.grid.visible };
+    // M08-C：最大地圖 64×64，初始擁有原 32×32（地格 0..31）
+    const own = g.park.land ? g.park.land.ownedBounds() : { x0: 0, z0: 0, x1: m.width - 1, z1: m.depth - 1 };
+    return { w: own.x1 - own.x0 + 1, d: own.z1 - own.z0 + 1, max: [m.width, m.depth], entrance, grid: g.world.grid.visible };
   });
-  check('[桌面] 地圖 32×32、入口地格存在、格線預設開啟', mapInfo.w === 32 && mapInfo.d === 32 && mapInfo.entrance > 0 && mapInfo.grid, JSON.stringify(mapInfo));
+  check('[桌面] 初始土地 32×32（最大地圖 64×64）、入口地格存在、格線預設開啟', mapInfo.w === 32 && mapInfo.d === 32 && mapInfo.max.join() === '64,64' && mapInfo.entrance > 0 && mapInfo.grid, JSON.stringify(mapInfo));
   await page.screenshot({ path: join(SHOTS, 'desktop-default.png') });
 
   // 游標預覽

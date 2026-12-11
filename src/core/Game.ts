@@ -353,6 +353,11 @@ export class Game implements SaveHost {
     });
   }
 
+  /** 只保留擁有土地上的地格（一般模式的選取與游標高亮） */
+  private ownedTile(tile: TileCoord | null): TileCoord | null {
+    return tile && this.park.map.isOwned(tile.x, tile.z) ? tile : null;
+  }
+
   /** NDC → 地格（範圍外回傳 null） */
   pick(ndc: THREE.Vector2): TileCoord | null {
     const p = this.rig.groundAt(ndc);
@@ -402,7 +407,8 @@ export class Game implements SaveHost {
       return;
     }
     if (this.build.state.kind === 'inspect') this.build.cancel();
-    this.select(tile);
+    // 未擁有的土地屬於園區外，不選取地格
+    this.select(this.ownedTile(tile));
     // 點選園區入口：開啟營運面板設定門票
     if (tile && this.park.map.get(tile.x, tile.z)?.kind === 'entrance') this.opsPanel.show('ops');
   }
@@ -1168,7 +1174,8 @@ export class Game implements SaveHost {
         // 滑鼠游標即時預覽建造位置（拖曳鋪路時由 toolDrag 更新）
         if (this.hoverNdc) this.build.hover(tile);
       } else {
-        this.world.hover.set(tile);
+        // 一般模式：未擁有的土地屬於園區外，不顯示游標高亮（建造模式仍以紅色預覽顯示「尚未擁有」）
+        this.world.hover.set(this.ownedTile(tile));
       }
     }
     // M08-C：土地擁有狀態改變（購買、讀檔、新遊戲）時只重建草皮／圍籬／樹木，並更新鏡頭與陰影範圍
