@@ -2564,9 +2564,13 @@ body {
 .fame-trend .hit:hover {
   fill: rgba(60, 52, 40, 0.05);
 }
-/* 手機直向：狀態列 6 欄 */
+/* 手機直向：狀態列 6 欄（聲望欄標籤不換行，避免狀態列變高而壓到下方面板） */
 @media (max-width: 640px) {
   .stats {
-    grid-template-columns: 1.25fr 0.95fr 0.8fr 1.1fr 0.85fr 0.95fr;
+    grid-template-columns: 1.15fr 0.9fr 0.75fr 1.05fr 1.1fr 0.9fr;
+  }
+  .stat-rep .stat-label {
+    white-space: nowrap;
+    letter-spacing: 0;
   }
 }
