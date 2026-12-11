@@ -249,7 +249,7 @@ function migrateV5toV6(raw: Record<string, unknown>): Record<string, unknown> {
     const ops = park.ops;
     park.ops = {
       ...ops,
-      reports: Array.isArray(ops.reports) ? ops.reports.map((r) => (isObj(r) ? { landSpend: 0, ...r, totals: addKinds(r.totals) } : r)) : ops.reports,
+      reports: Array.isArray(ops.reports) ? ops.reports.map((r) => (isObj(r) ? { landSpend: 0, landTotal: 0, ...r, totals: addKinds(r.totals) } : r)) : ops.reports,
     };
   }
   return { ...raw, park };
@@ -1016,10 +1016,12 @@ function validateReport(v: V, raw: unknown): DayReport {
   const upgradeSpend = v.at('upgradeSpend').num(o.upgradeSpend, { min: 0 });
   const skinSpend = v.at('skinSpend').num(o.skinSpend, { min: 0 });
   const landSpend = v.at('landSpend').num(o.landSpend, { min: 0 });
+  const landTotal = v.at('landTotal').num(o.landTotal, { min: 0 });
   const investment = v.at('investment').num(o.investment, { min: 0 });
   if (Math.abs(upgradeSpend - t['ride-upgrade']) > EPS) v.at('upgradeSpend').fail('與設施升級支出不一致');
   if (Math.abs(skinSpend - t['ride-skin']) > EPS) v.at('skinSpend').fail('與外觀購買支出不一致');
   if (Math.abs(landSpend - t.land) > EPS) v.at('landSpend').fail('與土地購買支出不一致');
+  if (landTotal + EPS < landSpend) v.at('landTotal').fail('累計土地支出小於當日土地支出');
   if (Math.abs(investment - t.build - t['ride-upgrade'] - t['ride-skin'] - t.land) > EPS) v.at('investment').fail('與投資支出總額不一致');
   const wages = v.at('wages').num(o.wages, { min: 0 });
   if (Math.abs(wages - t['staff-wage'] - t['mechanic-wage']) > EPS) v.at('wages').fail('與員工薪資總額不一致');
@@ -1068,6 +1070,7 @@ function validateReport(v: V, raw: unknown): DayReport {
     upgradeSpend,
     skinSpend,
     landSpend,
+    landTotal,
     investment,
     wages,
     staffCount: v.at('staffCount').num(o.staffCount, { int: true, min: 0, max: STAFF_RULES.maxStaff }),

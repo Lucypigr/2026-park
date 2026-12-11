@@ -7,6 +7,8 @@ import { SAVE_KEYS } from './save/SaveStore';
 import { WebGLUnavailableError } from './render/RenderSystem';
 import { showFatalError } from './ui/Hud';
 import type { RideSkin, UpgradeTrack } from './rides/rideUpgrades';
+import { capturePark } from './save/parkSave';
+import { validateSave, type ParkSave } from './save/saveFormat';
 
 declare global {
   interface Window {
@@ -374,6 +376,57 @@ function boot(): void {
         const r = game.ops.reputation;
         r.restore({ value, maxLevel: maxLevel ?? r.maxLevel, lastDay: r.lastDay, history: [...r.history] });
         game.ops.notify();
+        return true;
+      },
+    },
+    /** M08-C：土地（購買走與介面相同的 ParkOps 路徑，含全部條件檢查與扣款） */
+    land: {
+      summary: () => game.ops.landSummary(),
+      info: (id: number) => game.ops.landInfo(id),
+      owned: () => game.park.land.ownedIds(),
+      purchases: () => game.park.land.purchases,
+      chunkAt: (x: number, z: number) => game.park.land.chunkAt(x, z),
+      rect: (id: number) => game.park.land.rect(id),
+      buy: (id: number, expectPurchased?: number) => {
+        const r = game.ops.buyLand(id, expectPurchased);
+        if (r.ok) game.saves.changed();
+        return r;
+      },
+      mode: (on?: boolean) => {
+        if (on !== undefined) game.setLandMode(on);
+        return { on: game.landMode, selected: game.landSelection, panel: game.landPanel.isOpen, confirming: game.landPanel.confirming };
+      },
+      select: (id: number) => game.selectChunk(id),
+      /** 地塊中心的螢幕座標（觸控／點擊測試用） */
+      chunkScreen: (id: number) => {
+        const r = game.park.land.rect(id);
+        const m = game.park.map;
+        const c = game.rig.worldToScreen(m.originX + (r.x0 + r.x1 + 1) / 2, 0, m.originZ + (r.z0 + r.z1 + 1) / 2);
+        const rect = game.render.canvas.getBoundingClientRect();
+        return { x: rect.left + c.x, y: rect.top + c.y };
+      },
+      /** 場景：重建次數、外框線段、顯示中的樹木與圍籬灌木、鏡頭範圍與縮放 */
+      view: () => ({
+        rebuilds: game.world.land.rebuilds,
+        fenceSegments: game.world.land.fenceSegments,
+        trees: game.world.sceneryView.treeCount,
+        fenceBushes: game.world.sceneryView.fenceBushCount,
+        overlay: game.world.land.modeOn,
+        bounds: { ...game.rig.limits },
+        pose: { ...game.rig.state },
+        ownedRect: game.world.land.ownedRect(),
+      }),
+      /**
+       * 測試情境：調整資金（只在準備中）。以存檔往返的方式同時調整期初資金與目前資金，
+       * 財務紀錄與對帳維持一致（不產生任何交易）。
+       */
+      setFunds: (money: number) => {
+        if (game.ops.phase !== 'preparing' || !game.ops.safeToSave) return false;
+        const park = capturePark(game) as ParkSave & Record<string, unknown>;
+        const delta = money - park.money;
+        const next = { ...park, startingMoney: park.startingMoney + delta, money, ops: { ...park.ops, startMoney: park.ops.startMoney + delta } };
+        const file = validateSave({ format: 'tiny-park-tycoon-save', version: 6, gameVersion: 'test', savedAt: new Date().toISOString(), revision: 1, saveId: 'test', park: next }, { map: game.park.map, entrance: game.park.entrance });
+        game.loadPark(file.park);
         return true;
       },
     },

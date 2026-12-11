@@ -1,11 +1,22 @@
 import * as THREE from 'three';
 import type { GridMap } from '../map/GridMap';
 
+/** 地塊遮罩參數（M08-C）：每個地塊一個像素，R＝是否已擁有 */
+export interface ChunkMask {
+  readonly texture: THREE.DataTexture;
+  /** 最大地圖西北角的世界座標與地塊邊長（世界單位） */
+  readonly origin: THREE.Vector2;
+  readonly chunk: number;
+  readonly cols: number;
+  readonly rows: number;
+}
+
 /**
  * 建造格線：單一平面 + 著色器繪製反鋸齒線條（1 次 Draw Call）。
  * 線條位置直接由 GridMap 的世界座標計算，與地格選取一致。
+ * M08-C：平面涵蓋最大地圖，只在已擁有的地塊上繪製（地塊遮罩貼圖，購買後只更新貼圖）。
  */
-export function createGridOverlay(map: GridMap): THREE.Mesh {
+export function createGridOverlay(map: GridMap, mask: ChunkMask): THREE.Mesh {
   const w = map.width * map.tileSize;
   const d = map.depth * map.tileSize;
   const geo = new THREE.PlaneGeometry(w, d);
@@ -18,28 +29,37 @@ export function createGridOverlay(map: GridMap): THREE.Mesh {
     polygonOffsetFactor: -2,
     polygonOffsetUnits: -2,
     uniforms: {
-      uOrigin: { value: new THREE.Vector2(map.minX, map.minZ) },
+      uOrigin: { value: new THREE.Vector2(map.originX, map.originZ) },
       uTile: { value: map.tileSize },
-      uSize: { value: new THREE.Vector2(map.width, map.depth) },
       uColor: { value: new THREE.Color('#f4f1e6') },
       uOpacity: { value: 0.42 },
+      uMask: { value: mask.texture },
+      uMaskOrigin: { value: mask.origin },
+      uMaskSize: { value: new THREE.Vector2(mask.cols * mask.chunk, mask.rows * mask.chunk) },
     },
     vertexShader: /* glsl */ `
       varying vec2 vCell;
+      varying vec2 vMaskUv;
       uniform vec2 uOrigin;
       uniform float uTile;
+      uniform vec2 uMaskOrigin;
+      uniform vec2 uMaskSize;
       void main() {
         vec4 wp = modelMatrix * vec4(position, 1.0);
         vCell = (wp.xz - uOrigin) / uTile;
+        vMaskUv = (wp.xz - uMaskOrigin) / uMaskSize;
         gl_Position = projectionMatrix * viewMatrix * wp;
       }
     `,
     fragmentShader: /* glsl */ `
       varying vec2 vCell;
-      uniform vec2 uSize;
+      varying vec2 vMaskUv;
       uniform vec3 uColor;
       uniform float uOpacity;
+      uniform sampler2D uMask;
       void main() {
+        // 只在已擁有的土地上顯示格線
+        if (texture2D(uMask, vMaskUv).r < 0.5) discard;
         vec2 fw = max(fwidth(vCell), vec2(1e-4));
         vec2 g = abs(fract(vCell - 0.5) - 0.5) / fw;
         float minor = 1.0 - min(min(g.x, g.y) / 1.1, 1.0);

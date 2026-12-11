@@ -306,7 +306,8 @@ export class OpsPanel {
       row('建造支出', money(-t.totals.build), 'exp') +
       row('設施升級支出', money(-t.totals['ride-upgrade']), 'exp') +
       row('外觀購買支出', money(-t.totals['ride-skin']), 'exp') +
-      row('投資合計', money(-(t.totals.build + t.totals['ride-upgrade'] + t.totals['ride-skin'])), 'sum') +
+      row('土地購買支出', money(-t.totals.land), 'exp') +
+      row('投資合計', money(-(t.totals.build + t.totals['ride-upgrade'] + t.totals['ride-skin'] + t.totals.land)), 'sum') +
       row('拆除退款', money(t.totals.refund), 'inc') +
       row('淨現金變化', fmtSigned(t.netChange), `sum ${t.netChange < 0 ? 'neg' : 'pos'}`) +
       row('期初資金', money(t.startMoney)) +
@@ -418,6 +419,8 @@ export class OpsPanel {
       line('建造支出', money(-r.buildSpend), 'exp') +
       line('設施升級支出', money(-r.upgradeSpend), 'exp') +
       line('外觀購買支出', money(-r.skinSpend), 'exp') +
+      line('土地購買支出', money(-(r.landSpend ?? 0)), 'exp') +
+      line('累計土地支出', money(-(r.landTotal ?? 0))) +
       line('投資合計', money(-r.investment), 'sum') +
       line('拆除退款', money(r.refunds), 'inc') +
       line('淨現金變化', fmtSigned(r.netChange), `sum ${r.netChange < 0 ? 'neg' : 'pos'}`) +

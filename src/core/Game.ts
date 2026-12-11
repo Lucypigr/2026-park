@@ -46,6 +46,8 @@ import type { RideAlert } from '../world/RideAlertView';
 import { accessTiles } from '../build/footprint';
 import { RidePoses } from '../world/RidePoses';
 import { SkinThumbnails } from '../world/SkinThumbnails';
+import { LandLabels, LandPanel } from '../ui/LandPanel';
+import type { ChunkDisplay } from '../world/LandView';
 import { comfortBonus, DEFAULT_SKIN, RIDE_UPGRADES, skinDef } from '../rides/rideUpgrades';
 
 /**
@@ -78,6 +80,14 @@ export class Game implements SaveHost {
   readonly opsPanel: OpsPanel;
   /** M07-A：員工管理 */
   readonly staffPanel: StaffPanel;
+  /** M08-C：土地管理模式、面板與地塊標籤 */
+  readonly landPanel: LandPanel;
+  private readonly landLabels: LandLabels;
+  private landModeOn = false;
+  private landSel: number | null = null;
+  private landHover = -1;
+  /** 進入土地管理前的鏡頭（離開時恢復） */
+  private landReturnPose: { targetX: number; targetZ: number; zoom: number } | null = null;
   private selectedStaff: number | null = null;
   /** M06-B：存檔、主選單與自動存檔 */
   readonly saves: SaveFlow;
@@ -123,6 +133,7 @@ export class Game implements SaveHost {
     this.hud = new Hud(container, this.settings, {
       resetView: () => this.rig.reset(),
       openOps: () => {
+        this.setLandMode(false);
         if (this.opsPanel.isOpen && this.opsPanel.activeTab === 'ops') this.opsPanel.close();
         else {
           this.staffPanel.close();
@@ -140,6 +151,7 @@ export class Game implements SaveHost {
         this.saves.panel.toggle();
       },
       openStaff: () => this.toggleStaffPanel(),
+      toggleLand: () => this.setLandMode(!this.landMode),
     });
 
     // —— 建造系統（資料 → 道路網 → 互動 → 視圖／UI）；所有資金變動經由 Finance 記帳 ——
@@ -265,7 +277,21 @@ export class Game implements SaveHost {
       this.guests.worldChanged();
       if (e.type !== 'reset') this.saves.changed();
     });
-    this.build.subscribe(() => this.onBuildChanged());
+    this.build.subscribe(() => {
+      // 建造工具與土地管理模式互斥：開始建造時離開土地管理
+      if (this.landModeOn && this.build.state.kind !== 'none') this.setLandMode(false);
+      this.onBuildChanged();
+    });
+    this.landLabels = new LandLabels(this.hud.root, this.park.land.count);
+    this.hud.root.prepend(this.landLabels.root);
+    this.landPanel = new LandPanel(this.hud.root, {
+      summary: () => this.ops.landSummary(),
+      info: (id) => this.ops.landInfo(id),
+      selected: () => this.landSel,
+      select: (id) => this.selectChunk(id ?? -1),
+      buy: (id, expect) => this.buyLand(id, expect),
+      close: () => this.setLandMode(false),
+    });
     let lastMoney = -1;
     this.state.subscribe((s) => {
       this.hud.setStatus(s);
@@ -273,6 +299,7 @@ export class Game implements SaveHost {
       if (s.money !== lastMoney) {
         lastMoney = s.money;
         this.build.refresh();
+        this.refreshLand();
       }
     });
     this.bindBuildKeys();
@@ -343,6 +370,11 @@ export class Game implements SaveHost {
     // 觸控沒有游標：清除先前滑鼠留下的游標位置，避免舊的 hover 覆蓋觸控選擇的位置（觸控螢幕筆電、平板＋觸控板）
     if (pointerType === 'touch') this.hoverNdc = null;
     const tile = this.pick(ndc);
+    // M08-C：土地管理模式只選取地塊，不建造、不選取遊客或設施
+    if (this.landMode) {
+      this.selectChunk(tile ? this.park.land.chunkAt(tile.x, tile.z) : -1);
+      return;
+    }
     if (this.build.tap(tile, pointerType)) return;
     // 遊客（以螢幕距離判斷，觸控半徑較大）
     const rect = this.render.canvas.getBoundingClientRect();
@@ -593,7 +625,142 @@ export class Game implements SaveHost {
     return { members, capacity: STAFF_RULES.roomCapacity, connected: this.network.isFacilityConnected(p), lock: this.guests.staff.removeLockReason(p) };
   }
 
+  // —— M08-C 土地管理 ——
+
+  get landMode(): boolean {
+    return this.landModeOn;
+  }
+
+  get landSelection(): number | null {
+    return this.landSel;
+  }
+
+  /** 進入／離開土地管理模式：進入時取消建造與選取、顯示整個最大地圖；離開時恢復一般建造／園區操作 */
+  setLandMode(on: boolean): void {
+    if (on === this.landModeOn) return;
+    this.landModeOn = on;
+    if (on) {
+      if (this.build.state.kind !== 'none') this.build.cancel();
+      this.buildUi.closeTray();
+      this.opsPanel.close();
+      this.staffPanel.close();
+      this.saves.panel.close();
+      this.selectGuest(null);
+      this.selectStaff(null);
+      this.select(null);
+      this.landSel = null;
+      this.landHover = -1;
+      this.landPanel.show();
+    } else {
+      this.landPanel.hide();
+      this.landSel = null;
+    }
+    this.container.classList.toggle('land-mode', on);
+    this.world.land.setMode(on);
+    this.landLabels.visible = on;
+    this.hud.setLandMode(on);
+    this.applyCameraBounds();
+    if (on) {
+      // 顯示整個最大地圖（記住原本視角，離開時恢復）
+      const p = this.rig.state;
+      this.landReturnPose = { targetX: p.targetX, targetZ: p.targetZ, zoom: p.zoom };
+      const m = this.park.map;
+      this.rig.focus((m.minX + m.maxX) / 2, (m.minZ + m.maxZ) / 2, this.rig.limits.minZoom * 1.05);
+    } else if (this.landReturnPose) {
+      const p = this.landReturnPose;
+      this.landReturnPose = null;
+      const L = this.rig.limits;
+      const clamp = (v: number, a: number | undefined, b: number | undefined) => Math.min(b ?? v, Math.max(a ?? v, v));
+      this.rig.focus(clamp(p.targetX, L.panMinX, L.panMaxX), clamp(p.targetZ, L.panMinZ, L.panMaxZ), Math.max(p.zoom, L.minZoom));
+    }
+    this.refreshLand();
+    this.hoverDirty = true;
+  }
+
+  /** 選取地塊（-1 或 null＝取消選取） */
+  selectChunk(id: number): void {
+    this.landSel = this.park.land.validId(id) ? id : null;
+    this.landPanel.selectionChanged();
+    this.refreshLand();
+  }
+
+  private buyLand(id: number, expect: number): void {
+    const r = this.ops.buyLand(id, expect);
+    const label = this.park.land.validId(id) ? this.park.land.label(id) : `#${id}`;
+    if (r.ok) {
+      this.saves.changed();
+      this.build.announce(`已購買地塊 ${label}（−${fmtMoney(r.cost ?? 0)}），可以在新土地上建造`, 'ok');
+    } else this.build.announce(`✗ ${r.reason ?? '無法購買土地'}`, 'error');
+    this.landPanel.render(true);
+    this.refreshLand();
+  }
+
+  /** 土地疊加層與標籤內容 */
+  private refreshLand(): void {
+    if (!this.landModeOn) return;
+    const land = this.park.land;
+    const states: ChunkDisplay[] = [];
+    const labels: { status: string; title: string; detail: string; selected: boolean }[] = [];
+    for (let i = 0; i < land.count; i++) {
+      const info = this.ops.landInfo(i);
+      let st: ChunkDisplay = 'locked';
+      let detail = '需相鄰園區';
+      if (!info) detail = '';
+      else if (info.status === 'owned') {
+        st = 'owned';
+        detail = land.isInitial(i) ? '原有園區' : '已擁有';
+      } else if (info.status === 'buyable') {
+        const levelShort = info.minLevel !== null && info.level < info.minLevel;
+        st = info.reason && (levelShort || info.money < info.price) ? 'blocked' : 'buyable';
+        detail = `${fmtMoney(info.price)} · Lv.${info.minLevel}${levelShort ? ' 未達' : info.money < info.price ? ' 資金不足' : ''}`;
+      } else if (land.nextTier() === null) detail = '已達上限';
+      states.push(st);
+      labels.push({ status: st, title: land.label(i), detail, selected: i === this.landSel });
+    }
+    this.world.land.setChunkStates(states, this.landSel ?? -1, this.landHover);
+    this.landLabels.setContent(labels);
+    this.landPanel.render();
+  }
+
+  /** 地塊標籤位置（每影格；只在土地管理模式） */
+  private updateLandLabels(): void {
+    const land = this.park.land;
+    const m = this.park.map;
+    const rect = this.render.canvas.getBoundingClientRect();
+    const hostRect = this.hud.root.getBoundingClientRect();
+    const pos: ({ x: number; y: number } | null)[] = [];
+    for (let i = 0; i < land.count; i++) {
+      const r = land.rect(i);
+      const c = this.rig.worldToScreen(m.originX + (r.x0 + r.x1 + 1) / 2, 0.1, m.originZ + (r.z0 + r.z1 + 1) / 2);
+      const x = rect.left + c.x - hostRect.left;
+      const y = rect.top + c.y - hostRect.top;
+      pos.push(x < -40 || y < -20 || x > rect.width + 40 || y > rect.height + 20 ? null : { x, y });
+    }
+    this.landLabels.setPositions(pos);
+  }
+
+  /** 鏡頭可移動範圍：一般模式為已擁有土地（外加 4 格），土地管理模式為整個最大地圖 */
+  private applyCameraBounds(): void {
+    const m = this.park.map;
+    const r = this.landModeOn ? { x0: m.minX, z0: m.minZ, x1: m.maxX, z1: m.maxZ } : this.world.land.ownedRect();
+    const span = Math.max(r.x1 - r.x0, r.z1 - r.z0);
+    const pad = 4;
+    this.rig.setBounds({ x0: r.x0 - pad, z0: r.z0 - pad, x1: r.x1 + pad, z1: r.z1 + pad }, Math.min(0.7, (0.7 * 32) / span));
+  }
+
+  /** 擁有狀態改變後：鏡頭範圍、陰影範圍、建造預覽與面板 */
+  private onLandChanged(): void {
+    this.applyCameraBounds();
+    const r = this.world.land.ownedRect();
+    const half = Math.max(r.x1 - r.x0, r.z1 - r.z0) / 2 + 8;
+    this.render.lighting.setShadowRegion((r.x0 + r.x1) / 2, (r.z0 + r.z1) / 2, half);
+    this.build.refresh();
+    this.buildUi.refreshContext();
+    this.refreshLand();
+  }
+
   private toggleStaffPanel(): void {
+    this.setLandMode(false);
     if (this.staffPanel.isOpen) this.staffPanel.close();
     else {
       this.opsPanel.close();
@@ -705,6 +872,7 @@ export class Game implements SaveHost {
 
   private onOpsChanged(): void {
     if (this.loadingSave) return;
+    this.refreshLand();
     const phase = this.ops.phase;
     if (phase !== this.lastPhase) {
       const prev = this.lastPhase;
@@ -865,6 +1033,10 @@ export class Game implements SaveHost {
         this.saves.panel.close();
         return;
       }
+      if (this.landMode) {
+        if (e.code === 'Escape') this.setLandMode(false);
+        return;
+      }
       if (e.code === 'KeyR') this.build.rotate();
       else if (e.code === 'Escape') {
         if (this.build.state.kind !== 'none') this.build.cancel();
@@ -950,7 +1122,14 @@ export class Game implements SaveHost {
     if (this.hoverDirty) {
       this.hoverDirty = false;
       const tile = this.hoverNdc ? this.pick(this.hoverNdc) : null;
-      if (this.build.isBuilding) {
+      if (this.landMode) {
+        this.world.hover.set(null);
+        const h = tile ? this.park.land.chunkAt(tile.x, tile.z) : -1;
+        if (h !== this.landHover) {
+          this.landHover = h;
+          this.refreshLand();
+        }
+      } else if (this.build.isBuilding) {
         this.world.hover.set(null);
         // 滑鼠游標即時預覽建造位置（拖曳鋪路時由 toolDrag 更新）
         if (this.hoverNdc) this.build.hover(tile);
@@ -958,6 +1137,9 @@ export class Game implements SaveHost {
         this.world.hover.set(tile);
       }
     }
+    // M08-C：土地擁有狀態改變（購買、讀檔、新遊戲）時只重建草皮／圍籬／樹木，並更新鏡頭與陰影範圍
+    if (this.world.land.sync()) this.onLandChanged();
+    if (this.landMode) this.updateLandLabels();
     this.world.update(this.elapsed);
     // M08-B：外觀縮圖在主畫面前渲染（主畫面隨即整張覆蓋）
     if (this.thumbs.pending) this.thumbs.flush(this.render.renderer);
@@ -1024,6 +1206,9 @@ export class Game implements SaveHost {
     this.build.reset();
     this.opsPanel.close();
     this.hud.toggleHelp(false);
+    this.setLandMode(false);
+    // 土地可能改變（讀取擴建前／後的存檔）：立即同步草皮、圍籬與鏡頭範圍
+    if (this.world.land.sync()) this.onLandChanged();
     this.world.buildings.sync(this.buildings, this.network);
     this.updateClock();
     this.buildUi.refreshContext();

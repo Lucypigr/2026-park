@@ -12,6 +12,7 @@ const ICONS = {
   help: `<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M9.5 9.5a2.5 2.5 0 1 1 3.4 2.3c-.6.3-.9.8-.9 1.5v.4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/><circle cx="12" cy="16.8" r="1" fill="currentColor"/></svg>`,
   ops: `<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="5" width="17" height="14" rx="2" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M7 15l3-3.5 2.5 2 4.5-5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>`,
   staff: `<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="7.5" r="3" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M3.5 19c.6-3.4 2.8-5.3 5.5-5.3s4.9 1.9 5.5 5.3" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/><path d="M19.5 4.5 16 15.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/><path d="M14 15.5h4.5l-1 4h-4.2z" fill="currentColor"/></svg>`,
+  land: `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3.5 7.5 9 5l6 2.5L20.5 5v11.5L15 19l-6-2.5L3.5 19z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/><path d="M9 5v11.5M15 7.5V19" stroke="currentColor" stroke-width="1.4" stroke-dasharray="2 2"/></svg>`,
   pause: `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.5v13M16 5.5v13" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"/></svg>`,
   guests: `<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="6.5" r="2.6" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M4.5 20v-5.2a4.5 4.5 0 0 1 9 0V20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/><circle cx="16.8" cy="8.5" r="2.1" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M15.6 13.2a3.7 3.7 0 0 1 4.9 3.5V20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>`,
   save: `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4h11l3 3v12a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/><path d="M8 4v5h7V4M8 20v-6h8v6" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>`,
@@ -39,6 +40,8 @@ export interface HudActions {
   openSave(): void;
   /** M07-A：員工管理面板 */
   openStaff(): void;
+  /** M08-C：進入／離開土地管理模式 */
+  toggleLand(): void;
 }
 
 /** 頂部狀態列的時間資訊 */
@@ -83,6 +86,7 @@ export class Hud {
   private readonly helpBtn: HTMLButtonElement;
   private readonly opsBtn: HTMLButtonElement;
   private readonly staffBtn: HTMLButtonElement;
+  private readonly landBtn: HTMLButtonElement;
   private readonly saveBtn: HTMLButtonElement;
   private readonly qualityBtns: Record<Quality, HTMLButtonElement>;
 
@@ -153,6 +157,7 @@ export class Hud {
     };
     this.gridBtn = btn(ICONS.grid, '格線', '顯示／隱藏建造格線', settings.value.showGrid);
     const resetBtn = btn(ICONS.reset, '重置視角', '回到預設視角');
+    resetBtn.classList.add('compact-label');
     this.opsBtn = btn(ICONS.ops, '營運', '營運面板：門票、今日收支、財務紀錄與每日報表');
     this.opsBtn.dataset.action = 'open-ops';
     this.opsBtn.classList.add('ops-btn');
@@ -160,6 +165,10 @@ export class Hud {
     this.staffBtn.classList.add('staff-btn');
     this.staffBtn.setAttribute('aria-label', '員工管理');
     this.staffBtn.dataset.action = 'open-staff';
+    this.landBtn = btn(ICONS.land, '土地', '土地管理：查看與購買相鄰地塊，擴建園區', false);
+    this.landBtn.classList.add('land-btn-tool');
+    this.landBtn.setAttribute('aria-label', '土地管理');
+    this.landBtn.dataset.action = 'open-land';
     const qualityGroup = el('div', 'quality-group');
     qualityGroup.setAttribute('role', 'group');
     qualityGroup.setAttribute('aria-label', '畫質');
@@ -180,6 +189,8 @@ export class Hud {
     bar.append(qualityGroup);
     this.perfBtn = btn(ICONS.perf, '效能', '顯示／隱藏效能資訊（開發用）', settings.value.showPerf);
     this.helpBtn = btn(ICONS.help, '說明', '操作說明', false);
+    this.helpBtn.classList.add('compact-label');
+    this.perfBtn.classList.add('compact-label');
     this.saveBtn = btn(ICONS.save, '存檔', '存檔與選單：手動存檔、匯出存檔、返回主選單', false);
     this.saveBtn.classList.add('save-btn');
     this.saveBtn.setAttribute('aria-label', '存檔與選單');
@@ -191,6 +202,7 @@ export class Hud {
     resetBtn.addEventListener('click', () => actions.resetView());
     this.opsBtn.addEventListener('click', () => actions.openOps());
     this.staffBtn.addEventListener('click', () => actions.openStaff());
+    this.landBtn.addEventListener('click', () => actions.toggleLand());
     this.helpBtn.addEventListener('click', () => this.toggleHelp());
 
     // —— 效能面板 ——
@@ -299,6 +311,11 @@ export class Hud {
     const show = force ?? this.helpCard.hidden;
     this.helpCard.hidden = !show;
     this.helpBtn.setAttribute('aria-pressed', String(show));
+  }
+
+  /** M08-C：土地管理模式按鈕狀態 */
+  setLandMode(on: boolean): void {
+    this.landBtn.setAttribute('aria-pressed', String(on));
   }
 
   setStatus(s: ParkStatus): void {

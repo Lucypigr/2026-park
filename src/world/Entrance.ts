@@ -57,14 +57,15 @@ export function buildEntrance(
 
   // —— 外部道路 ——
   const r = layout.road;
-  const dh = layout.dioramaHalf;
+  const dr = layout.diorama;
   const roadY = MEADOW_Y + 0.008;
-  b.add(worldPlane(-dh, r.z0, dh, r.z1, roadY), lib.asphalt);
-  const roadCurb = new RoundedBoxGeometry(dh * 2, 0.05, 0.12, 2, 0.01);
-  b.addAt(roadCurb, lib.curbStone, 0, MEADOW_Y + 0.02, r.z0 - 0.02);
-  b.addAt(roadCurb, lib.curbStone, 0, MEADOW_Y + 0.02, r.z1 + 0.06);
+  b.add(worldPlane(dr.x0, r.z0, dr.x1, r.z1, roadY), lib.asphalt);
+  const roadCurb = new RoundedBoxGeometry(dr.x1 - dr.x0, 0.05, 0.12, 2, 0.01);
+  b.addAt(roadCurb, lib.curbStone, (dr.x0 + dr.x1) / 2, MEADOW_Y + 0.02, r.z0 - 0.02);
+  b.addAt(roadCurb, lib.curbStone, (dr.x0 + dr.x1) / 2, MEADOW_Y + 0.02, r.z1 + 0.06);
   const dash = worldPlane(-0.45, -0.035, 0.45, 0.035, 0);
-  for (let x = -dh + 0.8; x < dh - 0.5; x += 1.8) if (Math.abs(x) > 2.2) b.addAt(dash, lib.roadPaint, x, roadY + 0.002, (r.z0 + r.z1) / 2);
+  // 虛線以 x = 0 為基準對齊（與原有沙盤相同的相位）
+  for (let x = dr.x0 + 0.8 + ((((-dr.x0 - 24) % 1.8) + 1.8) % 1.8); x < dr.x1 - 0.5; x += 1.8) if (Math.abs(x) > 2.2) b.addAt(dash, lib.roadPaint, x, roadY + 0.002, (r.z0 + r.z1) / 2);
   // 斑馬線
   const stripe = worldPlane(-0.12, -0.5, 0.12, 0.5, 0);
   for (let i = -4; i <= 4; i++) b.addAt(stripe, lib.roadPaint, i * 0.4, roadY + 0.002, (r.z0 + r.z1) / 2, 0, 1, 1, (r.z1 - r.z0 - 0.5) / 1);

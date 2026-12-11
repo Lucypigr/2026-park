@@ -4,6 +4,8 @@ import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment
 export interface LightingRig {
   sun: THREE.DirectionalLight;
   setShadowMapSize(size: number): void;
+  /** M08-C：陰影範圍跟隨已擁有土地（中心與半寬） */
+  setShadowRegion(cx: number, cz: number, half: number): void;
   dispose(): void;
 }
 
@@ -38,6 +40,18 @@ export function createLighting(scene: THREE.Scene, renderer: THREE.WebGLRenderer
 
   return {
     sun,
+    setShadowRegion(cx: number, cz: number, half: number) {
+      sun.target.position.set(cx, 0, cz);
+      sun.position.set(cx - 22, 38, cz + 14);
+      cam.left = -half;
+      cam.right = half;
+      cam.top = half;
+      cam.bottom = -half;
+      cam.far = 90 + half;
+      cam.updateProjectionMatrix();
+      sun.target.updateMatrixWorld();
+      sun.updateMatrixWorld();
+    },
     setShadowMapSize(size: number) {
       if (sun.shadow.mapSize.x === size) return;
       sun.shadow.mapSize.set(size, size);

@@ -153,6 +153,8 @@ export interface DayReport {
   readonly skinSpend: number;
   /** M08-C：土地購買支出（投資；v5 以前的報表為 0） */
   readonly landSpend: number;
+  /** M08-C：截至當日結算的累計土地購買支出（v5 以前的報表為 0） */
+  readonly landTotal: number;
   readonly investment: number;
   readonly operatingRevenue: number;
   readonly operatingCost: number;
@@ -931,6 +933,7 @@ export class ParkOps {
       upgradeSpend: totals['ride-upgrade'],
       skinSpend: totals['ride-skin'],
       landSpend: totals.land,
+      landTotal: this.finance.totalOf('land'),
       ...sum,
       startMoney: this.startMoney,
       endMoney: this.state.money,

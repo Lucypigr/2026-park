@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { mergeGeometries, mergeVertices } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { mulberry32, valueNoise3 } from '../art/noise';
 import type { MaterialLibrary } from '../art/materials';
-import type { SceneryLayout } from './sceneryLayout';
+import type { SceneryLayout, TreePlacement } from './sceneryLayout';
 import { MEADOW_Y } from './Terrain';
 
 /**
@@ -112,87 +112,151 @@ function coniferCanopy(seed: number): THREE.BufferGeometry {
   return g;
 }
 
-export function buildScenery(
-  lib: MaterialLibrary,
-  layout: SceneryLayout,
-  extraBushes: { x: number; z: number; y: number; scale: number }[],
-): THREE.Group {
-  const group = new THREE.Group();
-  group.name = 'scenery';
-  const m = new THREE.Matrix4();
-  const q = new THREE.Quaternion();
-  const up = new THREE.Vector3(0, 1, 0);
-  const s = new THREE.Vector3();
-  const p = new THREE.Vector3();
-  const color = new THREE.Color();
+/**
+ * 外圍景觀視圖：樹木（共用 InstancedMesh）、道路綠帶與入口灌木（固定）、圍籬外灌木帶（依土地外框）。
+ * M08-C：未購買土地上的樹木在購買後隱藏（重新排列實例，不建立新模型）；圍籬外灌木隨外框更新。
+ */
+export class SceneryView {
+  readonly group = new THREE.Group();
+  private readonly layout: SceneryLayout;
+  private readonly trunks: THREE.InstancedMesh;
+  private readonly broadMeshes: THREE.InstancedMesh[];
+  private readonly conifers: THREE.InstancedMesh;
+  private readonly fixedBushes: THREE.InstancedMesh;
+  private fenceBushes: THREE.InstancedMesh;
+  private readonly bushGeo: THREE.BufferGeometry;
+  private readonly lib: MaterialLibrary;
+  private visibleTrees = 0;
 
-  // 樹幹（所有樹共用）
-  const trunkGeo = new THREE.CylinderGeometry(0.045, 0.085, 1, 9, 1, false);
-  trunkGeo.translate(0, 0.5, 0);
-  const trunks = new THREE.InstancedMesh(trunkGeo, lib.bark, layout.trees.length);
-  trunks.name = 'tree-trunks';
+  constructor(lib: MaterialLibrary, layout: SceneryLayout, extraBushes: { x: number; z: number; y: number; scale: number }[]) {
+    this.lib = lib;
+    this.layout = layout;
+    this.group.name = 'scenery';
+    const n = layout.trees.length;
 
-  const broadVariants = [broadleafCanopy(1, 2), broadleafCanopy(2, 2), broadleafCanopy(3, 2)];
-  const coniferGeo = coniferCanopy(5);
-  const broadMeshes = broadVariants.map((g, i) => {
-    const n = layout.trees.filter((t) => t.kind === 'broadleaf' && t.variant === i).length;
-    const mesh = new THREE.InstancedMesh(g, lib.foliage, Math.max(n, 1));
-    mesh.count = n;
-    mesh.name = `tree-canopy-${i}`;
-    return mesh;
-  });
-  const coniferCount = layout.trees.filter((t) => t.kind === 'conifer').length;
-  const conifers = new THREE.InstancedMesh(coniferGeo, lib.foliage, Math.max(coniferCount, 1));
-  conifers.count = coniferCount;
-  conifers.name = 'tree-conifers';
+    // 樹幹（所有樹共用）
+    const trunkGeo = new THREE.CylinderGeometry(0.045, 0.085, 1, 9, 1, false);
+    trunkGeo.translate(0, 0.5, 0);
+    this.trunks = new THREE.InstancedMesh(trunkGeo, lib.bark, Math.max(n, 1));
+    this.trunks.name = 'tree-trunks';
+    const broadVariants = [broadleafCanopy(1, 2), broadleafCanopy(2, 2), broadleafCanopy(3, 2)];
+    this.broadMeshes = broadVariants.map((g, i) => {
+      const k = layout.trees.filter((t) => t.kind === 'broadleaf' && t.variant === i).length;
+      const mesh = new THREE.InstancedMesh(g, lib.foliage, Math.max(k, 1));
+      mesh.name = `tree-canopy-${i}`;
+      return mesh;
+    });
+    const coniferCount = layout.trees.filter((t) => t.kind === 'conifer').length;
+    this.conifers = new THREE.InstancedMesh(coniferCanopy(5), lib.foliage, Math.max(coniferCount, 1));
+    this.conifers.name = 'tree-conifers';
 
-  const counters = [0, 0, 0];
-  let ci = 0;
-  layout.trees.forEach((t, i) => {
-    q.setFromAxisAngle(up, t.rot);
-    const trunkH = t.kind === 'conifer' ? t.height * 0.22 : t.height * 0.42;
-    m.compose(p.set(t.x, MEADOW_Y, t.z), q, s.set(t.height / 2.6, trunkH, t.height / 2.6));
-    trunks.setMatrixAt(i, m);
-    color.setScalar(t.tint);
-    if (t.kind === 'conifer') {
-      const w = t.height * 0.62;
-      m.compose(p.set(t.x, MEADOW_Y + trunkH * 0.55, t.z), q, s.set(w, t.height - trunkH * 0.55, w));
-      conifers.setMatrixAt(ci, m);
-      conifers.setColorAt(ci, color);
-      ci++;
-    } else {
-      const w = t.height * 0.78;
-      const mesh = broadMeshes[t.variant];
-      m.compose(p.set(t.x, MEADOW_Y + trunkH * 0.62, t.z), q, s.set(w, t.height - trunkH * 0.62, w));
-      mesh.setMatrixAt(counters[t.variant], m);
-      mesh.setColorAt(counters[t.variant], color);
-      counters[t.variant]++;
+    // 灌木（道路綠帶＋入口花台：固定）
+    this.bushGeo = broadleafCanopy(9, 1, 3);
+    this.bushGeo.scale(1.25, 0.8, 1.25);
+    const all = [...layout.bushes.map((b) => ({ ...b, y: MEADOW_Y })), ...extraBushes.map((b) => ({ ...b, rot: 0.6, tint: 1.05 }))];
+    this.fixedBushes = this.makeBushes(all, 'bushes');
+    this.fenceBushes = this.makeBushes([], 'fence-bushes', 64);
+
+    for (const mesh of [this.trunks, ...this.broadMeshes, this.conifers]) {
+      mesh.castShadow = true;
+      mesh.receiveShadow = true;
+      this.group.add(mesh);
     }
-  });
+    this.group.add(this.fixedBushes, this.fenceBushes);
+    this.setTreeVisibility(() => true);
+  }
 
-  // 灌木
-  const bushGeo = broadleafCanopy(9, 1, 3);
-  bushGeo.scale(1.25, 0.8, 1.25);
-  const allBushes = [
-    ...layout.bushes.map((b) => ({ ...b, y: MEADOW_Y })),
-    ...extraBushes.map((b) => ({ ...b, rot: 0.6, tint: 1.05 })),
-  ];
-  const bushes = new THREE.InstancedMesh(bushGeo, lib.foliage, allBushes.length);
-  bushes.name = 'bushes';
-  allBushes.forEach((b, i) => {
-    q.setFromAxisAngle(up, b.rot);
-    m.compose(p.set(b.x, b.y - 0.03, b.z), q, s.setScalar(b.scale));
-    bushes.setMatrixAt(i, m);
-    bushes.setColorAt(i, color.setScalar(b.tint));
-  });
+  /** 目前顯示的樹木數量 */
+  get treeCount(): number {
+    return this.visibleTrees;
+  }
 
-  for (const mesh of [trunks, ...broadMeshes, conifers, bushes]) {
+  get fenceBushCount(): number {
+    return this.fenceBushes.count;
+  }
+
+  private makeBushes(list: { x: number; z: number; y: number; scale: number; rot: number; tint: number }[], name: string, capacity = list.length): THREE.InstancedMesh {
+    const mesh = new THREE.InstancedMesh(this.bushGeo, this.lib.foliage, Math.max(capacity, list.length, 1));
+    mesh.name = name;
     mesh.castShadow = true;
     mesh.receiveShadow = true;
+    this.writeBushes(mesh, list);
+    return mesh;
+  }
+
+  private writeBushes(mesh: THREE.InstancedMesh, list: { x: number; z: number; y: number; scale: number; rot: number; tint: number }[]): void {
+    const m = new THREE.Matrix4();
+    const q = new THREE.Quaternion();
+    const up = new THREE.Vector3(0, 1, 0);
+    const s = new THREE.Vector3();
+    const p = new THREE.Vector3();
+    const color = new THREE.Color();
+    list.forEach((b, i) => {
+      q.setFromAxisAngle(up, b.rot);
+      m.compose(p.set(b.x, b.y - 0.03, b.z), q, s.setScalar(b.scale));
+      mesh.setMatrixAt(i, m);
+      mesh.setColorAt(i, color.setScalar(b.tint));
+    });
+    mesh.count = list.length;
     mesh.instanceMatrix.needsUpdate = true;
     if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
     mesh.computeBoundingSphere();
-    group.add(mesh);
   }
-  return group;
+
+  /** 圍籬外灌木帶（依土地外框計算的位置）；超過容量時重建實例（共用幾何與材質） */
+  setFenceBushes(list: { x: number; z: number; scale: number; rot: number; tint: number }[]): void {
+    const items = list.map((b) => ({ ...b, y: MEADOW_Y }));
+    if (items.length > this.fenceBushes.instanceMatrix.count) {
+      this.group.remove(this.fenceBushes);
+      this.fenceBushes.dispose();
+      this.fenceBushes = this.makeBushes(items, 'fence-bushes', Math.ceil(items.length * 1.25));
+      this.group.add(this.fenceBushes);
+      return;
+    }
+    this.writeBushes(this.fenceBushes, items);
+  }
+
+  /** 依條件顯示樹木（只重寫實例矩陣並調整 count，不重建模型） */
+  setTreeVisibility(visible: (t: TreePlacement) => boolean): void {
+    const m = new THREE.Matrix4();
+    const q = new THREE.Quaternion();
+    const up = new THREE.Vector3(0, 1, 0);
+    const s = new THREE.Vector3();
+    const p = new THREE.Vector3();
+    const color = new THREE.Color();
+    const counters = [0, 0, 0];
+    let ci = 0;
+    let ti = 0;
+    for (const t of this.layout.trees) {
+      if (!visible(t)) continue;
+      q.setFromAxisAngle(up, t.rot);
+      const trunkH = t.kind === 'conifer' ? t.height * 0.22 : t.height * 0.42;
+      m.compose(p.set(t.x, MEADOW_Y, t.z), q, s.set(t.height / 2.6, trunkH, t.height / 2.6));
+      this.trunks.setMatrixAt(ti++, m);
+      color.setScalar(t.tint);
+      if (t.kind === 'conifer') {
+        const w = t.height * 0.62;
+        m.compose(p.set(t.x, MEADOW_Y + trunkH * 0.55, t.z), q, s.set(w, t.height - trunkH * 0.55, w));
+        this.conifers.setMatrixAt(ci, m);
+        this.conifers.setColorAt(ci, color);
+        ci++;
+      } else {
+        const w = t.height * 0.78;
+        const mesh = this.broadMeshes[t.variant];
+        m.compose(p.set(t.x, MEADOW_Y + trunkH * 0.62, t.z), q, s.set(w, t.height - trunkH * 0.62, w));
+        mesh.setMatrixAt(counters[t.variant], m);
+        mesh.setColorAt(counters[t.variant], color);
+        counters[t.variant]++;
+      }
+    }
+    this.visibleTrees = ti;
+    this.trunks.count = ti;
+    this.conifers.count = ci;
+    this.broadMeshes.forEach((mesh, i) => (mesh.count = counters[i]));
+    for (const mesh of [this.trunks, ...this.broadMeshes, this.conifers]) {
+      mesh.instanceMatrix.needsUpdate = true;
+      if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+      mesh.computeBoundingSphere();
+    }
+  }
 }

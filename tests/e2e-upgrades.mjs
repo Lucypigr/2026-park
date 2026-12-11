@@ -71,7 +71,7 @@ async function focus(page, x, z, zoom) {
       const g = window.__TPT__.game;
       const m = g.park.map;
       g.rig.reset(false);
-      g.rig.panBy(m.minX + x - g.rig.state.targetX, m.minZ + z - g.rig.state.targetZ);
+      g.rig.panBy((m.originX ?? m.minX) + x - g.rig.state.targetX, (m.originZ ?? m.minZ) + z - g.rig.state.targetZ);
       g.rig.transformAround({ x: 0, y: 0 }, zoom, 0);
     },
     [x, z, zoom],

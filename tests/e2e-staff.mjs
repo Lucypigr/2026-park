@@ -102,7 +102,7 @@ async function closeAt(page, x, z, zoom) {
     const g = window.__TPT__.game;
     const m = g.park.map;
     g.rig.reset(false);
-    g.rig.panBy(m.minX + x * m.tileSize - g.rig.state.targetX, m.minZ + z * m.tileSize - g.rig.state.targetZ);
+    g.rig.panBy((m.originX ?? m.minX) + x * m.tileSize - g.rig.state.targetX, (m.originZ ?? m.minZ) + z * m.tileSize - g.rig.state.targetZ);
     g.rig.transformAround({ x: 0, y: 0 }, zoom, 0);
   }, [x, z, zoom]);
   await sleep(500);

@@ -8,6 +8,11 @@ export interface CameraLimits {
   /** 鏡頭焦點可移動的範圍（世界座標，XZ 半寬） */
   panHalfX: number;
   panHalfZ: number;
+  /** M08-C：焦點範圍的矩形（設定後取代 ±panHalf；由已擁有土地或土地管理模式決定） */
+  panMinX?: number;
+  panMaxX?: number;
+  panMinZ?: number;
+  panMaxZ?: number;
 }
 
 export interface CameraPose {
@@ -146,6 +151,12 @@ export class CameraRig {
     this.apply();
   }
 
+  /** 平滑移動到指定焦點與縮放（保留目前偏航與俯角） */
+  focus(targetX: number, targetZ: number, zoom: number, duration = 0.5): void {
+    const to = { ...this.pose, targetX, targetZ, zoom };
+    this.anim = { from: { ...this.pose }, to, t: 0, duration };
+  }
+
   /** 平滑回到預設視角 */
   reset(animate = true): void {
     const to = { ...this.defaultPose };
@@ -179,13 +190,33 @@ export class CameraRig {
     this.apply();
   }
 
+  /**
+   * M08-C：更新可移動範圍與最小縮放（購買土地或進出土地管理模式時呼叫）。
+   * 目前姿態立即套用新限制；最小縮放讓整個範圍可完整容納於畫面。
+   */
+  setBounds(b: { x0: number; z0: number; x1: number; z1: number }, minZoom: number): void {
+    const L = this.limits;
+    L.panMinX = b.x0;
+    L.panMaxX = b.x1;
+    L.panMinZ = b.z0;
+    L.panMaxZ = b.z1;
+    L.minZoom = minZoom;
+    if (this.anim) {
+      const t = this.anim.to;
+      t.targetX = THREE.MathUtils.clamp(t.targetX, b.x0, b.x1);
+      t.targetZ = THREE.MathUtils.clamp(t.targetZ, b.z0, b.z1);
+      t.zoom = Math.max(t.zoom, minZoom);
+    }
+    this.apply();
+  }
+
   private clampPose(): void {
     const L = this.limits;
     const p = this.pose;
     p.pitch = THREE.MathUtils.clamp(p.pitch, L.minPitch, L.maxPitch);
     p.zoom = THREE.MathUtils.clamp(p.zoom, L.minZoom, L.maxZoom);
-    p.targetX = THREE.MathUtils.clamp(p.targetX, -L.panHalfX, L.panHalfX);
-    p.targetZ = THREE.MathUtils.clamp(p.targetZ, -L.panHalfZ, L.panHalfZ);
+    p.targetX = THREE.MathUtils.clamp(p.targetX, L.panMinX ?? -L.panHalfX, L.panMaxX ?? L.panHalfX);
+    p.targetZ = THREE.MathUtils.clamp(p.targetZ, L.panMinZ ?? -L.panHalfZ, L.panMaxZ ?? L.panHalfZ);
     // 偏航保持在 [-π, π) 以避免數值無限增長
     if (p.yaw >= Math.PI || p.yaw < -Math.PI) p.yaw = ((((p.yaw + Math.PI) % (Math.PI * 2)) + Math.PI * 2) % (Math.PI * 2)) - Math.PI;
   }
