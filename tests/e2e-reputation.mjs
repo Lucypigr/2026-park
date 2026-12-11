@@ -249,7 +249,7 @@ if (only('desktop')) {
   }
   check(`[${L}] 重複開啟報表聲望不變`, (await rep(page)).value === r.value);
   const saved = await G(page, () => window.__TPT__.save.read('main'));
-  check(`[${L}] 結算後自動存檔：v4、聲望、最高等級、lastDay＝1`, saved.file.version === 4 && close(saved.file.park.ops.reputation.value, r.value) && saved.file.park.ops.reputation.maxLevel === 2 && saved.file.park.ops.reputation.lastDay === 1, JSON.stringify(saved.file.park.ops.reputation).slice(0, 200));
+  check(`[${L}] 結算後自動存檔：v5（M08-B）、聲望、最高等級、lastDay＝1`, saved.file.version === 5 && close(saved.file.park.ops.reputation.value, r.value) && saved.file.park.ops.reputation.maxLevel === 2 && saved.file.park.ops.reputation.lastDay === 1, JSON.stringify(saved.file.park.ops.reputation).slice(0, 200));
   await page.reload();
   await page.waitForFunction(() => window.__TPT__?.ready === true);
   await sleep(600);
@@ -305,7 +305,7 @@ if (only('legacy')) {
   check(`[${L}] 遷移：設施耐久度與已安排保養保留`, JSON.stringify(rides.map((x) => Math.round(x.durability * 10) / 10)) === JSON.stringify(old.park.rides.map((x) => Math.round(x.durability * 10) / 10)), JSON.stringify(rides.map((x) => x.durability)));
   check(`[${L}] 遷移：員工 2 名保留`, (await G(page, () => window.__TPT__.staff.list().length)) === 2);
   const saved = await G(page, () => window.__TPT__.save.read('main'));
-  check(`[${L}] 匯入後主存檔為 v4`, saved.file.version === 4 && saved.file.park.ops.reputation.value === 50);
+  check(`[${L}] 匯入後主存檔為 v5（M08-B）`, saved.file.version === 5 && saved.file.park.ops.reputation.value === 50);
   await openOps(page, '每日報表');
   const txt = await opsText(page);
   check(`[${L}] 舊報表顯示「沒有聲望與客源資料」`, txt.includes('沒有聲望與客源資料'), txt.slice(0, 300));

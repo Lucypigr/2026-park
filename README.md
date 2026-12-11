@@ -214,6 +214,14 @@ tests/       單元測試（unit/）、Playwright 驗收測試、舊版存檔測
 ```
 
 ## 素材與授權
-- 所有 3D 模型與貼圖（草皮、地磚、柏油、木紋、土層、招牌文字）皆於執行時以程式生成，未使用任何外部美術、字型或音效素材。
+- 所有 3D 模型與大部分貼圖（草皮、地磚、柏油、木紋、土層、招牌文字、條紋頂棚）皆於執行時以程式生成。
+- M08-B 設施外觀（海濱度假、蒸氣工業）使用 4 張外部 CC0 貼圖，由 `tools/fetch-textures.py` 從 ambientCG 下載 1K JPG 並縮為 512×512，詳細對照見 `src/assets/textures/LICENSE.md`：
+
+  | 專案路徑 | 來源 | 作者 | 授權 |
+  | --- | --- | --- | --- |
+  | `src/assets/textures/dark-planks-color.jpg`、`dark-planks-normal.jpg` | [ambientCG Planks023A](https://ambientcg.com/view?id=Planks023A) | ambientCG（Lennart Demes） | [CC0 1.0](https://docs.ambientcg.com/license/) |
+  | `src/assets/textures/painted-wood-detail.jpg` | [ambientCG PaintedWood001](https://ambientcg.com/view?id=PaintedWood001) | ambientCG（Lennart Demes） | CC0 1.0 |
+  | `src/assets/textures/worn-metal-detail.jpg` | [ambientCG Metal055A](https://ambientcg.com/view?id=Metal055A) | ambientCG（Lennart Demes） | CC0 1.0 |
+- 未使用任何 RollerCoaster Tycoon 系列的原版模型、貼圖、音效或其他素材；沒有外部字型或音效。
 - 字型使用裝置系統字型。
 - 相依套件：[three](https://github.com/mrdoob/three.js)（MIT）、Vite（MIT）、TypeScript（Apache-2.0）、Playwright（Apache-2.0，僅測試用）。
