@@ -6,6 +6,7 @@ import type { StaffKind } from './staff/staffConfig';
 import { SAVE_KEYS } from './save/SaveStore';
 import { WebGLUnavailableError } from './render/RenderSystem';
 import { showFatalError } from './ui/Hud';
+import type { RideSkin, UpgradeTrack } from './rides/rideUpgrades';
 
 declare global {
   interface Window {
@@ -165,8 +166,34 @@ function boot(): void {
           maints: r.maints,
           repairs: r.repairs,
           upkeep: r.upkeep,
+          // M08-B
+          duration: r.spec.duration,
+          wear: r.spec.wear,
+          baseDuration: r.base.duration,
+          baseWear: r.base.wear,
+          upgrades: { ...r.upgrades },
+          skin: r.skin,
+          skins: [...r.skins],
+          upgradeSpent: r.upgradeSpent,
+          skinSpent: r.skinSpent,
         }));
       },
+      /** M08-B：升級／外觀（與介面相同的 ParkOps 路徑，含全部條件檢查與扣款） */
+      upgradeInfo: (id: number, track: UpgradeTrack) => game.ops.upgradeInfo(id, track),
+      upgrade: (id: number, track: UpgradeTrack, expectTier?: number) => {
+        const r = game.ops.upgradeRide(id, track, expectTier);
+        if (r.ok) game.saves.changed();
+        return r;
+      },
+      skins: (id: number) => game.ops.skinInfo(id),
+      applySkin: (id: number, skin: RideSkin) => {
+        const r = game.ops.applySkin(id, skin);
+        if (r.ok) game.saves.changed();
+        return r;
+      },
+      /** 外觀縮圖：產生數、待產生數；模型原型與主題材質數；外觀替換次數 */
+      skinStats: () => ({ thumbs: game.thumbs.generated, pending: game.thumbs.pending, swaps: game.world.buildings.skinSwaps, ...game.world.buildings.modelStats }),
+      investLedger: () => ({ upgrade: game.finance.totalOf('ride-upgrade'), upgradeCount: game.finance.countOf('ride-upgrade'), skin: game.finance.totalOf('ride-skin'), skinCount: game.finance.countOf('ride-skin') }),
       /** M07-B 測試注入：直接設定耐久度（≤ 故障門檻時同時設為故障，等同讀取該狀態的存檔） */
       setCondition: (id: number, durability: number) => {
         const r = game.guests.rides.get(id);

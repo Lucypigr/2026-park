@@ -2574,3 +2574,299 @@ body {
     letter-spacing: 0;
   }
 }
+
+/* —— M08-B：設施面板分頁（營運／升級／外觀）—— */
+.ctx-tabs {
+  display: flex;
+  gap: 4px;
+  margin: 2px 0 1px;
+}
+.ctx-tabs[hidden],
+.ctx-pane[hidden] {
+  display: none;
+}
+.ctx-tab {
+  font: inherit;
+  color: var(--ink-soft);
+  border: 0;
+  background: rgba(60, 52, 40, 0.06);
+  cursor: pointer;
+  touch-action: manipulation;
+  height: 28px;
+  padding: 0 14px;
+  border-radius: 8px;
+  font-size: 13px;
+  font-weight: 600;
+}
+.ctx-tab.active {
+  background: var(--accent);
+  color: #f3ead2;
+}
+.ctx-tab:focus-visible,
+.pane-btn:focus-visible {
+  outline: 2px solid var(--brass);
+  outline-offset: 1px;
+}
+/* 升級／外觀分頁不顯示營運數據格 */
+.context-bar[data-tab='upgrade'] .ctx-detail,
+.context-bar[data-tab='skin'] .ctx-detail {
+  display: none;
+}
+.ctx-pane {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+  margin: 3px 0 2px;
+}
+.up-card,
+.skin-card {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px 8px;
+  border-radius: 9px;
+  background: rgba(60, 52, 40, 0.05);
+  border: 1px solid var(--line);
+  font-size: 12px;
+  min-width: 0;
+}
+.up-card.pending,
+.skin-card.pending {
+  border-color: var(--brass);
+  box-shadow: inset 0 0 0 1px var(--brass);
+}
+.up-card.locked,
+.skin-card.locked {
+  opacity: 0.78;
+}
+.up-head {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-weight: 700;
+  font-size: 13px;
+}
+.up-head svg {
+  width: 16px;
+  height: 16px;
+  flex: none;
+  color: var(--accent-soft);
+}
+.up-name {
+  flex: 1;
+  white-space: nowrap;
+}
+.up-tier {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--ink-soft);
+  font-variant-numeric: tabular-nums;
+}
+.pip {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  border: 1.5px solid var(--accent-soft);
+}
+.pip.on {
+  background: var(--accent-soft);
+}
+.up-line {
+  color: var(--ink-soft);
+  line-height: 1.35;
+}
+.up-next {
+  color: var(--ink);
+  font-weight: 600;
+}
+.up-card.maxed .up-next {
+  color: #2d6b3a;
+}
+.up-req {
+  font-variant-numeric: tabular-nums;
+}
+.up-why {
+  font-size: 11px;
+  color: #95621c;
+  line-height: 1.3;
+}
+.pane-btn {
+  font: inherit;
+  border: 0;
+  cursor: pointer;
+  touch-action: manipulation;
+  margin-top: 3px;
+  min-height: 32px;
+  padding: 0 8px;
+  border-radius: 8px;
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+  background: rgba(60, 52, 40, 0.1);
+  color: var(--ink);
+}
+.pane-btn.tone-primary {
+  background: var(--accent);
+  color: #f3ead2;
+}
+.pane-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+@media (hover: hover) {
+  .ctx-tab:not(.active):hover {
+    background: rgba(31, 59, 51, 0.12);
+  }
+  .pane-btn:not(:disabled):hover {
+    filter: brightness(1.08);
+  }
+}
+.skin-card {
+  align-items: stretch;
+}
+.skin-card.current {
+  border-color: var(--accent-soft);
+  box-shadow: inset 0 0 0 1px var(--accent-soft);
+}
+.skin-thumb {
+  aspect-ratio: 7 / 5;
+  border-radius: 6px;
+  overflow: hidden;
+  background: #e8e2d4;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.skin-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+.skin-loading {
+  font-size: 11px;
+  color: var(--ink-soft);
+}
+.skin-name {
+  font-weight: 700;
+  font-size: 13px;
+}
+.skin-state {
+  color: var(--ink-soft);
+  font-variant-numeric: tabular-nums;
+}
+.skin-thumb {
+  grid-area: pic;
+}
+.skin-name {
+  grid-area: name;
+}
+.skin-state {
+  grid-area: state;
+}
+.skin-card .up-why {
+  grid-area: why;
+}
+.skin-card .pane-btn {
+  grid-area: btn;
+}
+.skin-card.current .skin-state {
+  color: #2d6b3a;
+  font-weight: 600;
+}
+
+/* 手機直向：分頁內容改為三列（每列：說明＋按鈕），避免縮小到難以點擊 */
+@media (max-width: 640px) {
+  .ctx-tab {
+    flex: 1 1 0;
+    height: 32px;
+  }
+  .context-bar.has-tabs .ctx-main {
+    width: 100%;
+  }
+  .ctx-pane {
+    grid-template-columns: 1fr;
+    gap: 4px;
+  }
+  .up-card {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    column-gap: 8px;
+    row-gap: 1px;
+    padding: 5px 8px;
+  }
+  .up-card > :not(.pane-btn) {
+    grid-column: 1;
+  }
+  .up-card .pane-btn {
+    grid-column: 2;
+    grid-row: 1 / span 3;
+    align-self: center;
+    margin: 0;
+    min-height: 38px;
+  }
+  .up-card .up-line:not(.up-next):not(.up-req) {
+    display: none;
+  }
+  .skin-card {
+    display: grid;
+    grid-template-columns: 70px minmax(0, 1fr) auto;
+    grid-template-areas: 'pic name btn' 'pic state btn' 'pic why btn';
+    column-gap: 8px;
+    row-gap: 0;
+    align-items: center;
+    padding: 4px 8px 4px 4px;
+  }
+  .skin-card .pane-btn {
+    margin: 0;
+    min-height: 38px;
+  }
+  /* 設施營運數據：維修狀態較長，佔兩欄，避免與相鄰欄位重疊 */
+  .context-bar[data-mode='ride'] .ctx-detail.meters .d-item:nth-child(2) {
+    grid-column: span 2;
+  }
+  .context-bar[data-mode='ride'] .ctx-detail .d-item {
+    min-width: 0;
+  }
+}
+/* 手機橫向：高度有限，分頁內容維持三欄並精簡 */
+@media (max-height: 500px) and (orientation: landscape) {
+  .ctx-tab {
+    height: 26px;
+    font-size: 12px;
+  }
+  .ctx-pane {
+    gap: 4px;
+    margin: 1px 0;
+  }
+  .up-card,
+  .skin-card {
+    padding: 3px 6px;
+    font-size: 11px;
+    gap: 0;
+  }
+  .up-card .up-line:not(.up-next):not(.up-req) {
+    display: none;
+  }
+  .skin-card {
+    display: grid;
+    grid-template-columns: 52px minmax(0, 1fr);
+    grid-template-areas: 'pic name' 'pic state' 'why why' 'btn btn';
+    column-gap: 6px;
+    align-items: center;
+  }
+  .pane-btn {
+    min-height: 30px;
+    margin-top: 2px;
+  }
+  .context-bar.has-tabs {
+    flex-wrap: wrap;
+  }
+  .context-bar[data-tab='upgrade'] .ctx-main,
+  .context-bar[data-tab='skin'] .ctx-main {
+    flex: 1 1 auto;
+  }
+}

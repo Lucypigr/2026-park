@@ -14,7 +14,9 @@ export type FinanceKind =
   | 'staff-wage'
   | 'mechanic-wage'
   | 'ride-maint'
-  | 'ride-repair';
+  | 'ride-repair'
+  | 'ride-upgrade'
+  | 'ride-skin';
 
 export const FINANCE_KINDS: readonly FinanceKind[] = [
   'ticket',
@@ -28,6 +30,8 @@ export const FINANCE_KINDS: readonly FinanceKind[] = [
   'ride-maint',
   'ride-repair',
   'build',
+  'ride-upgrade',
+  'ride-skin',
   'refund',
 ];
 
@@ -43,6 +47,8 @@ export const FINANCE_LABELS: Record<FinanceKind, string> = {
   'ride-maint': '設施保養費',
   'ride-repair': '故障維修費',
   build: '建造支出',
+  'ride-upgrade': '設施升級支出',
+  'ride-skin': '外觀購買支出',
   refund: '拆除退款',
 };
 
@@ -74,6 +80,8 @@ export const zeroTotals = (): KindTotals => ({
   'ride-maint': 0,
   'ride-repair': 0,
   build: 0,
+  'ride-upgrade': 0,
+  'ride-skin': 0,
   refund: 0,
 });
 
@@ -115,7 +123,7 @@ export class Finance implements Wallet {
     return this.state.money;
   }
 
-  /** 建造扣款：資金不足時拒絕且不記錄 */
+  /** 投資扣款（建造、設施升級、外觀購買）：資金不足時拒絕且不記錄 */
   spend(amount: number, memo?: WalletMemo): boolean {
     if (!this.state.spend(amount)) return false;
     this.record(memo?.kind ?? 'build', -amount, memo);
@@ -248,6 +256,8 @@ export function summarize(t: Readonly<KindTotals>) {
   const upkeep = t['ride-maint'] + t['ride-repair'];
   const operatingCost = t['ride-cost'] + t.maintenance + t['food-cost'] + wages + upkeep;
   const operatingProfit = operatingRevenue - operatingCost;
-  const netChange = operatingProfit - t.build + t.refund;
-  return { operatingRevenue, operatingCost, operatingProfit, netChange, wages, upkeep };
+  // M08-B：投資支出＝建造＋設施升級＋外觀購買（不計入營業成本）
+  const investment = t.build + t['ride-upgrade'] + t['ride-skin'];
+  const netChange = operatingProfit - investment + t.refund;
+  return { operatingRevenue, operatingCost, operatingProfit, netChange, wages, upkeep, investment };
 }

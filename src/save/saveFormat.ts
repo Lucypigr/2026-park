@@ -9,6 +9,7 @@ import { levelFor, MAX_LEVEL, REPUTATION_RULES, type ReputationDay, type Reputat
 import type { GridMap } from '../map/GridMap';
 import type { EntranceArea } from '../map/parkLayout';
 import { DURABILITY_RULES, isRideDef } from '../rides/rideConfig';
+import { DEFAULT_SKIN, isSkin, MAX_TIER, SKIN_IDS, UPGRADE_TRACKS, type RideSkin, type RideUpgrades } from '../rides/rideUpgrades';
 import { isServiceDef, SERVICE_SPECS } from '../services/serviceConfig';
 import { STARTING_MONEY } from '../state/GameState';
 import { CLEANING_RULES, STAFF_KINDS, STAFF_RULES, type StaffKind } from '../staff/staffConfig';
@@ -22,9 +23,10 @@ import { GAME_VERSION } from '../version';
  *    v1：MVP v0.1.0（M06）。v2：M07-A 員工、垃圾、垃圾桶、廁所清潔度、員工薪資。
  *    v3：M07-B（v0.2.0）設施耐久度、故障、玩家安排的保養、維修技師、保養與維修費用及統計。
  *    v4：M08-A 園區聲望、歷史最高解鎖等級、最後更新聲望的營業日、聲望歷史；報表加上聲望與客源。
+ *    v5：M08-B 遊樂設施三條升級路線的階級、已擁有與使用中的外觀、升級／外觀投資；財務新增設施升級支出與外觀購買支出。
  */
 export const SAVE_FORMAT = 'tiny-park-tycoon-save';
-export const SAVE_VERSION = 4;
+export const SAVE_VERSION = 5;
 /** 匯入檔案大小上限（位元組） */
 export const MAX_SAVE_BYTES = 2 * 1024 * 1024;
 
@@ -56,6 +58,12 @@ export interface RideSave {
   readonly maints: number;
   readonly repairs: number;
   readonly upkeep: number;
+  /** v5：升級階級（各 0–2）、使用中外觀、已擁有外觀（一定含經典原版）、累計升級與外觀支出 */
+  readonly upgrades: RideUpgrades;
+  readonly skin: RideSkin;
+  readonly skins: RideSkin[];
+  readonly upgradeSpent: number;
+  readonly skinSpent: number;
 }
 
 export interface ServiceSave {
@@ -186,7 +194,46 @@ export const MIGRATIONS: Readonly<Record<number, Migration>> = {
   2: migrateV2toV3,
   // v3（M07-B／v0.2.0）→ v4（M08-A）：聲望 50、Lv.1、沒有聲望歷史；舊報表沒有聲望與客源資料（null）。其餘資料完全保留
   3: migrateV3toV4,
+  // v4（M08-A）→ v5（M08-B）：設施沒有升級、擁有並使用經典原版外觀；財務新增兩個投資類型（0）；舊報表投資欄位以建造支出補齊。其餘資料完全保留
+  4: migrateV4toV5,
 };
+
+/** v4 存檔沒有的財務類型：補 0（不覆寫已存在的值） */
+const V5_KINDS = ['ride-upgrade', 'ride-skin'] as const;
+
+function migrateV4toV5(raw: Record<string, unknown>): Record<string, unknown> {
+  if (!isObj(raw.park)) return raw;
+  const park: Record<string, unknown> = { ...raw.park };
+  const addKinds = (t: unknown) => {
+    if (!isObj(t)) return t;
+    const o: Record<string, unknown> = { ...t };
+    for (const k of V5_KINDS) o[k] ??= 0;
+    return o;
+  };
+  if (isObj(park.finance)) {
+    const f = park.finance;
+    park.finance = { ...f, lifetime: addKinds(f.lifetime), lifetimeCount: addKinds(f.lifetimeCount), today: addKinds(f.today), todayCount: addKinds(f.todayCount) };
+  }
+  if (Array.isArray(park.rides)) {
+    park.rides = park.rides.map((x) =>
+      isObj(x)
+        ? { upgrades: { speed: 0, structure: 0, comfort: 0 }, skin: DEFAULT_SKIN, skins: [DEFAULT_SKIN], upgradeSpent: 0, skinSpent: 0, ...x }
+        : x,
+    );
+  }
+  if (isObj(park.ops)) {
+    const ops = park.ops;
+    park.ops = {
+      ...ops,
+      reports: Array.isArray(ops.reports)
+        ? ops.reports.map((r) =>
+            isObj(r) ? { upgradeSpend: 0, skinSpend: 0, investment: typeof r.buildSpend === 'number' ? r.buildSpend : 0, ...r, totals: addKinds(r.totals) } : r,
+          )
+        : ops.reports,
+    };
+  }
+  return { ...raw, park };
+}
 
 function migrateV3toV4(raw: Record<string, unknown>): Record<string, unknown> {
   if (!isObj(raw.park)) return raw;
@@ -475,6 +522,7 @@ function validatePark(v: V, raw: unknown, env: SaveEnv): ParkSave {
       runs: e.at('runs').num(o.runs, { int: true, min: 0 }),
       cost: e.at('cost').num(o.cost, { min: 0 }),
       ...rideCondition(e, o),
+      ...rideUpgradeSave(e, o),
     };
   });
   const sv = v.at('services');
@@ -574,6 +622,11 @@ function validatePark(v: V, raw: unknown, env: SaveEnv): ParkSave {
   if (Math.abs(ops.startMoney + signedNet(finance.today) - money) > EPS) v.at('ops.startMoney').fail('與今日財務紀錄不一致');
   const last = ops.reports[ops.reports.length - 1];
   if (last && Math.abs(last.endMoney - ops.startMoney) > EPS) v.at('ops.reports').fail('最後一日的期末資金與目前記帳日期初資金不一致');
+  // v5：現有設施的升級／外觀支出不可超過財務累計（已拆除設施的支出仍留在累計中）
+  const spentUp = rides.reduce((a, r) => a + r.upgradeSpent, 0);
+  const spentSkin = rides.reduce((a, r) => a + r.skinSpent, 0);
+  if (spentUp > finance.lifetime['ride-upgrade'] + EPS) v.at('rides').fail('升級支出超過財務紀錄');
+  if (spentSkin > finance.lifetime['ride-skin'] + EPS) v.at('rides').fail('外觀支出超過財務紀錄');
 
   return {
     land: { width, depth },
@@ -589,6 +642,27 @@ function validatePark(v: V, raw: unknown, env: SaveEnv): ParkSave {
     finance,
     ops,
     guests,
+  };
+}
+
+/** v5：升級階級 0–2；外觀清單只含已知外觀、不重複、一定含經典原版，使用中的外觀必須已擁有 */
+function rideUpgradeSave(e: V, o: Record<string, unknown>) {
+  const uv = e.at('upgrades');
+  const uo = uv.obj(o.upgrades);
+  const upgrades = {} as RideUpgrades;
+  for (const k of UPGRADE_TRACKS) upgrades[k] = uv.at(k).num(uo[k], { int: true, min: 0, max: MAX_TIER });
+  const kv = e.at('skins');
+  const owned = kv.arr(o.skins, SKIN_IDS.length).map((x, i) => (isSkin(x) ? x : kv.at(i).fail('不是可用的外觀')));
+  if (new Set(owned).size !== owned.length) kv.fail('外觀重複');
+  if (!owned.includes(DEFAULT_SKIN)) kv.fail('缺少經典原版');
+  const skin = isSkin(o.skin) ? o.skin : e.at('skin').fail('不是可用的外觀');
+  if (!owned.includes(skin)) e.at('skin').fail('使用中的外觀尚未擁有');
+  return {
+    upgrades,
+    skin,
+    skins: SKIN_IDS.filter((k) => owned.includes(k)),
+    upgradeSpent: e.at('upgradeSpent').num(o.upgradeSpent, { min: 0 }),
+    skinSpent: e.at('skinSpent').num(o.skinSpent, { min: 0 }),
   };
 }
 
@@ -837,6 +911,13 @@ function validateReport(v: V, raw: unknown): DayReport {
     samples: ra.at('samples').num(rao.samples, { int: true, min: 0 }),
   };
   const t = totals(v.at('totals'), o.totals);
+  // v5：投資支出（建造＋設施升級＋外觀購買）
+  const upgradeSpend = v.at('upgradeSpend').num(o.upgradeSpend, { min: 0 });
+  const skinSpend = v.at('skinSpend').num(o.skinSpend, { min: 0 });
+  const investment = v.at('investment').num(o.investment, { min: 0 });
+  if (Math.abs(upgradeSpend - t['ride-upgrade']) > EPS) v.at('upgradeSpend').fail('與設施升級支出不一致');
+  if (Math.abs(skinSpend - t['ride-skin']) > EPS) v.at('skinSpend').fail('與外觀購買支出不一致');
+  if (Math.abs(investment - t.build - t['ride-upgrade'] - t['ride-skin']) > EPS) v.at('investment').fail('與投資支出總額不一致');
   const wages = v.at('wages').num(o.wages, { min: 0 });
   if (Math.abs(wages - t['staff-wage'] - t['mechanic-wage']) > EPS) v.at('wages').fail('與員工薪資總額不一致');
   const mechanicWages = v.at('mechanicWages').num(o.mechanicWages, { min: 0 });
@@ -881,6 +962,9 @@ function validateReport(v: V, raw: unknown): DayReport {
     complaints,
     rating,
     totals: t,
+    upgradeSpend,
+    skinSpend,
+    investment,
     wages,
     staffCount: v.at('staffCount').num(o.staffCount, { int: true, min: 0, max: STAFF_RULES.maxStaff }),
     cleaning,

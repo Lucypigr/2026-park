@@ -5,7 +5,7 @@ import { footprintCells, pathLine, type Rotation } from './footprint';
 
 /** 資金變動的用途（財務紀錄用；M05 由 Finance 寫入交易紀錄） */
 export interface WalletMemo {
-  readonly kind: 'ticket' | 'ride-fare' | 'ride-cost' | 'maintenance' | 'build' | 'refund' | 'food-sale' | 'food-cost' | 'staff-wage' | 'mechanic-wage' | 'ride-maint' | 'ride-repair';
+  readonly kind: 'ticket' | 'ride-fare' | 'ride-cost' | 'maintenance' | 'build' | 'refund' | 'food-sale' | 'food-cost' | 'staff-wage' | 'mechanic-wage' | 'ride-maint' | 'ride-repair' | 'ride-upgrade' | 'ride-skin';
   readonly guestId?: number;
   readonly facilityId?: number;
 }

@@ -37,6 +37,7 @@ import {
   type RideModel,
   type SeatPose,
 } from './rideGeometry';
+import { DEFAULT_SKIN, effectiveSpec, noUpgrades, SKIN_IDS, type RideSkin, type RideUpgrades } from './rideUpgrades';
 
 /** 遊客離開設施的原因 */
 export type ReleaseReason = 'done' | 'timeout' | 'full' | 'no-money' | 'closed' | 'disconnected' | 'leave' | 'removed' | 'resume' | 'broken' | 'maintenance';
@@ -89,7 +90,10 @@ export interface Ride {
   readonly id: number;
   readonly placement: Placement;
   readonly model: RideModel;
-  readonly spec: RideSpec;
+  /** 原始營運數值（rideConfig） */
+  readonly base: RideSpec;
+  /** M08-B：實際營運數值＝原始數值套用升級（運轉時間、每輪耐久消耗）；只由 setUpgrades 重算 */
+  spec: RideSpec;
   readonly layout: RideLayout;
   /** 玩家設定：開放／停止營運 */
   open: boolean;
@@ -141,6 +145,15 @@ export interface Ride {
   maints: number;
   repairs: number;
   upkeep: number;
+  // —— M08-B：升級與外觀（移動設施時保留；拆除時隨設施移除） ——
+  /** 三條升級路線的階級（0–2） */
+  upgrades: RideUpgrades;
+  /** 目前使用的外觀與已擁有的外觀（經典原版預設擁有） */
+  skin: RideSkin;
+  skins: RideSkin[];
+  /** 累計升級支出與外觀購買支出（投資，不計入營業成本） */
+  upgradeSpent: number;
+  skinSpent: number;
   /** 快取：占地中心、旋轉、排隊路線長度 */
   center: Pt;
   rot: number;
@@ -293,6 +306,7 @@ export class RideSystem {
       id: p.id,
       placement: p,
       model,
+      base: RIDE_SPECS[p.def.id],
       spec: RIDE_SPECS[p.def.id],
       layout,
       open: true,
@@ -327,6 +341,11 @@ export class RideSystem {
       maints: 0,
       repairs: 0,
       upkeep: 0,
+      upgrades: noUpgrades(),
+      skin: DEFAULT_SKIN,
+      skins: [DEFAULT_SKIN],
+      upgradeSpent: 0,
+      skinSpent: 0,
       center: { x: 0, z: 0 },
       rot: 0,
       geoKey: '',
@@ -554,6 +573,38 @@ export class RideSystem {
     r.repairs = c.repairs;
     r.upkeep = c.upkeep;
     r.service = null;
+  }
+
+  // —— M08-B：升級與外觀（檢查與扣款由 ParkOps 處理；此處只套用資料） ——
+
+  /** 設定升級階級並重算實際營運數值（第二階為總效果，不與第一階相加） */
+  setUpgrades(id: number, u: Readonly<RideUpgrades>): boolean {
+    const r = this.rides.get(id);
+    if (!r) return false;
+    r.upgrades = { speed: u.speed, structure: u.structure, comfort: u.comfort };
+    r.spec = effectiveSpec(r.base, r.upgrades);
+    return true;
+  }
+
+  /** 設定已擁有的外觀與目前外觀（目前外觀必須已擁有；經典原版一定擁有） */
+  setSkins(id: number, skin: RideSkin, owned: readonly RideSkin[]): boolean {
+    const r = this.rides.get(id);
+    if (!r) return false;
+    const set = new Set<RideSkin>([DEFAULT_SKIN, ...owned]);
+    if (!set.has(skin)) return false;
+    r.skins = SKIN_IDS.filter((k) => set.has(k));
+    r.skin = skin;
+    return true;
+  }
+
+  /** 讀檔：還原升級、外觀與投資統計（已驗證） */
+  restoreUpgrades(id: number, c: { upgrades: RideUpgrades; skin: RideSkin; skins: readonly RideSkin[]; upgradeSpent: number; skinSpent: number }): void {
+    const r = this.rides.get(id);
+    if (!r) return;
+    this.setUpgrades(id, c.upgrades);
+    this.setSkins(id, c.skin, c.skins);
+    r.upgradeSpent = c.upgradeSpent;
+    r.skinSpent = c.skinSpent;
   }
 
   // —— 模擬 ——

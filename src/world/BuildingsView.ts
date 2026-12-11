@@ -7,6 +7,7 @@ import type { ParkBuildings, Placement } from '../build/ParkBuildings';
 import type { RoadNetwork } from '../build/RoadNetwork';
 import type { GridMap, TileCoord } from '../map/GridMap';
 import type { RideModel } from '../rides/rideGeometry';
+import { DEFAULT_SKIN, type RideSkin } from '../rides/rideUpgrades';
 import { FacilityModelLibrary } from './facilities/FacilityModels';
 import { applyRideAnim, findRideParts, type RideParts } from './facilities/RideAnimator';
 import { createFacilityMaterials, type FacilityMaterials } from './facilities/facilityMaterials';
@@ -118,6 +119,8 @@ export interface RideAnimSource {
   readonly model: RideModel;
   readonly anim: number;
   readonly prevAnim: number;
+  /** M08-B：目前外觀（改變時替換模型實例，設施資料不變） */
+  readonly skin?: RideSkin;
 }
 
 /**
@@ -130,7 +133,11 @@ export class BuildingsView {
   private readonly lib: MaterialLibrary;
   private readonly fm: FacilityMaterials;
   private readonly models: FacilityModelLibrary;
-  private readonly objects = new Map<number, { obj: THREE.Object3D; key: string; def: string; parts?: RideParts }>();
+  private readonly objects = new Map<number, { obj: THREE.Object3D; key: string; def: string; model: string; skin: RideSkin; parts?: RideParts }>();
+  /** M08-B：設施目前外觀（由遊戲提供；未設定時為經典原版） */
+  private skinOf: ((id: number) => RideSkin) | null = null;
+  /** 外觀切換次數（測試／統計） */
+  skinSwaps = 0;
   private readonly warnings = new Map<number, THREE.Sprite>();
   private readonly warningMat: THREE.SpriteMaterial;
   private pathMesh: THREE.Group | null = null;
@@ -200,14 +207,15 @@ export class BuildingsView {
         this.objects.delete(p.id);
         entry = undefined;
       }
+      const skin = this.skinOf?.(p.id) ?? DEFAULT_SKIN;
       if (!entry) {
-        const obj = this.models.get(p.def.model).object.clone();
+        const obj = this.models.get(p.def.model, skin).object.clone();
         obj.userData.placementId = p.id;
         obj.name = `facility-${p.def.id}-${p.id}`;
         this.root.add(obj);
-        entry = { obj, key: '', def: p.def.id };
+        entry = { obj, key: '', def: p.def.id, model: p.def.model, skin };
         this.objects.set(p.id, entry);
-      }
+      } else if (entry.skin !== skin) this.swapSkin(p.id, skin);
       if (entry.key !== key) {
         this.placeObject(entry.obj, p.def, p.x, p.z, p.rot);
         entry.key = key;
@@ -222,6 +230,48 @@ export class BuildingsView {
     this.rebuildPaths(buildings, network);
     this.syncWarnings(buildings, network);
     if (this.hiddenId !== null) this.setHidden(this.hiddenId);
+  }
+
+  /** M08-B：設定外觀來源（設施編號 → 目前外觀） */
+  setSkinSource(fn: (id: number) => RideSkin): void {
+    this.skinOf = fn;
+  }
+
+  /**
+   * M08-B：替換設施的模型實例為另一個外觀（同一設施編號、位置、旋轉、選取與隱藏狀態；
+   * 遊戲資料、占地、出入口、座位與動畫值完全不變）。原型依「模型＋外觀」快取，同外觀的設施共用幾何與材質。
+   */
+  private swapSkin(id: number, skin: RideSkin): void {
+    const e = this.objects.get(id);
+    if (!e || e.skin === skin) return;
+    const obj = this.models.get(e.model, skin).object.clone();
+    obj.userData = { ...e.obj.userData };
+    obj.name = e.obj.name;
+    obj.position.copy(e.obj.position);
+    obj.rotation.copy(e.obj.rotation);
+    obj.visible = e.obj.visible;
+    obj.updateMatrixWorld(true);
+    this.root.remove(e.obj);
+    this.root.add(obj);
+    e.obj = obj;
+    e.skin = skin;
+    e.parts = undefined;
+    this.skinSwaps++;
+  }
+
+  /** 原型（模型＋外觀）：外觀預覽縮圖使用 */
+  prototype(model: string, skin: RideSkin): THREE.Object3D {
+    return this.models.get(model, skin).object;
+  }
+
+  /** 外觀主題的外部貼圖是否已載入 */
+  get themesReady(): boolean {
+    return this.models.themes.ready;
+  }
+
+  /** 已建立的模型原型數與外觀主題材質數（效能統計） */
+  get modelStats(): { prototypes: number; themeMaterials: number } {
+    return { prototypes: this.models.prototypeCount, themeMaterials: this.models.themes.materialCount };
   }
 
   private placeObject(obj: THREE.Object3D, def: Placement['def'], x: number, z: number, rot: Rotation): void {
@@ -420,8 +470,12 @@ export class BuildingsView {
    */
   animateRides(rides: Iterable<RideAnimSource>, alpha: number): void {
     for (const r of rides) {
-      const e = this.objects.get(r.id);
+      let e = this.objects.get(r.id);
       if (!e) continue;
+      if (r.skin && r.skin !== e.skin) {
+        this.swapSkin(r.id, r.skin);
+        e = this.objects.get(r.id)!;
+      }
       e.parts ??= findRideParts(e.obj, r.model);
       applyRideAnim(e.parts, r.prevAnim + (r.anim - r.prevAnim) * alpha);
     }

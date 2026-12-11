@@ -1,3 +1,4 @@
+import { comfortBonus } from '../rides/rideUpgrades';
 import { isVisitable } from '../build/catalog';
 import { accessTiles } from '../build/footprint';
 import type { ParkBuildings, Placement } from '../build/ParkBuildings';
@@ -901,7 +902,8 @@ export class GuestManager {
       g.ridesTaken++;
       // 搭乘完成：消耗少量體力、增加滿意度
       g.needs.energy = clamp100(g.needs.energy - this.needs.rideEnergyCost);
-      this.adjust(g, this.needs.rideSatisfaction, 'ride');
+      // M08-B：乘坐舒適升級在完成搭乘時一次加成（與基本搭乘加分合併，仍限制在 0–100）
+      this.adjust(g, this.needs.rideSatisfaction + comfortBonus(r.upgrades), 'ride');
       this.think_(g, `ride:${r.id}`, `${r.placement.def.name}很好玩！`, 'good', 0);
       this.emit({ type: 'ride-end', guest: g, placement: r.placement });
     } else if (reason !== 'resume') {

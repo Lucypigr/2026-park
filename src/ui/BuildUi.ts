@@ -6,6 +6,8 @@ import type { RoadNetwork } from '../build/RoadNetwork';
 import type { Tile } from '../map/GridMap';
 import { el, fmtSigned, type Hud } from './Hud';
 import { PriceStepper } from './PriceStepper';
+import type { SkinInfo, UpgradeInfo } from '../economy/ParkOps';
+import { UPGRADE_TRACKS, type RideSkin, type UpgradeTrack } from '../rides/rideUpgrades';
 
 const TILE_KIND_LABEL: Record<Tile['kind'], string> = { grass: '草地', entrance: '園區入口' };
 
@@ -168,6 +170,22 @@ export interface RideInfo {
   readonly autoAt: number;
   readonly brokenAt: number;
   readonly wear: number;
+  // —— M08-B：升級後的實際數值、外觀與投資 ——
+  /** 原始（未升級）每輪運轉秒數與每輪耐久消耗 */
+  readonly baseDuration: number;
+  readonly duration: number;
+  readonly baseWear: number;
+  /** 乘坐舒適：每次完成搭乘額外增加的滿意度 */
+  readonly comfort: number;
+  /** 三條升級路線目前階級 */
+  readonly tiers: Readonly<Record<UpgradeTrack, number>>;
+  /** 目前外觀名稱 */
+  readonly skinName: string;
+  /** 模型 key（外觀縮圖用） */
+  readonly model: string;
+  /** 已投入的升級／外觀費用（拆除不退還） */
+  readonly upgradeSpent: number;
+  readonly skinSpent: number;
 }
 
 /** 遊樂設施營運資料來源（由 Game 實作） */
@@ -178,7 +196,27 @@ export interface RideUiSource {
   setPrice(id: number, price: number): number | null;
   /** M07-B：玩家安排／取消保養 */
   requestMaintenance(id: number, on: boolean): void;
+  /** M08-B：升級路線狀態與升級（expectTier＝確認時看到的目標階級，防重複扣款） */
+  upgradeInfo(id: number, track: UpgradeTrack): UpgradeInfo | null;
+  upgrade(id: number, track: UpgradeTrack, expectTier: number): void;
+  /** M08-B：外觀清單、購買／切換與縮圖（尚未產生時 null） */
+  skinInfo(id: number): SkinInfo[] | null;
+  applySkin(id: number, skin: RideSkin): void;
+  thumb(model: string, skin: RideSkin): string | null;
 }
+
+/** M08-B：設施面板分頁 */
+type RideTab = 'ops' | 'upgrade' | 'skin';
+const RIDE_TABS: { id: RideTab; label: string }[] = [
+  { id: 'ops', label: '營運' },
+  { id: 'upgrade', label: '升級' },
+  { id: 'skin', label: '外觀' },
+];
+const TRACK_ICONS: Record<UpgradeTrack, string> = {
+  speed: `<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="13" r="8" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M12 13l4-4M10 3h4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>`,
+  structure: `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 4 6v6c0 4.5 3.4 7.8 8 9 4.6-1.2 8-4.5 8-9V6z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/><path d="M8.5 12l2.5 2.5 4.5-5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>`,
+  comfort: `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20s-7-4.4-7-10a4 4 0 0 1 7-2.6A4 4 0 0 1 19 10c0 5.6-7 10-7 10z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/></svg>`,
+};
 
 /** 遊客／營運提供給介面的資料（由 Game 實作） */
 export interface GuestUiSource {
@@ -235,6 +273,16 @@ export class BuildUi {
   private priceRideId: number | null = null;
   private readonly shopPrice: PriceStepper;
   private priceShopId: number | null = null;
+  // —— M08-B：設施面板分頁、升級／外觀內容與確認 ——
+  private readonly ctxTabs: HTMLElement;
+  private readonly tabBtns = new Map<RideTab, HTMLButtonElement>();
+  private readonly ctxPane: HTMLElement;
+  private rideTab: RideTab = 'ops';
+  private tabRideId: number | null = null;
+  private pending: { id: number; kind: 'upgrade'; track: UpgradeTrack; tier: number } | { id: number; kind: 'skin'; skin: RideSkin } | null = null;
+  private paneKey = '';
+  private paneUsed = false;
+  private tabsUsed = false;
 
   constructor(hud: Hud, ctl: BuildController, buildings: ParkBuildings, network: RoadNetwork, money: () => number) {
     this.ctl = ctl;
@@ -285,7 +333,25 @@ export class BuildUi {
     this.ctxThoughts.setAttribute('aria-label', '近期想法');
     this.ctxThoughts.hidden = true;
     head.append(this.ctxTitle, this.ctxMeta, this.ridePrice.root, this.shopPrice.root);
-    main.append(head, this.ctxDetail, this.ctxThoughts, this.ctxStatus);
+    // M08-B：遊樂設施分頁（營運／升級／外觀）與分頁內容
+    this.ctxTabs = el('div', 'ctx-tabs');
+    this.ctxTabs.setAttribute('role', 'tablist');
+    this.ctxTabs.setAttribute('aria-label', '設施資訊分頁');
+    this.ctxTabs.hidden = true;
+    for (const t of RIDE_TABS) {
+      const b = el('button', 'ctx-tab', t.label) as HTMLButtonElement;
+      b.type = 'button';
+      b.dataset.tab = t.id;
+      b.setAttribute('role', 'tab');
+      b.setAttribute('aria-label', `${t.label}分頁`);
+      b.setAttribute('aria-selected', String(t.id === 'ops'));
+      b.addEventListener('click', () => this.setRideTab(t.id));
+      this.ctxTabs.append(b);
+      this.tabBtns.set(t.id, b);
+    }
+    this.ctxPane = el('div', 'ctx-pane');
+    this.ctxPane.hidden = true;
+    main.append(head, this.ctxTabs, this.ctxDetail, this.ctxPane, this.ctxThoughts, this.ctxStatus);
     this.ctxActions = el('div', 'ctx-actions');
     this.context.append(main, this.ctxActions);
 
@@ -500,10 +566,45 @@ export class BuildUi {
   private renderContext(): void {
     this.detailUsed = false;
     this.thoughtsUsed = false;
+    this.paneUsed = false;
+    this.tabsUsed = false;
     this.renderContextBody();
     // 未使用的區塊清空（先畫後清，避免同一內容每次刷新都重建 DOM）
     if (!this.detailUsed) this.detail([]);
     if (!this.thoughtsUsed) this.thoughts([]);
+    if (!this.paneUsed) this.pane('', () => []);
+    if (!this.tabsUsed) {
+      this.ctxTabs.hidden = true;
+      this.context.classList.remove('has-tabs');
+      delete this.context.dataset.tab;
+      // 離開設施面板：下次開啟回到營運分頁（拆除確認中保留，取消後回到原分頁）
+      if (this.ctl.state.kind !== 'inspect') this.tabRideId = null;
+    }
+  }
+
+  /** M08-B：切換設施分頁（取消尚未確認的升級／購買） */
+  private setRideTab(tab: RideTab): void {
+    this.rideTab = tab;
+    this.pending = null;
+    this.refreshContext();
+  }
+
+  /** M08-B：分頁內容；key 不變時不重建 DOM（定期刷新不替換按鈕） */
+  private pane(key: string, build: () => HTMLElement[]): void {
+    this.paneUsed = key !== '';
+    if (key === this.paneKey) return;
+    this.paneKey = key;
+    this.ctxPane.hidden = key === '';
+    this.ctxPane.replaceChildren(...(key === '' ? [] : build()));
+  }
+
+  private paneButton(label: string, aria: string, tone: 'primary' | 'plain', disabled: boolean, run: () => void): HTMLButtonElement {
+    const b = el('button', `pane-btn tone-${tone}`, label) as HTMLButtonElement;
+    b.type = 'button';
+    b.setAttribute('aria-label', aria);
+    b.disabled = disabled;
+    b.addEventListener('click', run);
+    return b;
   }
 
   private renderContextBody(): void {
@@ -699,9 +800,17 @@ export class BuildUi {
     else this.status(base, 'ok');
   }
 
-  /** 遊樂設施營運面板：狀態、票價設定、排隊、搭乘、剩餘時間、今日收支與載客率、累計接待與收入、道路連接，以及開放／停止營運 */
+  /** 遊樂設施面板：狀態與票價，以及營運／升級／外觀三個分頁 */
   private renderRide(p: Placement, r: RideInfo, refund: number): void {
     this.context.dataset.mode = 'ride';
+    this.context.dataset.tab = this.rideTab;
+    this.context.classList.add('has-tabs');
+    this.tabsUsed = true;
+    this.ctxTabs.hidden = false;
+    for (const [id, b] of this.tabBtns) {
+      b.classList.toggle('active', id === this.rideTab);
+      b.setAttribute('aria-selected', String(id === this.rideTab));
+    }
     this.meta([r.status]);
     const chip = this.ctxMeta.firstElementChild;
     chip?.classList.add('ride-status', `st-${r.statusKey}`);
@@ -709,6 +818,8 @@ export class BuildUi {
     this.ridePrice.root.hidden = false;
     this.ridePrice.set(r.price);
     this.ridePrice.root.title = `參考價 ${fmtMoney(r.reference)}；每輪營運成本 ${fmtMoney(r.runCost)}；調價只影響之後排隊的遊客`;
+    if (this.rideTab === 'upgrade') return this.renderUpgrades(p, r);
+    if (this.rideTab === 'skin') return this.renderSkins(p, r);
     const t = r.today;
     const d = Math.round(r.durability * 10) / 10;
     const durTone = r.conditionKey === 'broken' || r.conditionKey === 'need' ? 'warn' : r.conditionKey === 'recommend' ? 'low' : 'ok';
@@ -724,12 +835,18 @@ export class BuildUi {
           : r.maintRequested || r.durability <= r.autoAt
             ? `待保養・保養費 ${fmtMoney(r.cost)}${r.maintRequested ? '（已安排）' : ''}`
             : `正常・保養費 ${fmtMoney(r.cost)}`;
+    const num = (v: number) => String(Math.round(v * 100) / 100);
+    const faster = r.duration < r.baseDuration;
+    const tougher = r.wear < r.baseWear;
     this.detail([
       ['耐久度', `${d}%・${r.condition}`, durTone, r.durability],
       ['維修', svcText, r.service ? 'ok' : r.broken ? 'warn' : undefined],
       ['排隊', `${r.queue}／${r.queueMax}`, r.queue >= r.queueMax ? 'warn' : undefined],
-      ['搭乘', `${r.riders}／${r.capacity}`],
+      ['搭乘', `${r.riders}／${r.capacity} 人`],
       ['剩餘', r.remaining === null ? '—' : `${Math.ceil(r.remaining)} 秒`],
+      ['運轉', faster ? `${num(r.duration)} 秒（原 ${num(r.baseDuration)}）` : `${num(r.duration)} 秒／輪`, faster ? 'ok' : undefined],
+      ['磨損', tougher ? `−${num(r.wear)}%（原 ${num(r.baseWear)}）` : `−${num(r.wear)}%／輪`, tougher ? 'ok' : undefined],
+      ['舒適', r.comfort > 0 ? `滿意度 +${r.comfort}／次` : '無加成', r.comfort > 0 ? 'ok' : undefined],
       ['道路', r.connected ? '已連接' : '未連接', r.connected ? 'ok' : 'warn'],
       ['今日', `${t.riders} 人・${t.runs} 輪`],
       ['收入', fmtMoney(t.revenue)],
@@ -779,6 +896,159 @@ export class BuildUi {
       { id: 'demolish', label: `拆除 +${fmtMoney(refund)}`, aria: r.lock ? `拆除（${r.lock}）` : '拆除', tone: 'danger', run: () => this.ctl.requestDemolish() },
       { id: 'close', label: '關閉', aria: '關閉設施資訊', run: () => this.ctl.cancel() },
     ]);
+  }
+
+  /** M08-B：升級分頁：三條路線的目前階級、目前與下一階效果、費用、門檻（未解鎖原因）；升級需在情境列確認後才扣款 */
+  private renderUpgrades(p: Placement, r: RideInfo): void {
+    const src = this.rideSrc;
+    const infos = UPGRADE_TRACKS.map((tr) => src?.upgradeInfo(p.id, tr)).filter((x): x is UpgradeInfo => !!x);
+    const pend = this.pending?.kind === 'upgrade' && this.pending.id === p.id ? this.pending : null;
+    // 確認中的路線已不能升級（例如資金變少、階段改變）：取消確認
+    if (pend) {
+      const cur = infos.find((i) => i.track === pend.track);
+      if (!cur || cur.next !== pend.tier || cur.reason) this.pending = null;
+    }
+    const pending = this.pending?.kind === 'upgrade' && this.pending.id === p.id ? this.pending : null;
+    const key = `up|${p.id}|${pending ? `${pending.track}${pending.tier}` : '-'}|${infos.map((i) => `${i.track}${i.tier}:${i.reason ?? 'ok'}:${i.cost}`).join(',')}`;
+    this.pane(key, () => [
+      ...infos.map((i) => {
+        const card = el('div', `up-card${i.reason && i.next ? (i.unlocked ? ' blocked' : ' locked') : ''}${i.next ? '' : ' maxed'}${pending?.track === i.track ? ' pending' : ''}`);
+        card.dataset.track = i.track;
+        const pips = Array.from({ length: i.maxTier }, (_, k) => `<span class="pip${k < i.tier ? ' on' : ''}"></span>`).join('');
+        const head = el('div', 'up-head', `${TRACK_ICONS[i.track]}<span class="up-name">${i.name}</span><span class="up-tier" aria-label="目前第 ${i.tier} 階，共 ${i.maxTier} 階">${pips}<span>${i.tier}／${i.maxTier}</span></span>`);
+        const now = el('div', 'up-line');
+        now.textContent = `目前：${i.current}`;
+        const next = el('div', 'up-line up-next');
+        next.textContent = i.next ? `第 ${i.next} 階：${i.nextEffect}` : '已達最高階';
+        const req = el('div', 'up-line up-req');
+        req.textContent = i.next ? `${fmtMoney(i.cost)}・需 Lv.${i.minLevel}${i.next > 1 ? '＋第 1 階' : ''}` : i.summary;
+        card.append(head, now, next, req);
+        if (i.next) {
+          const ok = !i.reason;
+          const btn = this.paneButton(
+            ok ? `升級 ${fmtMoney(i.cost)}` : i.unlocked ? '無法升級' : `Lv.${i.minLevel} 解鎖`,
+            ok ? `${i.name}升級到第 ${i.next} 階（${fmtMoney(i.cost)}，需確認）` : `${i.name}無法升級：${i.reason}`,
+            ok ? 'primary' : 'plain',
+            !ok,
+            () => {
+              this.pending = { id: p.id, kind: 'upgrade', track: i.track, tier: i.next! };
+              this.refreshContext();
+            },
+          );
+          btn.dataset.upgrade = i.track;
+          card.append(btn);
+          if (i.reason) {
+            const why = el('div', 'up-why');
+            why.textContent = i.reason;
+            card.append(why);
+          }
+        }
+        return card;
+      }),
+    ]);
+    if (pending) {
+      const i = infos.find((x) => x.track === pending.track)!;
+      this.status(`確認升級「${i.name}」第 ${i.tier} → ${pending.tier} 階：${i.nextEffect}；費用 ${fmtMoney(i.cost)}（需 Lv.${i.minLevel}）。不恢復耐久度、不解除故障，拆除不退還`, 'warn');
+      this.setActions([
+        { id: 'upgrade-confirm', label: `確認升級 ${fmtMoney(i.cost)}`, aria: `確認升級${i.name}到第 ${pending.tier} 階`, tone: 'primary', run: () => this.confirmPending() },
+        { id: 'upgrade-cancel', label: '取消', aria: '取消升級', run: () => this.setPending(null) },
+      ]);
+      return;
+    }
+    const block = infos.find((i) => i.reason && i.unlocked && i.next)?.reason ?? null;
+    const total = r.upgradeSpent;
+    this.status(
+      block && !infos.some((i) => !i.reason)
+        ? `⚠ ${block}`
+        : `第 2 階為總效果（不與第 1 階相加）；升級只能在準備中或結算進行${total ? `・已投入 ${fmtMoney(total)}` : ''}`,
+      block && !infos.some((i) => !i.reason) ? 'warn' : 'info',
+    );
+    this.setActions([{ id: 'close', label: '關閉', aria: '關閉設施資訊', run: () => this.ctl.cancel() }]);
+  }
+
+  /** M08-B：外觀分頁：實際模型縮圖、目前外觀、購買（需確認）／免費切換、未解鎖原因 */
+  private renderSkins(p: Placement, r: RideInfo): void {
+    const src = this.rideSrc;
+    const list = src?.skinInfo(p.id) ?? [];
+    let pend = this.pending?.kind === 'skin' && this.pending.id === p.id ? this.pending : null;
+    if (pend) {
+      const cur = list.find((x) => x.skin === pend!.skin);
+      if (!cur || cur.reason || cur.owned) this.pending = pend = null;
+    }
+    const thumbs = list.map((s) => src?.thumb(r.model, s.skin) ?? null);
+    const key = `skin|${p.id}|${pend?.skin ?? '-'}|${list.map((s, k) => `${s.skin}:${s.owned ? 1 : 0}${s.current ? 1 : 0}:${s.reason ?? 'ok'}:${thumbs[k] ? 1 : 0}`).join(',')}`;
+    this.pane(key, () =>
+      list.map((s, k) => {
+        const card = el('div', `skin-card${s.current ? ' current' : ''}${!s.unlocked && !s.owned ? ' locked' : ''}${pend?.skin === s.skin ? ' pending' : ''}`);
+        card.dataset.skin = s.skin;
+        const pic = el('div', 'skin-thumb');
+        const url = thumbs[k];
+        if (url) {
+          const img = document.createElement('img');
+          img.src = url;
+          img.alt = `${p.def.name}・${s.name}外觀預覽`;
+          img.width = 84;
+          img.height = 60;
+          pic.append(img);
+        } else pic.append(el('span', 'skin-loading', '預覽產生中'));
+        const name = el('div', 'skin-name');
+        name.textContent = s.name;
+        const state = el('div', 'skin-state');
+        state.textContent = s.current ? '使用中' : s.owned ? '已擁有・免費切換' : s.unlocked ? `${fmtMoney(s.cost)}・Lv.${s.minLevel}` : `Lv.${s.minLevel} 解鎖・${fmtMoney(s.cost)}`;
+        card.append(pic, name, state);
+        if (!s.current) {
+          const ok = !s.reason;
+          const btn = this.paneButton(
+            s.owned ? '切換' : ok ? `購買 ${fmtMoney(s.cost)}` : s.unlocked ? '無法購買' : '未解鎖',
+            ok ? (s.owned ? `切換為${s.name}外觀（免費）` : `購買${s.name}外觀（${fmtMoney(s.cost)}，需確認）`) : `${s.name}：${s.reason}`,
+            ok ? (s.owned ? 'plain' : 'primary') : 'plain',
+            !ok,
+            () => {
+              if (s.owned) src?.applySkin(p.id, s.skin);
+              else this.setPending({ id: p.id, kind: 'skin', skin: s.skin });
+            },
+          );
+          btn.dataset.skinAction = s.owned ? 'switch' : 'buy';
+          card.append(btn);
+        }
+        if (s.reason && !s.current) {
+          const why = el('div', 'up-why');
+          why.textContent = s.reason;
+          card.append(why);
+        }
+        return card;
+      }),
+    );
+    if (pend) {
+      const s = list.find((x) => x.skin === pend!.skin)!;
+      this.status(`確認購買「${s.name}」外觀 ${fmtMoney(s.cost)}？購買後本設施可免費切換；只改變外觀，不影響營運數值，拆除不退還`, 'warn');
+      this.setActions([
+        { id: 'skin-confirm', label: `確認購買 ${fmtMoney(s.cost)}`, aria: `確認購買${s.name}外觀`, tone: 'primary', run: () => this.confirmPending() },
+        { id: 'skin-cancel', label: '取消', aria: '取消購買外觀', run: () => this.setPending(null) },
+      ]);
+      return;
+    }
+    const block = list.find((s) => !s.current && s.reason && s.unlocked)?.reason ?? null;
+    this.status(
+      block && list.every((s) => s.current || s.reason) ? `⚠ ${block}` : `目前外觀：${r.skinName}。外觀不影響營運；每座設施分別購買${r.skinSpent ? `・已投入 ${fmtMoney(r.skinSpent)}` : ''}`,
+      block && list.every((s) => s.current || s.reason) ? 'warn' : 'info',
+    );
+    this.setActions([{ id: 'close', label: '關閉', aria: '關閉設施資訊', run: () => this.ctl.cancel() }]);
+  }
+
+  private setPending(p: BuildUi['pending']): void {
+    this.pending = p;
+    this.refreshContext();
+  }
+
+  /** 確認升級／購買：先清除確認狀態（重複點擊不會再次送出），扣款由 ParkOps 檢查全部條件 */
+  private confirmPending(): void {
+    const p = this.pending;
+    this.pending = null;
+    if (!p || !this.rideSrc) return this.refreshContext();
+    if (p.kind === 'upgrade') this.rideSrc.upgrade(p.id, p.track, p.tier);
+    else this.rideSrc.applySkin(p.id, p.skin);
+    this.refreshContext();
   }
 
   /** M06：商店／廁所／長椅面板：狀態、售價（商店）、商品成本、排隊、使用人數與容量、今日銷售與收支、開放／停止營運 */
@@ -844,6 +1114,12 @@ export class BuildUi {
     const s = p.rot % 2 === 0 ? p.def.size : { w: p.def.size.d, d: p.def.size.w };
     this.ctxTitle.textContent = p.def.name;
     const ride = this.rideSrc?.info(p.id) ?? null;
+    if (this.tabRideId !== p.id) {
+      // 選取另一個設施：回到營運分頁並取消未確認的操作
+      this.tabRideId = p.id;
+      this.rideTab = 'ops';
+      this.pending = null;
+    }
     if (ride && !confirmDemolish) {
       this.renderRide(p, ride, refund);
       return;
@@ -857,7 +1133,9 @@ export class BuildUi {
     this.detail([]);
     this.meta([CATEGORY_LABELS[p.def.category], `${s.w}×${s.d}`, `建造費 ${fmtMoney(p.paid)}`]);
     if (confirmDemolish) {
-      this.status(`確定拆除？將退還 ${fmtMoney(refund)}（建造費 50%）`, 'warn');
+      this.pending = null;
+      const extra = ride && ride.upgradeSpent + ride.skinSpent > 0 ? `；升級 ${fmtMoney(ride.upgradeSpent)}、外觀 ${fmtMoney(ride.skinSpent)} 不退還` : ride ? '；升級與外觀費用不退還' : '';
+      this.status(`確定拆除？將退還 ${fmtMoney(refund)}（原始建造費 ${fmtMoney(p.paid)} 的 50%${extra}）`, 'warn');
       this.setActions([
         { id: 'demolish-confirm', label: `確認拆除 +${fmtMoney(refund)}`, aria: '確認拆除', tone: 'danger', run: () => this.ctl.confirmDemolish() },
         { id: 'demolish-cancel', label: '取消', aria: '取消拆除', run: () => this.ctl.cancel() },

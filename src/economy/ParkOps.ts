@@ -4,7 +4,19 @@ import { ECONOMY, minutesPerSecond, type EconomyConfig, type Speed } from './eco
 import { summarize, type Finance, type FinanceClock, type KindTotals } from './Finance';
 import { MOOD_REASON_LABELS, type MoodReason } from '../guests/needsConfig';
 import type { ServiceKind } from '../services/serviceConfig';
-import { Reputation, type ReputationDay, type ReputationSnapshot } from './reputation';
+import { levelDef, Reputation, type ReputationDay, type ReputationSnapshot } from './reputation';
+import {
+  effectText,
+  MAX_TIER,
+  RIDE_SKINS,
+  RIDE_UPGRADES,
+  skinCost,
+  tierOf,
+  UPGRADE_TRACKS,
+  upgradeCost,
+  type RideSkin,
+  type UpgradeTrack,
+} from '../rides/rideUpgrades';
 
 /** 園區營運階段：準備中 → 營業中 → 閉園清場 → 結算 →（下一日）準備中 */
 export type ParkPhase = 'preparing' | 'open' | 'closing' | 'settlement';
@@ -135,6 +147,10 @@ export interface DayReport {
   readonly maintenance: number;
   readonly buildSpend: number;
   readonly refunds: number;
+  /** M08-B：設施升級支出、外觀購買支出與投資合計（建造＋升級＋外觀；不計入營業成本）。v4 以前的報表為 0 */
+  readonly upgradeSpend: number;
+  readonly skinSpend: number;
+  readonly investment: number;
   readonly operatingRevenue: number;
   readonly operatingCost: number;
   readonly operatingProfit: number;
@@ -521,6 +537,108 @@ export class ParkOps {
     return p;
   }
 
+  // —— M08-B：設施升級與外觀 ——
+
+  /**
+   * 是否可以變更設施（升級、外觀）：只在準備中或結算；設施沒有乘客、排隊者或進行中的保養／維修。
+   * 可以時回傳 null，否則回傳原因（繁體中文）。
+   */
+  rideChangeBlock(id: number): string | null {
+    const r = this.guests.rides.get(id);
+    if (!r) return '找不到遊樂設施';
+    if (this.phase !== 'preparing' && this.phase !== 'settlement') return '只能在準備中或結算時變更設施（營業中不可升級或更換外觀）';
+    if (r.service) return `${r.placement.def.name}正在${r.service.work === 'repair' || r.broken ? '維修' : '保養'}，完成後才能變更`;
+    return this.guests.lockReason(id);
+  }
+
+  /** 升級路線的狀態：目前階級、下一階效果與費用、門檻與不可升級的原因（null＝可以升級） */
+  upgradeInfo(id: number, track: UpgradeTrack): UpgradeInfo | null {
+    const r = this.guests.rides.get(id);
+    if (!r || !UPGRADE_TRACKS.includes(track)) return null;
+    const def = RIDE_UPGRADES[track];
+    const tier = r.upgrades[track];
+    const next = tier < MAX_TIER ? tier + 1 : null;
+    const t = next ? tierOf(track, next) : null;
+    const cost = next ? upgradeCost(r.placement.def.cost, track, next) : 0;
+    const level = this.reputation.maxLevel;
+    let reason: string | null = null;
+    let unlocked = true;
+    if (!next || !t) reason = '已達最高階';
+    else if (level < t.minLevel) {
+      unlocked = false;
+      reason = `需要園區 Lv.${t.minLevel} ${levelDef(t.minLevel).name}（歷史最高 Lv.${level}）`;
+    } else reason = this.rideChangeBlock(id) ?? (this.finance.money < cost ? `資金不足（需要 ${fmt(cost)}）` : null);
+    return {
+      track,
+      name: def.name,
+      summary: def.summary,
+      tier,
+      maxTier: MAX_TIER,
+      current: effectText(track, tier),
+      next,
+      nextEffect: next ? effectText(track, next) : null,
+      cost,
+      minLevel: t?.minLevel ?? null,
+      unlocked,
+      reason,
+    };
+  }
+
+  /**
+   * 升級一條路線一階（只能從目前階級升到下一階，不能跳級）：檢查全部條件 → 經 Finance 扣款（不足拒絕、不記錄）→ 套用效果。
+   * expectTier：介面確認時看到的目標階級；不一致時（例如重複點擊）拒絕，避免重複扣款。不恢復耐久度、不解除故障。
+   */
+  upgradeRide(id: number, track: UpgradeTrack, expectTier?: number): { ok: boolean; reason?: string; tier?: number; cost?: number } {
+    const info = this.upgradeInfo(id, track);
+    if (!info) return { ok: false, reason: '找不到遊樂設施或升級路線' };
+    if (expectTier !== undefined && expectTier !== info.next) return { ok: false, reason: info.next === null ? '已達最高階' : `目前只能升級到第 ${info.next} 階` };
+    if (info.reason || !info.next) return { ok: false, reason: info.reason ?? '已達最高階' };
+    const r = this.guests.rides.get(id)!;
+    if (!this.finance.spend(info.cost, { kind: 'ride-upgrade', facilityId: id })) return { ok: false, reason: '資金不足' };
+    this.guests.rides.setUpgrades(id, { ...r.upgrades, [track]: info.next });
+    r.upgradeSpent += info.cost;
+    this.emit();
+    return { ok: true, tier: info.next, cost: info.cost };
+  }
+
+  /** 外觀清單：是否擁有、使用中、解鎖門檻、初次購買費用與不可購買／切換的原因 */
+  skinInfo(id: number): SkinInfo[] | null {
+    const r = this.guests.rides.get(id);
+    if (!r) return null;
+    const level = this.reputation.maxLevel;
+    const block = this.rideChangeBlock(id);
+    return RIDE_SKINS.map((d) => {
+      const owned = r.skins.includes(d.id);
+      const unlocked = level >= d.minLevel;
+      const cost = owned ? 0 : skinCost(r.placement.def.cost, d.id);
+      let reason: string | null = null;
+      if (r.skin === d.id) reason = '使用中';
+      else if (!owned && !unlocked) reason = `需要園區 Lv.${d.minLevel} ${levelDef(d.minLevel).name}`;
+      else reason = block ?? (!owned && this.finance.money < cost ? `資金不足（需要 ${fmt(cost)}）` : null);
+      return { skin: d.id, name: d.name, summary: d.summary, owned, current: r.skin === d.id, unlocked, minLevel: d.minLevel, cost, reason };
+    });
+  }
+
+  /**
+   * 使用外觀：已擁有時免費切換；未擁有時購買（經 Finance 扣款一次）後切換。
+   * 只改變外觀資料，不重建設施實體，不影響占地、出入口、座位、動畫、耐久度、價格與營運數值。
+   */
+  applySkin(id: number, skin: RideSkin): { ok: boolean; reason?: string; cost?: number; bought?: boolean } {
+    const list = this.skinInfo(id);
+    if (!list) return { ok: false, reason: '找不到遊樂設施' };
+    const info = list.find((x) => x.skin === skin);
+    if (!info) return { ok: false, reason: '未知的外觀' };
+    if (info.reason) return { ok: false, reason: info.reason };
+    const r = this.guests.rides.get(id)!;
+    if (!info.owned) {
+      if (!this.finance.spend(info.cost, { kind: 'ride-skin', facilityId: id })) return { ok: false, reason: '資金不足' };
+      r.skinSpent += info.cost;
+    }
+    this.guests.rides.setSkins(id, skin, [...r.skins, skin]);
+    this.emit();
+    return { ok: true, cost: info.owned ? 0 : info.cost, bought: !info.owned };
+  }
+
   /** 下一日：保留資金、建築、道路、價格與設施設定，回到 09:00 準備中 */
   nextDay(): boolean {
     if (this.phase !== 'settlement') return false;
@@ -721,6 +839,8 @@ export class ParkOps {
       maintenance: totals.maintenance,
       buildSpend: totals.build,
       refunds: totals.refund,
+      upgradeSpend: totals['ride-upgrade'],
+      skinSpend: totals['ride-skin'],
       ...sum,
       startMoney: this.startMoney,
       endMoney: this.state.money,
@@ -928,4 +1048,40 @@ function topComplaints(lost: ReadonlyMap<MoodReason, { points: number; guests: n
     .sort((a, b) => b[1].points - a[1].points)
     .slice(0, limit)
     .map(([reason, v]) => ({ reason, label: MOOD_REASON_LABELS[reason], points: Math.round(v.points), guests: v.guests }));
+}
+
+const fmt = (n: number) => `$${n.toLocaleString('en-US')}`;
+
+/** M08-B：升級路線狀態（介面與測試） */
+export interface UpgradeInfo {
+  readonly track: UpgradeTrack;
+  readonly name: string;
+  readonly summary: string;
+  readonly tier: number;
+  readonly maxTier: number;
+  /** 目前效果、下一階與其效果（已達最高階時 null） */
+  readonly current: string;
+  readonly next: number | null;
+  readonly nextEffect: string | null;
+  readonly cost: number;
+  readonly minLevel: number | null;
+  /** 是否已達下一階需要的園區等級 */
+  readonly unlocked: boolean;
+  /** 不能升級的原因；null＝可以升級 */
+  readonly reason: string | null;
+}
+
+/** M08-B：外觀狀態 */
+export interface SkinInfo {
+  readonly skin: RideSkin;
+  readonly name: string;
+  readonly summary: string;
+  readonly owned: boolean;
+  readonly current: boolean;
+  readonly unlocked: boolean;
+  readonly minLevel: number;
+  /** 初次購買費用（已擁有為 0） */
+  readonly cost: number;
+  /** 不能購買／切換的原因；null＝可以 */
+  readonly reason: string | null;
 }

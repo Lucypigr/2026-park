@@ -41,6 +41,12 @@ export function capturePark(t: SaveTarget): ParkSave {
       maints: r.maints,
       repairs: r.repairs,
       upkeep: r.upkeep,
+      // M08-B：升級與外觀
+      upgrades: { ...r.upgrades },
+      skin: r.skin,
+      skins: [...r.skins],
+      upgradeSpent: r.upgradeSpent,
+      skinSpent: r.skinSpent,
     }))
     .sort((a, b) => a.id - b.id);
   const services = [...t.guests.services.all].map((s) => ({ id: s.id, open: s.open, price: s.price, uses: s.uses, revenue: s.revenue, cost: s.cost, clean: s.clean })).sort((a, b) => a.id - b.id);
@@ -90,6 +96,8 @@ export function applyPark(t: SaveTarget, park: ParkSave): void {
     ride.cost = s.cost;
     // M07-B：耐久度、故障與保養安排（技師工作只在營業中存在，不還原）
     t.guests.rides.restoreCondition(s.id, s);
+    // M08-B：升級（重算實際營運數值）、外觀與投資統計
+    t.guests.rides.restoreUpgrades(s.id, s);
   }
   for (const s of park.services) {
     const sv = t.guests.services.get(s.id);

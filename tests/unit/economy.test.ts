@@ -606,17 +606,22 @@ test('財務摘要公式與類型', () => {
     'ride-maint': 0,
     'ride-repair': 0,
     build: 400,
+    'ride-upgrade': 0,
+    'ride-skin': 0,
     refund: 60,
   };
-  assert.deepEqual(summarize(t), { operatingRevenue: 400, operatingCost: 170, operatingProfit: 230, netChange: -110, wages: 0, upkeep: 0 });
+  assert.deepEqual(summarize(t), { operatingRevenue: 400, operatingCost: 170, operatingProfit: 230, netChange: -110, wages: 0, upkeep: 0, investment: 400 });
   // M06：營業收入含餐飲收入、營業成本含餐飲商品成本
   const f = { ...t, 'food-sale': 80, 'food-cost': 24 };
-  assert.deepEqual(summarize(f), { operatingRevenue: 480, operatingCost: 194, operatingProfit: 286, netChange: -54, wages: 0, upkeep: 0 });
-  assert.equal(FINANCE_KINDS.length, 12);
+  assert.deepEqual(summarize(f), { operatingRevenue: 480, operatingCost: 194, operatingProfit: 286, netChange: -54, wages: 0, upkeep: 0, investment: 400 });
+  assert.equal(FINANCE_KINDS.length, 14);
   // M07：員工薪資計入營業成本
   const w = { ...f, 'staff-wage': 200 };
-  assert.deepEqual(summarize(w), { operatingRevenue: 480, operatingCost: 394, operatingProfit: 86, netChange: -254, wages: 200, upkeep: 0 });
+  assert.deepEqual(summarize(w), { operatingRevenue: 480, operatingCost: 394, operatingProfit: 86, netChange: -254, wages: 200, upkeep: 0, investment: 400 });
   // M07-B：維修技師薪資、設施保養費、故障維修費計入營業成本
   const m = { ...w, 'mechanic-wage': 150, 'ride-maint': 25, 'ride-repair': 80 };
-  assert.deepEqual(summarize(m), { operatingRevenue: 480, operatingCost: 649, operatingProfit: -169, netChange: -509, wages: 350, upkeep: 105 });
+  assert.deepEqual(summarize(m), { operatingRevenue: 480, operatingCost: 649, operatingProfit: -169, netChange: -509, wages: 350, upkeep: 105, investment: 400 });
+  // M08-B：設施升級與外觀購買為投資支出：不計入營業成本，但減少淨現金變化
+  const u = { ...m, 'ride-upgrade': 1200, 'ride-skin': 300 };
+  assert.deepEqual(summarize(u), { operatingRevenue: 480, operatingCost: 649, operatingProfit: -169, netChange: -2009, wages: 350, upkeep: 105, investment: 1900 });
 });

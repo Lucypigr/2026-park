@@ -45,6 +45,8 @@ import { ParkWorld } from '../world/ParkWorld';
 import type { RideAlert } from '../world/RideAlertView';
 import { accessTiles } from '../build/footprint';
 import { RidePoses } from '../world/RidePoses';
+import { SkinThumbnails } from '../world/SkinThumbnails';
+import { comfortBonus, DEFAULT_SKIN, RIDE_UPGRADES, skinDef } from '../rides/rideUpgrades';
 
 /**
  * 遊戲主體：串接地圖資料、渲染、鏡頭、輸入與 UI。
@@ -77,6 +79,8 @@ export class Game implements SaveHost {
   readonly saves: SaveFlow;
   private loadingSave = false;
   private readonly ridePoses: RidePoses;
+  /** M08-B：外觀預覽縮圖（以實際模型原型渲染） */
+  readonly thumbs: SkinThumbnails;
   private selectedGuest: number | null = null;
   private guestInfoTimer = 0;
   private readonly raycaster = new THREE.Raycaster();
@@ -143,6 +147,13 @@ export class Game implements SaveHost {
     // —— 遊客（沿用同一份道路資料尋路） ——
     this.guests = new GuestManager(this.buildings, this.network, this.park.entrance, GUEST_CONFIG, (Date.now() & 0x7fffffff) || 1);
     this.ridePoses = new RidePoses(map, this.guests.rides, this.guests.services);
+    // M08-B：設施外觀由 RideSystem 資料決定（視圖只讀取並替換模型實例）
+    this.world.buildings.setSkinSource((id) => this.guests.rides.get(id)?.skin ?? DEFAULT_SKIN);
+    this.thumbs = new SkinThumbnails(
+      (model, skin) => this.world.buildings.prototype(model, skin),
+      () => this.world.buildings.themesReady,
+    );
+    this.thumbs.subscribe(() => this.buildUi.refreshContext());
     this.ops = new ParkOps(this.clock, this.state, this.finance, this.guests);
     this.opsPanel = new OpsPanel(this.hud.root, this.opsSource());
     this.staffPanel = new StaffPanel(this.hud.root, this.staffSource());
@@ -216,6 +227,31 @@ export class Game implements SaveHost {
         } else this.build.announce(`✗ ${r.reason ?? '無法安排保養'}`, 'error');
         this.buildUi.refreshContext();
       },
+      // —— M08-B：升級與外觀（條件檢查與扣款都在 ParkOps） ——
+      upgradeInfo: (id, track) => this.ops.upgradeInfo(id, track),
+      upgrade: (id, track, expectTier) => {
+        const r = this.ops.upgradeRide(id, track, expectTier);
+        const name = this.buildings.get(id)?.def.name ?? '設施';
+        if (r.ok) {
+          this.saves.changed();
+          this.build.announce(`${name}「${RIDE_UPGRADES[track].name}」升級到第 ${r.tier} 階（−${fmtMoney(r.cost ?? 0)}）`, 'ok');
+        } else this.build.announce(`✗ ${r.reason ?? '無法升級'}`, 'error');
+        this.buildUi.refreshContext();
+      },
+      skinInfo: (id) => this.ops.skinInfo(id),
+      applySkin: (id, skin) => {
+        const r = this.ops.applySkin(id, skin);
+        const name = this.buildings.get(id)?.def.name ?? '設施';
+        if (r.ok) {
+          this.saves.changed();
+          this.build.announce(
+            r.bought ? `已購買${name}「${skinDef(skin).name}」外觀（−${fmtMoney(r.cost ?? 0)}）` : `${name}已切換為「${skinDef(skin).name}」外觀（免費）`,
+            'ok',
+          );
+        } else this.build.announce(`✗ ${r.reason ?? '無法更換外觀'}`, 'error');
+        this.buildUi.refreshContext();
+      },
+      thumb: (model, skin) => this.thumbs.get(model, skin),
     });
 
     this.buildings.subscribe((e) => {
@@ -405,6 +441,16 @@ export class Game implements SaveHost {
       autoAt: DURABILITY_RULES.recommendAt,
       brokenAt: DURABILITY_RULES.brokenAt,
       wear: r.spec.wear,
+      // M08-B
+      baseDuration: r.base.duration,
+      duration: r.spec.duration,
+      baseWear: r.base.wear,
+      comfort: comfortBonus(r.upgrades),
+      tiers: { ...r.upgrades },
+      skinName: skinDef(r.skin).name,
+      model: r.placement.def.model,
+      upgradeSpent: r.upgradeSpent,
+      skinSpent: r.skinSpent,
     };
   }
 
@@ -908,6 +954,8 @@ export class Game implements SaveHost {
       }
     }
     this.world.update(this.elapsed);
+    // M08-B：外觀縮圖在主畫面前渲染（主畫面隨即整張覆蓋）
+    if (this.thumbs.pending) this.thumbs.flush(this.render.renderer);
     this.render.render(this.rig.camera);
     if (this.perf.sample(rawDt, this.render.renderer) && this.settings.value.showPerf) {
       this.hud.setPerf(this.perf.snapshot, this.settings.value.quality);
