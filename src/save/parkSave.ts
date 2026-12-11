@@ -5,7 +5,6 @@ import type { Finance } from '../economy/Finance';
 import type { ParkOps } from '../economy/ParkOps';
 import type { GuestManager } from '../guests/GuestManager';
 import type { GameState } from '../state/GameState';
-import { STARTING_MONEY } from '../state/GameState';
 import type { LandOwnership } from '../map/land';
 import { legacyLand, type ParkSave } from './saveFormat';
 
@@ -58,7 +57,7 @@ export function capturePark(t: SaveTarget): ParkSave {
   const staff = t.guests.staff.snapshot();
   return {
     land: t.land ? { ...legacyLand(t.land.rules), ...t.land.snapshot() } : legacyLand(),
-    startingMoney: STARTING_MONEY,
+    startingMoney: t.finance.startingMoney,
     money: t.state.money,
     nextFacilityId: t.buildings.nextPlacementId,
     placements,
@@ -124,6 +123,7 @@ export function applyPark(t: SaveTarget, park: ParkSave): void {
   for (const b of park.bins) t.guests.cleaning.setFill(b.id, b.fill);
   t.guests.staff.restore(park.staff.members, park.staff.nextId);
   t.finance.restore(park.finance);
+  t.finance.startingMoney = park.startingMoney;
   t.state.restore(park.money, park.ops.day);
   t.ops.restore(park.ops);
 }

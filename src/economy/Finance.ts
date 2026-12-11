@@ -115,12 +115,15 @@ export class Finance implements Wallet {
   private todayCount = zeroTotals();
   private nextId = 1;
   readonly limit: number;
+  /** 起始資金（存檔驗證：目前資金＝起始資金＋累計淨額）；讀檔時由存檔還原 */
+  startingMoney: number;
   private readonly listeners = new Set<(r: FinanceRecord) => void>();
 
   constructor(state: GameState, clock: FinanceClock, limit = 400) {
     this.state = state;
     this.clock = clock;
     this.limit = limit;
+    this.startingMoney = state.money;
   }
 
   get money(): number {
