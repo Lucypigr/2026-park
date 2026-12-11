@@ -10,23 +10,24 @@ import { existsSync, statSync } from 'node:fs';
 import { extname, join, normalize, resolve } from 'node:path';
 
 export const ROOT = resolve(import.meta.dirname, '..');
-export const OUT = join(ROOT, 'dist-e2e');
+export const OUT_DEFAULT = join(ROOT, 'dist-e2e');
 export const SUB = '/2026-park/';
 export const SHOTS = join(ROOT, 'screenshots');
 
 const MIME = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.png': 'image/png', '.json': 'application/json' };
 
-export async function setupE2E({ build = true, port = 4321 } = {}) {
+export async function setupE2E({ build = true, port = 4321, outDir = 'dist-e2e', env = {} } = {}) {
+  const OUT = join(ROOT, outDir);
   // —— 建置 ——
   if (build) {
     console.log('▶ build with BASE_PATH=' + SUB);
-    execSync(`npx vite build --outDir dist-e2e --emptyOutDir`, {
+    execSync(`npx vite build --outDir ${outDir} --emptyOutDir`, {
       cwd: ROOT,
       stdio: 'inherit',
-      env: { ...process.env, BASE_PATH: SUB },
+      env: { ...process.env, ...env, BASE_PATH: SUB },
     });
   } else if (!existsSync(join(OUT, 'index.html'))) {
-    throw new Error('dist-e2e/ 不存在，請先執行不含 --skip-build 的測試');
+    throw new Error(`${outDir}/ 不存在，請先執行不含 --skip-build 的測試`);
   }
 
   // —— 子路徑靜態伺服器 ——

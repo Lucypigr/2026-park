@@ -2448,3 +2448,125 @@ body {
   color: #8e3a2a;
   font-weight: 600;
 }
+
+/* —— M08-A：園區聲望與等級 —— */
+.stat-rep .stat-value {
+  color: var(--accent);
+}
+.fame-lv {
+  display: inline-block;
+  padding: 0 7px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1.6;
+  color: #fff;
+  background: #6f7f77;
+  vertical-align: 1px;
+}
+.fame-lv[data-lv='2'] {
+  background: #3f7a63;
+}
+.fame-lv[data-lv='3'] {
+  background: #2f6a8c;
+}
+.fame-lv[data-lv='4'] {
+  background: #6a4f93;
+}
+.fame-lv[data-lv='5'] {
+  background: #a8864e;
+}
+.fame-card {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: #fff;
+  padding: 8px 10px;
+  margin-bottom: 8px;
+}
+.fame-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 4px 10px;
+}
+.fame-val {
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-soft);
+}
+.fame-val b {
+  color: var(--ink);
+  font-size: 17px;
+}
+.fame-meter {
+  position: relative;
+  height: 10px;
+  margin: 8px 0 6px;
+  border-radius: 5px;
+  background: rgba(60, 52, 40, 0.1);
+  overflow: hidden;
+}
+.fame-meter i {
+  position: absolute;
+  inset: 0 auto 0 0;
+  border-radius: 5px;
+  background: #2f5a4d;
+}
+.fame-tick {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  margin-left: -1px;
+  background: rgba(255, 255, 255, 0.95);
+  box-shadow: 0 0 0 1px rgba(60, 52, 40, 0.25);
+}
+.fame-next {
+  margin: 0;
+  font-size: 13px;
+  color: var(--ink-soft);
+  line-height: 1.6;
+}
+.fame-next b {
+  color: var(--ink);
+}
+.fame-up {
+  margin: 4px 0 8px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: rgba(224, 174, 60, 0.18);
+  border: 1px solid rgba(168, 134, 78, 0.45);
+  font-size: 14px;
+}
+.fame-trend .fline {
+  fill: none;
+  stroke: #2f5a4d;
+  stroke-width: 2;
+  stroke-linejoin: round;
+}
+.fame-trend .fdot {
+  fill: #2f5a4d;
+  stroke: #fff;
+  stroke-width: 2;
+}
+.fame-trend .lv-line {
+  stroke: rgba(168, 134, 78, 0.55);
+  stroke-width: 1;
+  stroke-dasharray: 4 4;
+}
+.fame-trend .lv-ax {
+  font-size: 10px;
+}
+.fame-trend .fval {
+  fill: var(--ink);
+  font-weight: 700;
+}
+.fame-trend .hit:hover {
+  fill: rgba(60, 52, 40, 0.05);
+}
+/* 手機直向：狀態列 6 欄 */
+@media (max-width: 640px) {
+  .stats {
+    grid-template-columns: 1.25fr 0.95fr 0.8fr 1.1fr 0.85fr 0.95fr;
+  }
+}

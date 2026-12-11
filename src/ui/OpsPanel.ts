@@ -5,12 +5,15 @@ import {
   type CleaningReport,
   type ComplaintStat,
   type DayReport,
+  type DemandReport,
   type ParkPhase,
   type ParkRating,
   type RideReport,
   type ServiceReport,
   type UpkeepReport,
 } from '../economy/ParkOps';
+import { PARK_LEVELS, type LevelProgress, type ReputationDay } from '../economy/reputation';
+import type { RejectReason } from '../guests/GuestManager';
 import { el, fmtSigned } from './Hud';
 import { PriceStepper } from './PriceStepper';
 
@@ -36,6 +39,8 @@ export interface OpsSource {
   cleaning(): OpsCleaning;
   /** M07-B：設施耐久度、故障與維修技師 */
   upkeep(): OpsUpkeep;
+  /** M08-A：園區聲望、等級、吸引力與客源 */
+  reputation(): OpsReputation;
   /** 沒有可遊玩設施等提醒（無則 null） */
   warning(): string | null;
   records(): readonly FinanceRecord[];
@@ -70,7 +75,28 @@ export interface OpsUpkeep {
   readonly today: UpkeepReport;
 }
 
+/** M08-A：營運面板的聲望與客源 */
+export interface OpsReputation {
+  readonly value: number;
+  readonly progress: LevelProgress;
+  /** 今日吸引力倍率（fixed＝開園時已確定；否則為依目前聲望的預估） */
+  readonly attraction: { readonly value: number; readonly fixed: boolean };
+  readonly demand: DemandReport;
+  readonly rejectReasons: Readonly<Record<RejectReason, number>>;
+  /** 最近的聲望結算紀錄（舊 → 新） */
+  readonly history: readonly ReputationDay[];
+  readonly inPark: number;
+}
+
 export type OpsTab = 'ops' | 'records' | 'report';
+
+/** 拒絕入園與無法入園的原因（顯示順序） */
+const REJECT_LABELS: Record<RejectReason, string> = {
+  'ticket-price': '門票太貴',
+  'ride-price': '設施票價太貴',
+  'no-money': '預算不足',
+  'no-ride': '沒有可遊玩設施',
+};
 
 const TABS: [OpsTab, string][] = [
   ['ops', '營運'],
@@ -244,7 +270,9 @@ export class OpsPanel {
     const ck = [Math.round(c.score), c.litter, c.fullBins, c.bins, c.pending, c.staff, c.working, c.wages, c.today.litterGenerated, c.today.litterCleaned, c.today.binsEmptied, c.today.restroomsCleaned];
     const u = s.upkeep();
     const uk = [u.rides.map((x) => [x.id, Math.round(x.durability), x.conditionKey, x.work]), u.mechanics, u.working, u.pending, u.today.maints, u.today.repairs, u.today.breakdowns, Math.round(u.today.downtime)];
-    const key = JSON.stringify([s.phase, s.day, fmtClock(s.minute), s.money, s.guestsInPark, t, g, warn, sat.rating, avg, sat.leaves, sat.complaints.map((x) => [x.reason, x.guests]), ck, uk]);
+    const rp = s.reputation();
+    const rk = [rp.value, rp.progress.level, rp.attraction, rp.demand, rp.rejectReasons, rp.history.length, rp.inPark];
+    const key = JSON.stringify([s.phase, s.day, fmtClock(s.minute), s.money, s.guestsInPark, t, g, warn, sat.rating, avg, sat.leaves, sat.complaints.map((x) => [x.reason, x.guests]), ck, uk, rk]);
     if (key === this.dynKey) return;
     this.dynKey = key;
     const row = (k: string, v: string, cls = '') => `<tr class="${cls}"><th scope="row">${k}</th><td>${v}</td></tr>`;
@@ -252,6 +280,7 @@ export class OpsPanel {
     this.opsDynamic.innerHTML =
       `<p class="ops-state"><b>Day ${s.day}</b>・${fmtClock(s.minute)}・<span class="phase-chip ph-${s.phase}">${PHASE_LABELS[s.phase]}</span>・園內 ${s.guestsInPark} 人</p>` +
       (warn ? `<p class="ops-warn" role="alert">⚠ ${esc(warn)}</p>` : '') +
+      fameOps(rp, s.phase) +
       `<h3>${settled ? '本日（已結算）' : '今日'}收支</h3>` +
       `<table class="ops-table"><tbody>` +
       row('入園人數', `${g.admissions} 人${g.rejected ? `（未入園 ${g.rejected} 人）` : ''}`) +
@@ -288,7 +317,7 @@ export class OpsPanel {
       row('今日離園', `${sat.leaves.left} 人${sat.leaves.early ? `（提早離園 ${sat.leaves.early}）` : ''}${sat.leaves.abnormal ? `・異常清除 ${sat.leaves.abnormal}` : ''}`) +
       row('主要不滿', complaintText(sat.complaints)) +
       `</tbody></table>` +
-      `<p class="ops-note">評價＝今日正常離園遊客的平均最終滿意度（異常清除不計入）；目前不影響入園人數</p>` +
+      `<p class="ops-note">評價＝今日正常離園遊客的平均最終滿意度（異常清除不計入）；結算時以評價更新園區聲望，聲望決定之後的潛在客源</p>` +
       `<h3>園區清潔</h3>` +
       `<table class="ops-table clean-table"><tbody>` +
       row('園區清潔度', cleanHtml(c.score)) +
@@ -402,10 +431,12 @@ export class OpsPanel {
           line('營業收入', delta(r.operatingRevenue, prev.operatingRevenue, m)) +
           line('營業利潤', delta(r.operatingProfit, prev.operatingProfit, m)) +
           line('餐飲收入', delta(r.foodRevenue, prev.foodRevenue, m)) +
-          line('完成搭乘', delta(r.ridesCompleted, prev.ridesCompleted, plain))
+          line('完成搭乘', delta(r.ridesCompleted, prev.ridesCompleted, plain)) +
+          (r.demand && prev.demand ? line('潛在客源', delta(r.demand.potential, prev.demand.potential, plain)) : '')
         : `<tr><td colspan="2" class="ops-note">${hist[0].day === r.day && r.day > 1 ? '前一日資料已超出保留範圍' : '首日，沒有前一日資料'}</td></tr>`) +
       `</tbody></table>` +
       `</div>` +
+      fameSection(r, hist) +
       cleaningSection(r) +
       upkeepSection(r) +
       `<h3>設施表現與排行 <small>（依淨額排序）</small></h3>` +
@@ -611,4 +642,155 @@ function trendChart(hist: readonly DayReport[], selected: number): string {
   svg += `</svg>`;
   const legend = `<div class="trend-legend"><span><i class="lg-bar"></i>營業收入</span><span><i class="lg-line"></i>營業利潤</span></div>`;
   return `<div class="trend-wrap">${legend}${svg}</div>`;
+}
+
+// —————————————————— M08-A：園區聲望與客源 ——————————————————
+
+const fmtRep = (v: number) => (Math.round(v * 10) / 10).toFixed(1);
+const fmtDelta = (v: number) => {
+  const r = Math.round(v * 100) / 100;
+  return r > 0 ? `▲ ${r.toFixed(2)}` : r < 0 ? `▼ ${Math.abs(r).toFixed(2)}` : '＝ 0.00';
+};
+
+/** 等級徽章與名稱 */
+function levelHtml(level: number, name: string): string {
+  return `<span class="fame-lv" data-lv="${level}">Lv.${level}</span> <b>${esc(name)}</b>`;
+}
+
+/** 聲望量條：目前聲望與各等級門檻刻度（不只靠顏色：附數值與文字） */
+function fameMeter(value: number, p: LevelProgress): string {
+  const ticks = PARK_LEVELS.slice(1)
+    .map((l) => `<span class="fame-tick${l.level <= p.level ? ' done' : ''}" style="left:${l.threshold}%" title="Lv.${l.level} ${esc(l.name)}：聲望 ${l.threshold}"></span>`)
+    .join('');
+  const label = p.next ? `聲望 ${fmtRep(value)}／100，距離 Lv.${p.next.level} ${p.next.name}（${p.next.threshold}）還差 ${fmtRep(p.remaining)}` : `聲望 ${fmtRep(value)}／100，已達最高等級`;
+  return `<div class="fame-meter" role="img" aria-label="${label}"><i style="width:${Math.max(0, Math.min(100, value))}%"></i>${ticks}</div>`;
+}
+
+/** 未入園原因（入園檢查拒絕＋人數上限＋道路未連接） */
+function turnAwayText(d: DemandReport, reasons: Readonly<Record<RejectReason, number>>): string {
+  const parts: string[] = [];
+  for (const k of Object.keys(REJECT_LABELS) as RejectReason[]) if (reasons[k]) parts.push(`${REJECT_LABELS[k]} ${reasons[k]}`);
+  if (d.capacity) parts.push(`人數上限 ${d.capacity}`);
+  if (d.unreachable) parts.push(`道路未連接設施 ${d.unreachable}`);
+  return parts.length ? parts.join('・') : '無';
+}
+
+/** 營運分頁：園區聲望、等級、吸引力、客源與近 7 日聲望 */
+function fameOps(rp: OpsReputation, phase: ParkPhase): string {
+  const p = rp.progress;
+  const d = rp.demand;
+  const row = (k: string, v: string, cls = '') => `<tr class="${cls}"><th scope="row">${k}</th><td>${v}</td></tr>`;
+  const turned = d.potential - d.admitted;
+  const full = rp.inPark >= d.maxGuests && (phase === 'open' || phase === 'closing');
+  const today = phase === 'settlement' ? '本日' : '今日';
+  return (
+    `<h3>園區聲望</h3>` +
+    `<div class="fame-card">` +
+    `<div class="fame-head">${levelHtml(p.level, p.name)}<span class="fame-val">聲望 <b>${fmtRep(rp.value)}</b>／100</span></div>` +
+    fameMeter(rp.value, p) +
+    `<p class="fame-next">${
+      p.next
+        ? `下一級 ${levelHtml(p.next.level, p.next.name)}：聲望 ${p.next.threshold}・還差 <b>${fmtRep(p.remaining)}</b>（進度 ${Math.round(p.progress * 100)}%）`
+        : '已解鎖最高等級'
+    }${p.currentLevel < p.level ? `<br><small>目前聲望對應 Lv.${p.currentLevel}；已解鎖的等級不會收回，但客源依目前聲望計算</small>` : ''}</p>` +
+    `</div>` +
+    `<table class="ops-table fame-table"><tbody>` +
+    row('遊客吸引力', `×${rp.attraction.value.toFixed(2)}${rp.attraction.fixed ? `（${today}・開園時確定）` : '（預估・開園時依聲望確定）'}`) +
+    row('生成嘗試', `每 ${d.interval.toFixed(2)} 秒 1 位潛在遊客`) +
+    row(`${today}潛在客源`, `${d.potential} 人`) +
+    row(`${today}實際入園`, `${d.admitted} 人`) +
+    row('未入園', turned ? `${turned} 人：${turnAwayText(d, rp.rejectReasons)}` : '0 人', turned ? 'neg' : '') +
+    row('園內人數', `${rp.inPark}／${d.maxGuests} 人${full ? '・已滿' : ''}`, full ? 'neg' : '') +
+    `</tbody></table>` +
+    (d.capacity > 0 || full
+      ? `<p class="ops-warn fame-cap" role="status">⚠ 園區容量不足：同時在園上限 ${d.maxGuests} 人${d.capacity ? `，${today}已有 ${d.capacity} 位潛在遊客因人數上限無法入園` : '，新的潛在遊客暫時無法入園'}（目前版本上限固定）</p>`
+      : '') +
+    `<h3>近 ${Math.min(7, rp.history.length) || 7} 日聲望</h3>` +
+    fameTrend(rp.history.slice(-7)) +
+    `<p class="ops-note">每日結算：新聲望＝舊聲望＋(當日評價−舊聲望)×25%×樣本權重（10 位以上離園遊客為 100%，沒有評價時不變）。吸引力＝0.5＋聲望÷100，只影響潛在客源，不直接增加資金。</p>`
+  );
+}
+
+/** 近 7 日聲望折線（單一數列：不需圖例）；含等級門檻參考線 */
+function fameTrend(hist: readonly ReputationDay[]): string {
+  if (hist.length === 0) return `<p class="ops-empty">尚無聲望紀錄：完成第一次結算後顯示</p>`;
+  const W = 520;
+  const H = 150;
+  const padL = 40;
+  const padR = 12;
+  const padT = 12;
+  const padB = 24;
+  const vals = hist.flatMap((h) => [h.before, h.after]);
+  let lo = Math.max(0, Math.floor((Math.min(...vals) - 4) / 5) * 5);
+  let hi = Math.min(100, Math.ceil((Math.max(...vals) + 4) / 5) * 5);
+  if (hi - lo < 10) {
+    lo = Math.max(0, lo - 5);
+    hi = Math.min(100, hi + 5);
+  }
+  const y = (v: number) => padT + ((hi - v) / (hi - lo)) * (H - padT - padB);
+  const slot = (W - padL - padR) / hist.length;
+  const cx = (i: number) => padL + slot * (i + 0.5);
+  let svg = `<svg class="trend fame-trend" viewBox="0 0 ${W} ${H}" role="img" aria-label="近 ${hist.length} 日聲望：${hist
+    .map((h) => `Day ${h.day} ${fmtRep(h.after)}（${fmtDelta(h.delta)}）`)
+    .join('；')}">`;
+  for (const v of [lo, hi]) {
+    svg += `<line class="grid" x1="${padL}" x2="${W - padR}" y1="${y(v).toFixed(1)}" y2="${y(v).toFixed(1)}"/>`;
+    svg += `<text class="ax" x="${padL - 6}" y="${(y(v) + 4).toFixed(1)}" text-anchor="end">${v}</text>`;
+  }
+  for (const l of PARK_LEVELS.slice(1)) {
+    if (l.threshold <= lo || l.threshold >= hi) continue;
+    svg += `<line class="lv-line" x1="${padL}" x2="${W - padR}" y1="${y(l.threshold).toFixed(1)}" y2="${y(l.threshold).toFixed(1)}"/>`;
+    svg += `<text class="ax lv-ax" x="${W - padR}" y="${(y(l.threshold) - 4).toFixed(1)}" text-anchor="end">Lv.${l.level}（${l.threshold}）</text>`;
+  }
+  hist.forEach((h, i) => {
+    svg += `<rect class="hit" x="${(cx(i) - slot / 2).toFixed(1)}" y="${padT}" width="${slot.toFixed(1)}" height="${H - padT - padB}"><title>Day ${h.day}：聲望 ${fmtRep(h.after)}（${fmtDelta(h.delta)}）・評價 ${h.rating === null ? '無' : Math.round(h.rating)}</title></rect>`;
+    svg += `<text class="ax" x="${cx(i).toFixed(1)}" y="${H - 7}" text-anchor="middle">D${h.day}</text>`;
+  });
+  if (hist.length > 1) svg += `<polyline class="fline" points="${hist.map((h, i) => `${cx(i).toFixed(1)},${y(h.after).toFixed(1)}`).join(' ')}"/>`;
+  hist.forEach((h, i) => {
+    svg += `<circle class="fdot" cx="${cx(i).toFixed(1)}" cy="${y(h.after).toFixed(1)}" r="4.5"><title>Day ${h.day}：聲望 ${fmtRep(h.after)}（${fmtDelta(h.delta)}）</title></circle>`;
+  });
+  const lastI = hist.length - 1;
+  const last = hist[lastI]!;
+  svg += `<text class="ax fval" x="${cx(lastI).toFixed(1)}" y="${(y(last.after) - 9).toFixed(1)}" text-anchor="middle">${fmtRep(last.after)}</text>`;
+  svg += `</svg>`;
+  return `<div class="trend-wrap">${svg}</div>`;
+}
+
+/** 每日報表：聲望與客源 */
+function fameSection(r: DayReport, hist: readonly DayReport[]): string {
+  const line = (k: string, v: string, cls = '') => `<tr class="${cls}"><th scope="row">${k}</th><td>${v}</td></tr>`;
+  const rp = r.reputation;
+  const d = r.demand;
+  if (!rp || !d) return `<h3>聲望與客源</h3><p class="ops-empty">此日為舊版本存檔的報表，沒有聲望與客源資料</p>`;
+  const lvl = PARK_LEVELS[rp.maxLevel - 1]!;
+  const repHist = hist.filter((h) => h.reputation && h.day <= r.day).map((h) => h.reputation!).slice(-7);
+  return (
+    `<h3>聲望與客源</h3>` +
+    (rp.unlocked.length
+      ? `<p class="fame-up" role="status">🎉 園區升級：${rp.unlocked.map((n) => levelHtml(n, PARK_LEVELS[n - 1]!.name)).join('、')}</p>`
+      : '') +
+    `<div class="rep-grid">` +
+    `<table class="ops-table"><tbody>` +
+    line('當日評價', rp.rating === null ? '無有效評價（聲望不變）' : `${Math.round(rp.rating)}／100（${rp.samples} 人・權重 ${Math.round(rp.weight * 100)}%）`) +
+    line('聲望', `${fmtRep(rp.before)} → <b>${fmtRep(rp.after)}</b>`) +
+    line('聲望變動', `<span class="delta ${rp.delta > 0.005 ? 'up' : rp.delta < -0.005 ? 'down' : ''}">${fmtDelta(rp.delta)}</span>`) +
+    line('園區等級', levelHtml(rp.maxLevel, lvl.name)) +
+    `</tbody></table>` +
+    `<table class="ops-table"><tbody>` +
+    line('遊客吸引力', `×${d.attraction.toFixed(2)}（每 ${d.interval.toFixed(2)} 秒）`) +
+    line('潛在客源', `${d.potential} 人`) +
+    line('實際入園', `${d.admitted} 人`) +
+    line('未入園', `${d.potential - d.admitted} 人`, d.potential > d.admitted ? 'neg' : '') +
+    `</tbody></table>` +
+    `<table class="ops-table"><tbody>` +
+    line('門票／設施／預算', `${r.rejectReasons['ticket-price']}／${r.rejectReasons['ride-price']}／${r.rejectReasons['no-money']} 人`) +
+    line('沒有可遊玩設施', `${r.rejectReasons['no-ride']} 人`) +
+    line('人數上限', `${d.capacity} 人`, d.capacity ? 'neg' : '') +
+    line('道路未連接', `${d.unreachable} 人`) +
+    `</tbody></table>` +
+    `</div>` +
+    (d.capacity ? `<p class="ops-warn fame-cap">⚠ 園區容量不足：同時在園上限 ${d.maxGuests} 人，${d.capacity} 位潛在遊客無法入園</p>` : '') +
+    (repHist.length ? `<h3>近 ${repHist.length} 日聲望</h3>` + fameTrend(repHist) : '')
+  );
 }

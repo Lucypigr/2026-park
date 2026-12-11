@@ -2,6 +2,13 @@ import * as THREE from 'three';
 import { CameraRig, deg } from '../camera/CameraRig';
 import { GUEST_STATE_LABELS } from '../guests/Guest';
 import { DEFAULT_GUEST_CONFIG } from '../guests/guestConfig';
+
+/**
+ * M08-A 效能基準專用：只有以 VITE_BENCH_GUESTS 建置的獨立測試版（tests/bench-guests.mjs）會提高同時在園上限。
+ * 正式建置沒有此變數，維持 DEFAULT_GUEST_CONFIG（50 人）。
+ */
+const BENCH_GUESTS = Number(import.meta.env.VITE_BENCH_GUESTS ?? 0);
+const GUEST_CONFIG = BENCH_GUESTS > 0 ? { ...DEFAULT_GUEST_CONFIG, maxGuests: BENCH_GUESTS } : DEFAULT_GUEST_CONFIG;
 import { GuestManager } from '../guests/GuestManager';
 import { BuildController } from '../build/BuildController';
 import { ParkBuildings } from '../build/ParkBuildings';
@@ -24,6 +31,7 @@ import { SERVICE_STATUS_LABELS } from '../services/serviceConfig';
 import { ECONOMY, type Speed } from '../economy/economyConfig';
 import { Finance } from '../economy/Finance';
 import { GameClock, ParkOps } from '../economy/ParkOps';
+import { levelDef } from '../economy/reputation';
 import { acceptShare } from '../economy/pricing';
 import { OpsPanel, type OpsSource } from '../ui/OpsPanel';
 import { applyPark } from '../save/parkSave';
@@ -83,7 +91,7 @@ export class Game implements SaveHost {
 
   constructor(private readonly container: HTMLElement) {
     this.park = createInitialPark();
-    this.world = new ParkWorld(this.park, DEFAULT_GUEST_CONFIG.maxGuests, STAFF_RULES.maxStaff);
+    this.world = new ParkWorld(this.park, GUEST_CONFIG.maxGuests, STAFF_RULES.maxStaff);
     this.render = new RenderSystem(container, this.world.extent + 1);
     this.render.scene.add(this.world.root);
 
@@ -133,7 +141,7 @@ export class Game implements SaveHost {
     this.build = new BuildController(this.buildings);
     this.buildUi = new BuildUi(this.hud, this.build, this.buildings, this.network, () => this.state.money);
     // —— 遊客（沿用同一份道路資料尋路） ——
-    this.guests = new GuestManager(this.buildings, this.network, this.park.entrance, DEFAULT_GUEST_CONFIG, (Date.now() & 0x7fffffff) || 1);
+    this.guests = new GuestManager(this.buildings, this.network, this.park.entrance, GUEST_CONFIG, (Date.now() & 0x7fffffff) || 1);
     this.ridePoses = new RidePoses(map, this.guests.rides, this.guests.services);
     this.ops = new ParkOps(this.clock, this.state, this.finance, this.guests);
     this.opsPanel = new OpsPanel(this.hud.root, this.opsSource());
@@ -633,6 +641,9 @@ export class Game implements SaveHost {
     if (o.phase === 'open') {
       const warn = this.noRideWarning();
       if (warn) return { text: `⚠ ${warn}`, tone: 'warn' };
+      if (o.speed !== 0 && this.guests.count >= this.guests.config.maxGuests) {
+        return { text: `園區已滿（${this.guests.config.maxGuests} 人上限）：新的潛在遊客暫時無法入園，詳見「營運」`, tone: 'info' };
+      }
       return { text: o.speed === 0 ? '已暫停：可建造與調整價格（營業中進度未存檔）' : '營業中・進度於結算後自動存檔・點選遊客或設施查看資訊', tone: 'ok' };
     }
     if (o.phase === 'closing') return { text: '18:00 閉園清場：停止入園與新的搭乘，遊客陸續離園（結算後自動存檔）', tone: 'info' };
@@ -650,7 +661,12 @@ export class Game implements SaveHost {
       if (phase === 'closing') this.build.announce('18:00 閉園：停止入園，遊客完成搭乘後離園', 'info');
       else if (phase === 'settlement') {
         const r = this.ops.lastReport;
-        if (r) this.build.announce(`Day ${r.day} 結算完成：營業利潤 ${r.operatingProfit < 0 ? '−' : '+'}${fmtMoney(Math.abs(r.operatingProfit))}`, r.operatingProfit < 0 ? 'info' : 'ok');
+        const up = r?.reputation?.unlocked ?? [];
+        if (r && up.length) {
+          // M08-A：園區升級通知（同時解鎖多級時顯示最高一級）
+          const lv = up[up.length - 1]!;
+          this.build.announce(`🎉 園區升級為 Lv.${lv} ${levelDef(lv).name}！聲望 ${r.reputation!.after.toFixed(1)}`, 'ok');
+        } else if (r) this.build.announce(`Day ${r.day} 結算完成：營業利潤 ${r.operatingProfit < 0 ? '−' : '+'}${fmtMoney(Math.abs(r.operatingProfit))}${r.reputation ? `・聲望 ${r.reputation.delta >= 0 ? '+' : '−'}${Math.abs(r.reputation.delta).toFixed(1)}` : ''}`, r.operatingProfit < 0 ? 'info' : 'ok');
         this.opsPanel.show('report', r?.day ?? null);
         // 結算後自動存檔（不會重複結算：存檔記錄已結算的營業日）
         this.saves.checkpoint('settlement');
@@ -669,6 +685,8 @@ export class Game implements SaveHost {
   private updateClock(): void {
     const o = this.ops;
     this.hud.setClock({ day: o.day, minute: o.minute, phase: o.phase, speed: o.speed, profit: o.today.operatingProfit });
+    const p = o.reputation.progress();
+    this.hud.setReputation({ value: o.reputation.value, level: p.level, name: p.name });
   }
 
   private opsSource(): OpsSource {
@@ -704,7 +722,8 @@ export class Game implements SaveHost {
       warning: () => (ops().phase === 'settlement' ? null : this.noRideWarning()),
       cleaning: () => {
         const d = this.guests.cleanlinessDetail();
-        const staff = [...this.guests.staff.all];
+        // 清潔人員（維修技師另列於「設施維修」）
+        const staff = [...this.guests.staff.all].filter((s) => s.kind === 'janitor');
         return {
           score: d.score,
           parts: { litter: d.litter, bins: d.bins, restrooms: d.restrooms },
@@ -742,6 +761,15 @@ export class Game implements SaveHost {
           today: ops().upkeepToday,
         };
       },
+      reputation: () => ({
+        value: ops().reputation.value,
+        progress: ops().reputation.progress(),
+        attraction: ops().attractionToday,
+        demand: ops().demandToday,
+        rejectReasons: ops().rejectReasonsToday,
+        history: ops().reputation.history.slice(-7),
+        inPark: this.guests.count,
+      }),
       records: () => this.finance.entries,
       facilityName: (id) => {
         const p = this.buildings.get(id);

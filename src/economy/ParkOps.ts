@@ -389,6 +389,12 @@ export class ParkOps {
     };
   }
 
+  /** M08-A：今日拒絕入園原因（結算畫面時為剛結算的那一天） */
+  get rejectReasonsToday(): Readonly<Record<RejectReason, number>> {
+    if (this.phase === 'settlement' && this.lastReport) return this.lastReport.rejectReasons;
+    return this.rejectReasons;
+  }
+
   /** 今日入園人數與拒絕入園人數 */
   get todayGuests(): { admissions: number; rejected: number; ridesCompleted: number } {
     return { admissions: this.admissions, rejected: this.rejected, ridesCompleted: this.ridesCompleted };
@@ -452,6 +458,11 @@ export class ParkOps {
     const r = this.guests.rides.get(id);
     const s = this.rideStats.get(id) ?? (r ? this.emptyStats(id, r.placement.def.id, r.placement.def.name) : null);
     return s ? toRideReport(s) : null;
+  }
+
+  /** 通知監聽者重新整理（測試注入資料後使用；不改變任何狀態） */
+  notify(): void {
+    this.emit();
   }
 
   subscribe(fn: () => void): () => void {

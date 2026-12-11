@@ -328,6 +328,27 @@ function boot(): void {
         recent: game.finance.entries.slice(-20),
       }),
       panel: () => ({ open: game.opsPanel.isOpen, tab: game.opsPanel.activeTab }),
+      /** M08-A：聲望、等級進度、吸引力、今日客源與聲望歷史 */
+      reputation: () => ({
+        value: game.ops.reputation.value,
+        maxLevel: game.ops.reputation.maxLevel,
+        lastDay: game.ops.reputation.lastDay,
+        progress: game.ops.reputation.progress(),
+        attraction: game.ops.attractionToday,
+        interval: game.guests.spawnInterval,
+        demand: game.ops.demandToday,
+        history: game.ops.reputation.history,
+        spawnAttempts: game.guests.stats.spawnAttempts,
+        maxGuests: game.guests.config.maxGuests,
+      }),
+      /** 測試注入聲望（只在準備中；保留最後更新日，之後的結算照常更新一次） */
+      setReputation: (value: number, maxLevel?: number) => {
+        if (game.ops.phase !== 'preparing') return false;
+        const r = game.ops.reputation;
+        r.restore({ value, maxLevel: maxLevel ?? r.maxLevel, lastDay: r.lastDay, history: [...r.history] });
+        game.ops.notify();
+        return true;
+      },
     },
   };
 }

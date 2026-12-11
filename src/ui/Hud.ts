@@ -68,6 +68,9 @@ export class Hud {
   private readonly speedGroup: HTMLElement;
   private readonly speedBtns = new Map<Speed, HTMLButtonElement>();
   private clockKey = '';
+  private repKey = '';
+  private readonly repEl: HTMLElement;
+  private readonly repLabel: HTMLElement;
   private readonly guestsEl: HTMLElement;
   private readonly statusEl: HTMLElement;
   /** 底部區域：情境列、建造清單與工具列（以 flex 排版避免重疊） */
@@ -103,6 +106,9 @@ export class Hud {
     this.dayLabel = this.dayEl.previousElementSibling as HTMLElement;
     this.guestsEl = stat('遊客');
     this.profitEl = stat('今日損益', 'stat-profit');
+    // M08-A：園區聲望與等級（標籤顯示已解鎖等級，數值為目前聲望）
+    this.repEl = stat('聲望 Lv.1', 'stat-rep');
+    this.repLabel = this.repEl.previousElementSibling as HTMLElement;
     this.statusEl = stat('狀態', 'stat-status');
 
     // —— 時間控制：準備中顯示「開始營業」；營業／清場顯示暫停與倍速；結算顯示「查看結算」 ——
@@ -148,6 +154,7 @@ export class Hud {
     this.gridBtn = btn(ICONS.grid, '格線', '顯示／隱藏建造格線', settings.value.showGrid);
     const resetBtn = btn(ICONS.reset, '重置視角', '回到預設視角');
     this.opsBtn = btn(ICONS.ops, '營運', '營運面板：門票、今日收支、財務紀錄與每日報表');
+    this.opsBtn.dataset.action = 'open-ops';
     this.opsBtn.classList.add('ops-btn');
     this.staffBtn = btn(ICONS.staff, '員工', '員工管理：聘僱、解僱與分配清潔人員');
     this.staffBtn.classList.add('staff-btn');
@@ -263,6 +270,20 @@ export class Hud {
     for (const [sp, b] of this.speedBtns) b.setAttribute('aria-pressed', String(sp === c.speed));
     this.root.dataset.phase = c.phase;
     this.root.classList.toggle('paused', c.speed === 0 && (c.phase === 'open' || c.phase === 'closing'));
+  }
+
+  /** M08-A：園區聲望（0–100）與已解鎖等級 */
+  setReputation(r: { value: number; level: number; name: string }): void {
+    const v = (Math.round(r.value * 10) / 10).toFixed(1);
+    const key = `${v}|${r.level}`;
+    if (key === this.repKey) return;
+    this.repKey = key;
+    this.repLabel.textContent = `聲望 Lv.${r.level}`;
+    this.repEl.textContent = v;
+    const box = this.repEl.parentElement!;
+    box.dataset.lv = String(r.level);
+    box.title = `園區等級 Lv.${r.level} ${r.name}・聲望 ${v}／100`;
+    box.setAttribute('aria-label', `園區等級 Lv.${r.level} ${r.name}，聲望 ${v}`);
   }
 
   /** 存檔狀態（工具列存檔按鈕的標記：未保存、失敗、衝突） */
