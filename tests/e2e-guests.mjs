@@ -171,6 +171,8 @@ if (only('desktop')) {
   check(`[${L}] 空園區不生成遊客`, (await count(page)) === 0 && (await G(page, () => window.__TPT__.guests.canSpawn())) === false);
 
   // 營業中建造園區後即時生成
+  // M03 單人遊客行為（參觀 2–4 個設施後各自離園等計時）以測試介面切換為全部單人重現；群組離園由 e2e-groups 驗證
+  check(`[${L}] 測試介面切換為全部單人生成（M03 遊客行為情境）`, await G(page, () => window.__TPT__.guests.setGroupMode('solo')));
   check(`[${L}] 建造測試園區`, await buildPark(page));
   const balA = await balance(page);
   const spawned = await page.waitForFunction(() => window.__TPT__.guests.count() >= 1, null, { timeout: 60000 }).then(() => true, () => false);

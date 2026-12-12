@@ -402,6 +402,7 @@ if (only('desktop')) {
     !!g1 && sumT((x) => x.guests) === r1.admissions && sumT((x) => x.rides) === r1.ridesCompleted && sumT((x) => x.left) === r1.guestsLeft && Math.abs(sumT((x) => x.ticket) - r1.ticketRevenue) < 0.01,
     JSON.stringify({ g1, adm: r1?.admissions, rides: r1?.ridesCompleted, left: r1?.guestsLeft }),
   );
+  check(`[${L}] 報表：有群組達成參觀目標後一起離園（${g1?.groupLeaves.goal} 組）、閉園時一起離園（${g1?.groupLeaves.closing} 組）`, !!g1 && g1.groupLeaves.goal > 0, JSON.stringify(g1?.groupLeaves));
   check(`[${L}] 報表：單人組數＝單人人數；各類型組數 ≤ 人數；閉園後全部離園`, !!g1 && g1.byType.solo.groups === g1.byType.solo.guests && TYPES.every((t) => g1.byType[t].groups <= g1.byType[t].guests) && (await G(page, () => window.__TPT__.guests.list().length)) === 0);
   await openOps(page, '每日報表');
   await scrollCard(page, '.ops-card .ops-report h3', '群組遊客');
