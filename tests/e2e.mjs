@@ -444,9 +444,10 @@ for (const [label, device, viewport] of [
     const g = window.__TPT__.game;
     const r = g.render.canvas.getBoundingClientRect();
     const out = [];
-    for (const [fx, fy] of [[0.3, 0.4], [0.7, 0.45], [0.5, 0.6], [0.35, 0.65], [0.65, 0.35]]) {
+    for (const [fx, fy] of [[0.3, 0.4], [0.7, 0.45], [0.5, 0.6], [0.35, 0.65], [0.65, 0.35], [0.5, 0.45], [0.45, 0.55]]) {
       const t = g.pick(g.rig.toNdc(w * fx, h * fy, r));
-      if (t) out.push([t.x, t.z]);
+      // M08-C：一般模式只能點選擁有土地上的地格（未擁有地格點擊不選取，另有測試）
+      if (t && g.park.map.isOwned(t.x, t.z)) out.push([t.x, t.z]);
     }
     return out;
   }, [vp.width, vp.height]);

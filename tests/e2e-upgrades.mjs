@@ -258,7 +258,7 @@ if (only('desktop')) {
   await sleep(1500);
   const saved = await G(page, () => window.__TPT__.save.read('main'));
   const sv = saved.file.park.rides.find((x) => x.id === carousel);
-  check(`[${L}] 自動存檔 v5：升級、擁有外觀、目前外觀與投資`, saved.file.version === 5 && sv.upgrades.speed === 2 && sv.upgrades.structure === 1 && sv.skin === 'steam' && sv.skins.join() === 'classic,seaside,steam' && sv.upgradeSpent === 4500 && sv.skinSpent === 780, JSON.stringify(sv).slice(0, 300));
+  check(`[${L}] 自動存檔 v6：升級、擁有外觀、目前外觀與投資`, saved.file.version === 6 && sv.upgrades.speed === 2 && sv.upgrades.structure === 1 && sv.skin === 'steam' && sv.skins.join() === 'classic,seaside,steam' && sv.upgradeSpent === 4500 && sv.skinSpent === 780, JSON.stringify(sv).slice(0, 300));
   const before = await G(page, () => window.__TPT__.rides.list().map((r) => [r.id, r.upgrades, r.skin, r.skins, r.duration, r.wear]));
   const mBefore = await money(page);
   await page.reload();
@@ -325,7 +325,7 @@ if (only('legacy')) {
   const rep = await G(page, () => window.__TPT__.ops.reputation());
   check(`[${L}] 遷移：聲望與歷史最高 Lv.2 保留`, Math.abs(rep.value - old.park.ops.reputation.value) < 1e-9 && rep.maxLevel === 2);
   const saved = await G(page, () => window.__TPT__.save.read('main'));
-  check(`[${L}] 匯入後主存檔為 v5`, saved.file.version === 5);
+  check(`[${L}] 匯入後主存檔為 v6`, saved.file.version === 6);
   // Lv.2：第 1 階可升級、第 2 階與蒸氣外觀需 Lv.3
   const id = rides[0].id;
   const info = await G(page, (id) => [window.__TPT__.rides.upgradeInfo(id, 'speed'), window.__TPT__.rides.skins(id)], id);

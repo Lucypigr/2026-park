@@ -522,17 +522,14 @@ body {
     padding: 0;
     height: 44px;
   }
+  /* M08-C：工具列多了「土地」，畫質群組改用圖示＋低／高，讓出按鈕寬度 */
   .quality-group {
     height: 44px;
-    padding: 0 6px;
+    padding: 0 4px;
+    gap: 3px;
   }
-  .quality-icon {
-    display: none;
-  }
-  .quality-title {
-    display: inline !important;
-    font-size: 12px;
-    color: var(--ink-soft);
+  .quality-group .seg-btn {
+    min-width: 30px;
   }
   .tile-info {
     padding: 8px 12px;
@@ -3162,8 +3159,9 @@ body {
     padding: 6px 10px 8px;
   }
 }
-/* M08-C：工具列多了「土地」；中等桌面寬度時次要按鈕只顯示圖示，避免溢出 */
-@media (max-width: 1400px) {
+/* M08-C：工具列多了「土地」；中等桌面寬度時次要按鈕只顯示圖示，避免溢出
+   （≤900px 已全部只顯示圖示，手機留白由各自的規則決定，這裡不覆寫） */
+@media (max-width: 1400px) and (min-width: 901px) {
   .toolbar .compact-label .tool-label,
   .toolbar .quality-title {
     display: none;

@@ -264,7 +264,7 @@ if (only('desktop')) {
   await pickItem(page, 'ride', 'carousel');
   await hoverTile(31, 3);
   pv = await preview(page);
-  check(`[${L}] 超出土地範圍：紅色預覽`, pv?.ok === false && pv.reason.includes('超出'), pv?.reason);
+  check(`[${L}] 超出擁有土地：紅色預覽（尚未擁有此土地）`, pv?.ok === false && pv.reason.includes('尚未擁有'), pv?.reason);
   await page.mouse.click((await tileScreen(page, 31, 3)).x, (await tileScreen(page, 31, 3)).y);
   await sleep(100);
   check(`[${L}] 超出範圍點擊不建造`, (await countOf(page, 'carousel')) === 1 && (await money(page)) === money1);
