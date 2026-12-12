@@ -6,6 +6,7 @@ import {
   type ComplaintStat,
   type DayReport,
   type DemandReport,
+  type ProfileReport,
   type ParkPhase,
   type ParkRating,
   type RideReport,
@@ -14,6 +15,7 @@ import {
 } from '../economy/ParkOps';
 import { PARK_LEVELS, type LevelProgress, type ReputationDay } from '../economy/reputation';
 import type { RejectReason } from '../guests/GuestManager';
+import { GUEST_PROFILES, PROFILE_KEYS, type ProfileKey } from '../guests/guestProfiles';
 import { el, fmtSigned } from './Hud';
 import { PriceStepper } from './PriceStepper';
 
@@ -41,6 +43,8 @@ export interface OpsSource {
   upkeep(): OpsUpkeep;
   /** M08-A：園區聲望、等級、吸引力與客源 */
   reputation(): OpsReputation;
+  /** M09-B：遊客類型與暈眩 */
+  profiles(): OpsProfiles;
   /** 沒有可遊玩設施等提醒（無則 null） */
   warning(): string | null;
   records(): readonly FinanceRecord[];
@@ -88,6 +92,16 @@ export interface OpsReputation {
   readonly inPark: number;
 }
 
+/** M09-B：營運面板的遊客類型與暈眩（inPark／sick／resting 為目前在園；today 為今日累計） */
+export interface OpsProfiles {
+  readonly keys: readonly ProfileKey[];
+  readonly labels: readonly string[];
+  readonly inPark: Readonly<Record<ProfileKey, number>>;
+  readonly sick: number;
+  readonly resting: number;
+  readonly today: ProfileReport;
+}
+
 export type OpsTab = 'ops' | 'records' | 'report';
 
 /** 拒絕入園與無法入園的原因（顯示順序） */
@@ -96,6 +110,7 @@ const REJECT_LABELS: Record<RejectReason, string> = {
   'ride-price': '設施票價太貴',
   'no-money': '預算不足',
   'no-ride': '沒有可遊玩設施',
+  intensity: '沒有符合刺激度接受範圍的設施',
 };
 
 const TABS: [OpsTab, string][] = [
@@ -272,7 +287,8 @@ export class OpsPanel {
     const uk = [u.rides.map((x) => [x.id, Math.round(x.durability), x.conditionKey, x.work]), u.mechanics, u.working, u.pending, u.today.maints, u.today.repairs, u.today.breakdowns, Math.round(u.today.downtime)];
     const rp = s.reputation();
     const rk = [rp.value, rp.progress.level, rp.attraction, rp.demand, rp.rejectReasons, rp.history.length, rp.inPark];
-    const key = JSON.stringify([s.phase, s.day, fmtClock(s.minute), s.money, s.guestsInPark, t, g, warn, sat.rating, avg, sat.leaves, sat.complaints.map((x) => [x.reason, x.guests]), ck, uk, rk]);
+    const pf = s.profiles();
+    const key = JSON.stringify([s.phase, s.day, fmtClock(s.minute), s.money, s.guestsInPark, t, g, warn, sat.rating, avg, sat.leaves, sat.complaints.map((x) => [x.reason, x.guests]), ck, uk, rk, pf]);
     if (key === this.dynKey) return;
     this.dynKey = key;
     const row = (k: string, v: string, cls = '') => `<tr class="${cls}"><th scope="row">${k}</th><td>${v}</td></tr>`;
@@ -322,6 +338,7 @@ export class OpsPanel {
       row('主要不滿', complaintText(sat.complaints)) +
       `</tbody></table>` +
       `<p class="ops-note">評價＝今日正常離園遊客的平均最終滿意度（異常清除不計入）；結算時以評價更新園區聲望，聲望決定之後的潛在客源</p>` +
+      profileOps(pf, settled) +
       `<h3>園區清潔</h3>` +
       `<table class="ops-table clean-table"><tbody>` +
       row('園區清潔度', cleanHtml(c.score)) +
@@ -446,6 +463,7 @@ export class OpsPanel {
       `</tbody></table>` +
       `</div>` +
       fameSection(r, hist) +
+      profileSection(r) +
       cleaningSection(r) +
       upkeepSection(r) +
       `<h3>設施表現與排行 <small>（依淨額排序）</small></h3>` +
@@ -795,11 +813,65 @@ function fameSection(r: DayReport, hist: readonly DayReport[]): string {
     `<table class="ops-table"><tbody>` +
     line('門票／設施／預算', `${r.rejectReasons['ticket-price']}／${r.rejectReasons['ride-price']}／${r.rejectReasons['no-money']} 人`) +
     line('沒有可遊玩設施', `${r.rejectReasons['no-ride']} 人`) +
+    line('刺激度不合', r.profiles ? `${r.rejectReasons.intensity} 人` : '無資料') +
     line('人數上限', `${d.capacity} 人`, d.capacity ? 'neg' : '') +
     line('道路未連接', `${d.unreachable} 人`) +
     `</tbody></table>` +
     `</div>` +
     (d.capacity ? `<p class="ops-warn fame-cap">⚠ 園區容量不足：同時在園上限 ${d.maxGuests} 人，${d.capacity} 位潛在遊客無法入園</p>` : '') +
     (repHist.length ? `<h3>近 ${repHist.length} 日聲望</h3>` + fameTrend(repHist) : '')
+  );
+}
+
+/** M09-B：營運分頁的遊客類型與暈眩（區分目前在園與今日累計） */
+function profileOps(p: OpsProfiles, settled: boolean): string {
+  const today = settled ? '本日' : '今日';
+  const t = p.today;
+  const cells = (f: (k: ProfileKey) => string) => p.keys.map((k) => `<td>${f(k)}</td>`).join('');
+  const row = (k: string, v: string, cls = '') => `<tr class="${cls}"><th scope="row">${k}</th><td>${v}</td></tr>`;
+  return (
+    `<h3>遊客類型與暈眩</h3>` +
+    `<table class="ops-table pf-table"><thead><tr><th scope="col"><span class="sr-only">項目</span></th>${p.labels
+      .map((l, i) => `<th scope="col"><span class="pf-dot pf-${p.keys[i]}" aria-hidden="true"></span>${l}</th>`)
+      .join('')}</tr></thead><tbody>` +
+    `<tr data-row="in-park"><th scope="row">目前在園</th>${cells((k) => `${p.inPark[k]}`)}</tr>` +
+    `<tr data-row="admitted"><th scope="row">${today}入園（累計）</th>${cells((k) => `${t.admitted[k]}`)}</tr>` +
+    `<tr data-row="rides"><th scope="row">${today}搭乘（累計）</th>${cells((k) => `${t.rides[k]}`)}</tr>` +
+    `</tbody></table>` +
+    `<table class="ops-table pf-sum"><tbody>` +
+    row(`刺激度不合未入園（${today}）`, `${t.rejectedIntensity} 人`, t.rejectedIntensity ? 'neg' : '') +
+    row(`因暈眩前往休息（${today}）`, `${t.nauseaRest} 人`) +
+    row(`嚴重暈眩提前離園（${today}）`, `${t.nauseaLeave} 人`, t.nauseaLeave ? 'neg' : '') +
+    row('目前明顯不適（在園）', `${p.sick} 人${p.resting ? `・長椅休息中 ${p.resting}` : ''}`, p.sick ? 'neg' : '') +
+    `</tbody></table>` +
+    `<p class="ops-note">「目前」為即時在園人數；「${today}」為開園以來累計。刺激度不是越高越好：刺激型偏好海盜船等高刺激設施，休閒型只接受刺激度 55 以下；暈眩值越高越不舒服，長椅可加快恢復。</p>`
+  );
+}
+
+/** M09-B：每日報表的遊客類型與暈眩（舊版本存檔的報表顯示「無資料」，不以 0 代替） */
+function profileSection(r: DayReport): string {
+  const p = r.profiles;
+  if (!p) return `<h3>遊客類型與暈眩</h3><p class="ops-empty">此日為舊版本存檔的報表，沒有遊客類型與暈眩資料（無資料）</p>`;
+  const line = (k: string, v: string, cls = '') => `<tr class="${cls}"><th scope="row">${k}</th><td>${v}</td></tr>`;
+  const keys = PROFILE_KEYS;
+  const per = (k: ProfileKey) => (p.admitted[k] ? (p.rides[k] / p.admitted[k]).toFixed(1) : '—');
+  return (
+    `<h3>遊客類型與暈眩</h3>` +
+    `<div class="rep-grid">` +
+    `<table class="ops-table pf-table"><thead><tr><th scope="col"><span class="sr-only">項目</span></th>${keys
+      .map((k) => `<th scope="col"><span class="pf-dot pf-${k}" aria-hidden="true"></span>${GUEST_PROFILES[k].label}</th>`)
+      .join('')}</tr></thead><tbody>` +
+    `<tr><th scope="row">入園</th>${keys.map((k) => `<td>${p.admitted[k]}</td>`).join('')}</tr>` +
+    `<tr><th scope="row">完成搭乘</th>${keys.map((k) => `<td>${p.rides[k]}</td>`).join('')}</tr>` +
+    `<tr><th scope="row">人均搭乘</th>${keys.map((k) => `<td>${per(k)}</td>`).join('')}</tr>` +
+    `</tbody></table>` +
+    `<table class="ops-table"><tbody>` +
+    line('刺激度不合未入園', `${p.rejectedIntensity} 人`, p.rejectedIntensity ? 'neg' : '') +
+    line('因暈眩前往休息', `${p.nauseaRest} 人`) +
+    line('嚴重暈眩提前離園', `${p.nauseaLeave} 人`, p.nauseaLeave ? 'neg' : '') +
+    line('最高暈眩 ≥ 60', `${p.highNausea} 人`) +
+    line('平均最高暈眩值', p.peakNauseaAvg === null ? '無資料' : p.peakNauseaAvg.toFixed(1)) +
+    `</tbody></table>` +
+    `</div>`
   );
 }

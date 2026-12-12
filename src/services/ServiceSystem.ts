@@ -24,6 +24,8 @@ export interface ServiceHost {
   served(g: Guest, s: Service, price: number, cost: number, cleanBefore: number): void;
   /** 遊客交回道路系統；outTile 為入口道路格索引（-1＝道路已不存在，受困等待） */
   released(g: Guest, s: Service, reason: ServiceRelease, outTile: number): void;
+  /** M09-B：開始使用時決定本次使用秒數（長椅暈眩休息延長）；回傳 ≤ 0 使用設施預設秒數 */
+  useDuration?(g: Guest, s: Service): number;
 }
 
 /** 單一服務設施的營運資料（每座設施獨立） */
@@ -386,6 +388,7 @@ export class ServiceSystem {
         if (this.walk(g, dt)) {
           g.svcPhase = 'using';
           g.svcTime = 0;
+          g.svcDuration = this.host.useDuration?.(g, s) ?? -1;
           g.moving = false;
           g.inside = LAYOUTS[s.placement.def.id].inside;
         }
@@ -393,7 +396,7 @@ export class ServiceSystem {
         g.svcTime += dt;
         g.moving = false;
         // 浮點累加誤差容許值：避免 N 步的累加略小於整數秒而多等一步
-        if (g.svcTime >= s.spec.duration - 1e-9) {
+        if (g.svcTime >= (g.svcDuration > 0 ? g.svcDuration : s.spec.duration) - 1e-9) {
           s.slots[i] = null;
           this.complete(s, g);
         }
@@ -450,6 +453,7 @@ export class ServiceSystem {
     g.svcSlot = -1;
     g.svcPrice = -1;
     g.svcTime = 0;
+    g.svcDuration = -1;
     g.inside = false;
   }
 

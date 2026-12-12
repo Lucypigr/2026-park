@@ -28,6 +28,7 @@ import { StaffPanel, type StaffPanelSource } from '../ui/StaffPanel';
 import { STAFF_KINDS, STAFF_RULES, STAFF_STATE_LABELS, TASK_LABELS } from '../staff/staffConfig';
 import type { Staff } from '../staff/StaffSystem';
 import { NEED_KEYS, NEED_LABELS } from '../guests/needsConfig';
+import { GUEST_PROFILES, NAUSEA_LEVEL_LABELS, nauseaLevel, PROFILE_KEYS } from '../guests/guestProfiles';
 import { SERVICE_STATUS_LABELS } from '../services/serviceConfig';
 import { ECONOMY, type Speed } from '../economy/economyConfig';
 import { Finance } from '../economy/Finance';
@@ -40,6 +41,8 @@ import type { ParkSave } from '../save/saveFormat';
 import { SaveFlow, type SaveHost } from './SaveFlow';
 
 /** 搭乘中遊客顯示的設施階段 */
+/** M09-B：遊樂設施體驗相關的想法（遊客面板「最近體驗」） */
+const EXPERIENCE_THOUGHT = /^(fit:|ride:|want-more|worth|not-worth|too-intense:)/;
 const GUEST_RIDE_PHASE: Partial<Record<string, string>> = { boarding: '等待開動', running: '運轉中', unloading: '下乘中' };
 import { Hud } from '../ui/Hud';
 import { ParkWorld } from '../world/ParkWorld';
@@ -538,6 +541,21 @@ export class Game implements SaveHost {
       needs: NEED_KEYS.map((k) => ({ key: k, label: NEED_LABELS[k], value: g.needs[k] })),
       satisfaction: g.satisfaction,
       thoughts: [...g.thoughts].reverse().map((t) => ({ text: t.text, tone: t.tone })),
+      profile: {
+        key: g.traits.profile,
+        label: GUEST_PROFILES[g.traits.profile].label,
+        ideal: g.traits.idealIntensity,
+        max: g.traits.maxIntensity,
+        tolerance: g.traits.nauseaTolerance,
+      },
+      nausea: g.nausea,
+      nauseaKey: nauseaLevel(g.nausea),
+      nauseaLabel: NAUSEA_LEVEL_LABELS[nauseaLevel(g.nausea)],
+      reason: g.choiceReason,
+      experience: (() => {
+        for (let i = g.thoughts.length - 1; i >= 0; i--) if (EXPERIENCE_THOUGHT.test(g.thoughts[i].key)) return { text: g.thoughts[i].text, tone: g.thoughts[i].tone };
+        return null;
+      })(),
     };
   }
 
@@ -1032,6 +1050,17 @@ export class Game implements SaveHost {
         history: ops().reputation.history.slice(-7),
         inPark: this.guests.count,
       }),
+      profiles: () => {
+        const inPark = { casual: 0, balanced: 0, thrill: 0 };
+        let sick = 0;
+        let resting = 0;
+        for (const g of this.guests.all) {
+          inPark[g.traits.profile]++;
+          if (g.nausea >= this.guests.nauseaRules.strongAt) sick++;
+          if (g.restFrom >= 0 && g.svcPhase === 'using') resting++;
+        }
+        return { keys: PROFILE_KEYS, labels: PROFILE_KEYS.map((k) => GUEST_PROFILES[k].label), inPark, sick, resting, today: ops().profilesToday };
+      },
       records: () => this.finance.entries,
       facilityName: (id) => {
         const p = this.buildings.get(id);

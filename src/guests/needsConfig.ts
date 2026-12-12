@@ -31,7 +31,9 @@ export type MoodReason =
   | 'clean'
   | 'litter'
   | 'bin-full'
-  | 'dirty-restroom';
+  | 'dirty-restroom'
+  // M09-B：暈眩
+  | 'nausea';
 
 export const MOOD_REASON_LABELS: Record<MoodReason, string> = {
   ride: '遊樂設施',
@@ -49,6 +51,7 @@ export const MOOD_REASON_LABELS: Record<MoodReason, string> = {
   litter: '地上垃圾多',
   'bin-full': '垃圾桶滿了',
   'dirty-restroom': '廁所太髒',
+  nausea: '頭暈不適',
 };
 
 export interface NeedsConfig {

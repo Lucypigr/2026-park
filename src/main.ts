@@ -9,7 +9,7 @@ import { WebGLUnavailableError } from './render/RenderSystem';
 import { showFatalError } from './ui/Hud';
 import type { RideSkin, UpgradeTrack } from './rides/rideUpgrades';
 import { capturePark } from './save/parkSave';
-import { validateSave, type ParkSave } from './save/saveFormat';
+import { SAVE_VERSION, validateSave, type ParkSave } from './save/saveFormat';
 
 declare global {
   interface Window {
@@ -114,7 +114,22 @@ function boot(): void {
           inside: g.inside,
           servicesUsed: g.servicesUsed,
           thoughts: g.thoughts.map((t) => t.text),
+          // M09-B
+          profile: g.traits.profile,
+          traits: { ...g.traits },
+          nausea: g.nausea,
+          peakNausea: g.peakNausea,
+          choiceReason: g.choiceReason,
+          earlyLeave: g.earlyLeave,
         })),
+      /** M09-B：設定遊客暈眩值（測試用；只改數值，行為依正常決策時機反應） */
+      setNausea: (id: number, value: number) => {
+        const g = game.guests.get(id);
+        if (!g || !Number.isFinite(value)) return false;
+        g.nausea = Math.min(100, Math.max(0, value));
+        g.peakNausea = Math.max(g.peakNausea, g.nausea);
+        return true;
+      },
       /** 設定遊客需求（測試用：例如讓遊客飢餓） */
       setNeeds: (id: number, needs: Partial<Record<'hunger' | 'hydration' | 'bladder' | 'energy', number>>) => {
         const g = game.guests.get(id);
@@ -367,6 +382,8 @@ function boot(): void {
       }),
       panel: () => ({ open: game.opsPanel.isOpen, tab: game.opsPanel.activeTab }),
       /** M08-A：聲望、等級進度、吸引力、今日客源與聲望歷史 */
+      /** M09-B：今日遊客類型與暈眩統計（結算畫面時為剛結算的那一天） */
+      profiles: () => game.ops.profilesToday,
       reputation: () => ({
         value: game.ops.reputation.value,
         maxLevel: game.ops.reputation.maxLevel,
@@ -434,7 +451,7 @@ function boot(): void {
         const park = capturePark(game) as ParkSave & Record<string, unknown>;
         const delta = money - park.money;
         const next = { ...park, startingMoney: park.startingMoney + delta, money, ops: { ...park.ops, startMoney: park.ops.startMoney + delta } };
-        const file = validateSave({ format: 'tiny-park-tycoon-save', version: 6, gameVersion: 'test', savedAt: new Date().toISOString(), revision: 1, saveId: 'test', park: next }, { map: game.park.map, entrance: game.park.entrance });
+        const file = validateSave({ format: 'tiny-park-tycoon-save', version: SAVE_VERSION, gameVersion: 'test', savedAt: new Date().toISOString(), revision: 1, saveId: 'test', park: next }, { map: game.park.map, entrance: game.park.entrance });
         game.loadPark(file.park);
         game.saves.changed();
         return true;

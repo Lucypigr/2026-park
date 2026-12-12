@@ -4,6 +4,7 @@ import type { ChunkStatus, LandOwnership } from '../map/land';
 import { ECONOMY, minutesPerSecond, type EconomyConfig, type Speed } from './economyConfig';
 import { summarize, type Finance, type FinanceClock, type KindTotals } from './Finance';
 import { MOOD_REASON_LABELS, type MoodReason } from '../guests/needsConfig';
+import { NAUSEA_RULES, type ProfileKey } from '../guests/guestProfiles';
 import type { ServiceKind } from '../services/serviceConfig';
 import { levelDef, Reputation, type ReputationDay, type ReputationSnapshot } from './reputation';
 import {
@@ -192,7 +193,29 @@ export interface DayReport {
   // —— M08-A：聲望與客源（v3 以前的舊報表沒有資料，為 null） ——
   readonly reputation: ReputationDay | null;
   readonly demand: DemandReport | null;
+  // —— M09-B：遊客類型與暈眩（v6 以前的舊報表沒有資料，為 null，介面顯示「無資料」） ——
+  readonly profiles: ProfileReport | null;
 }
+
+/** M09-B：每日遊客類型與暈眩統計 */
+export interface ProfileReport {
+  /** 各類型入園人數（合計＝admissions） */
+  readonly admitted: Readonly<Record<ProfileKey, number>>;
+  /** 各類型完成搭乘次數（合計＝ridesCompleted） */
+  readonly rides: Readonly<Record<ProfileKey, number>>;
+  /** 因沒有符合刺激度接受範圍的設施而拒絕入園（＝rejectReasons.intensity） */
+  readonly rejectedIntensity: number;
+  /** 因暈眩前往休息的遊客數（每人只計一次） */
+  readonly nauseaRest: number;
+  /** 因嚴重暈眩提前離園的人數（包含在 earlyLeaves 內） */
+  readonly nauseaLeave: number;
+  /** 當日離開園區的遊客中，最高暈眩值達明顯不適（≥ 60）的人數與最高暈眩值平均（沒有離園遊客為 null） */
+  readonly highNausea: number;
+  readonly peakNauseaAvg: number | null;
+}
+
+const zeroByProfile = (): Record<ProfileKey, number> => ({ casual: 0, balanced: 0, thrill: 0 });
+const zeroProfileStats = () => ({ admitted: zeroByProfile(), rides: zeroByProfile(), nauseaRest: 0, nauseaLeave: 0, highNausea: 0, peakSum: 0, peakN: 0 });
 
 /**
  * M08-A：每日客源。潛在客源＝生成嘗試次數（依吸引力倍率）；
@@ -233,7 +256,7 @@ const zeroCleaning = () => ({ litterGenerated: 0, litterBinned: 0, litterDropped
 
 export const loadOf = (s: { riders: number; seats: number; runs: number }): number | null => (s.runs > 0 && s.seats > 0 ? s.riders / s.seats : null);
 
-const zeroReasons = (): Record<RejectReason, number> => ({ 'no-ride': 0, 'no-money': 0, 'ticket-price': 0, 'ride-price': 0 });
+const zeroReasons = (): Record<RejectReason, number> => ({ 'no-ride': 0, 'no-money': 0, 'ticket-price': 0, 'ride-price': 0, intensity: 0 });
 
 /**
  * 每日營運循環（不依賴 Three.js）：
@@ -263,6 +286,8 @@ export class ParkOps {
   private serviceStats = new Map<number, { id: number; defId: string; name: string; kind: ServiceKind; uses: number; revenue: number; cost: number }>();
   private guestsLeft = 0;
   private earlyLeaves = 0;
+  /** M09-B：今日遊客類型與暈眩統計 */
+  private profileStats = zeroProfileStats();
   private abnormalLeaves = 0;
   private satisfactionSum = 0;
   private lost = new Map<MoodReason, { points: number; guests: number }>();
@@ -416,6 +441,25 @@ export class ParkOps {
   get rejectReasonsToday(): Readonly<Record<RejectReason, number>> {
     if (this.phase === 'settlement' && this.lastReport) return this.lastReport.rejectReasons;
     return this.rejectReasons;
+  }
+
+  /** M09-B：今日遊客類型與暈眩統計（結算畫面時為剛結算的那一天） */
+  get profilesToday(): ProfileReport {
+    if (this.phase === 'settlement' && this.lastReport?.profiles) return this.lastReport.profiles;
+    return this.profileReport();
+  }
+
+  private profileReport(): ProfileReport {
+    const p = this.profileStats;
+    return {
+      admitted: { ...p.admitted },
+      rides: { ...p.rides },
+      rejectedIntensity: this.rejectReasons.intensity,
+      nauseaRest: p.nauseaRest,
+      nauseaLeave: p.nauseaLeave,
+      highNausea: p.highNausea,
+      peakNauseaAvg: p.peakN > 0 ? p.peakSum / p.peakN : null,
+    };
   }
 
   /** 今日入園人數與拒絕入園人數 */
@@ -805,6 +849,7 @@ export class ParkOps {
     this.serviceStats = new Map();
     this.guestsLeft = 0;
     this.earlyLeaves = 0;
+    this.profileStats = zeroProfileStats();
     this.abnormalLeaves = 0;
     this.satisfactionSum = 0;
     this.lost = new Map();
@@ -961,6 +1006,7 @@ export class ParkOps {
       upkeep,
       reputation,
       demand,
+      profiles: this.profileReport(),
     };
     this.reports.push(report);
     while (this.reports.length > this.config.historyDays) this.reports.shift();
@@ -977,6 +1023,7 @@ export class ParkOps {
     this.serviceStats = new Map();
     this.guestsLeft = 0;
     this.earlyLeaves = 0;
+    this.profileStats = zeroProfileStats();
     this.abnormalLeaves = 0;
     this.satisfactionSum = 0;
     this.lost = new Map();
@@ -992,6 +1039,13 @@ export class ParkOps {
     switch (e.type) {
       case 'admit':
         this.admissions++;
+        this.profileStats.admitted[e.guest.traits.profile]++;
+        break;
+      case 'nausea-rest':
+        this.profileStats.nauseaRest++;
+        break;
+      case 'early-leave':
+        if (e.reason === 'nausea') this.profileStats.nauseaLeave++;
         break;
       case 'reject':
         this.rejected++;
@@ -1003,6 +1057,7 @@ export class ParkOps {
         break;
       case 'ride-end':
         this.ridesCompleted++;
+        this.profileStats.rides[e.guest.traits.profile]++;
         break;
       case 'fare': {
         const s = this.statsFor(e.placement.id, e.placement.def.id, e.placement.def.name);
@@ -1025,6 +1080,11 @@ export class ParkOps {
       case 'despawn': {
         // 正常離園計入評價；異常清除另計，不重複計入離園統計
         const g = e.guest;
+        // M09-B：離開園區（含異常清除）的遊客最高暈眩值
+        const ps = this.profileStats;
+        ps.peakSum += g.peakNausea;
+        ps.peakN++;
+        if (g.peakNausea >= NAUSEA_RULES.strongAt) ps.highNausea++;
         if (e.reason === 'left') {
           this.guestsLeft++;
           this.satisfactionSum += g.satisfaction;

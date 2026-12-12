@@ -10,7 +10,8 @@ import { GuestManager, type GuestEvent } from '../../src/guests/GuestManager.ts'
 import { DEFAULT_GUEST_CONFIG } from '../../src/guests/guestConfig.ts';
 import type { Guest } from '../../src/guests/Guest.ts';
 import { DEFAULT_NEEDS_CONFIG, NEED_KEYS, type NeedKey, type NeedsConfig } from '../../src/guests/needsConfig.ts';
-import { DEFAULT_RIDE_RULES } from '../../src/rides/rideConfig.ts';
+import { DEFAULT_RIDE_RULES, RIDE_SPECS } from '../../src/rides/rideConfig.ts';
+import { fitAdjustment, intensityFit } from '../../src/guests/guestProfiles.ts';
 import { SERVICE_SPECS } from '../../src/services/serviceConfig.ts';
 import { Finance, FINANCE_KINDS, summarize } from '../../src/economy/Finance.ts';
 import { GameClock, ParkOps, ratingOf, type DayReport } from '../../src/economy/ParkOps.ts';
@@ -538,16 +539,17 @@ test('清理：停止營運、道路斷開、拆除、閉園清場取消排隊�
 
 // ═══════════ C. 滿意度、景觀、評價 ═══════════
 
-test('滿意度：完成搭乘 +8、服務 +5；滿意度過低提早離園（計入提早離園，不重複扣分）', () => {
+test('滿意度：完成搭乘 +8（M09-B 另加刺激度適配 +3／0／−3）、服務 +5；滿意度過低提早離園（計入提早離園，不重複扣分）', () => {
   // 關閉需求衰減與景觀，滿意度只受搭乘／服務影響
   const w = park({ services: ['burger'], needs: { decay: { hunger: 0, hydration: 0, bladder: 0, energy: 0 }, sceneryPerTree: 0 } });
   w.onAdmit((g) => {
     if (g.id % 2) g.needs.hunger = 30;
   });
   const last = new Map<number, number>();
-  const deltas: { type: string; d: number; prev: number }[] = [];
+  const deltas: { type: string; d: number; prev: number; fit: number }[] = [];
   w.m.subscribe((e) => {
-    if (e.type === 'ride-end' || e.type === 'service') deltas.push({ type: e.type, d: e.guest.satisfaction - last.get(e.guest.id)!, prev: last.get(e.guest.id)! });
+    const fit = e.type === 'ride-end' ? fitAdjustment(intensityFit(RIDE_SPECS[e.placement.def.id].ratings.intensity, e.guest.traits.idealIntensity)) : 0;
+    if (e.type === 'ride-end' || e.type === 'service') deltas.push({ type: e.type, d: e.guest.satisfaction - last.get(e.guest.id)!, prev: last.get(e.guest.id)!, fit });
   });
   w.ops.open();
   run(w, 120, () => {
@@ -556,7 +558,9 @@ test('滿意度：完成搭乘 +8、服務 +5；滿意度過低提早離園（�
   const rides = deltas.filter((x) => x.type === 'ride-end');
   const svc = deltas.filter((x) => x.type === 'service');
   assert.ok(rides.length > 5 && svc.length > 2, `${rides.length} rides, ${svc.length} services`);
-  for (const x of rides) assert.ok(Math.abs(x.d - Math.min(8, 100 - x.prev)) < 1e-9, `ride +8 (${x.d})`);
+  for (const x of rides) assert.ok(Math.abs(x.d - Math.max(-x.prev, Math.min(8 + x.fit, 100 - x.prev))) < 1e-9, `ride +8${x.fit ? `${x.fit > 0 ? '+' : ''}${x.fit}` : ''} (${x.d})`);
+  // 三種適配結果都實際出現（刺激型搭旋轉木馬 −3、休閒型搭摩天輪 +3）
+  assert.ok(rides.some((x) => x.fit > 0) && rides.some((x) => x.fit === 0 || x.fit < 0));
   for (const x of svc) assert.ok(Math.abs(x.d - Math.min(5, 100 - x.prev)) < 1e-9, `service +5 (${x.d})`);
 
   // 提早離園

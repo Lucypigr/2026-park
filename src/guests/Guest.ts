@@ -1,5 +1,6 @@
 import type { TileCoord } from '../map/GridMap';
 import type { GuestMood, NeedKey, Thought } from './needsConfig';
+import type { GuestTraits } from './guestProfiles';
 
 /**
  * 遊客行為狀態（有限狀態機）：
@@ -164,6 +165,23 @@ export interface Guest {
   litter: number;
   /** 找不到垃圾桶時，再走幾格道路後留在地上（0＝尚未決定） */
   litterDrop: number;
+  // —— M09-B：個性、偏好與暈眩（當日執行期資料，不存檔） ——
+  /** 個性與個人特徵：入園前決定，本次入園期間不變 */
+  readonly traits: GuestTraits;
+  /** 暈眩值 0–100（越高越不舒服） */
+  nausea: number;
+  /** 本次入園的最高暈眩值（統計） */
+  peakNausea: number;
+  /** 目前目的地的主要選擇理由（遊客面板顯示；null＝沒有目的地） */
+  choiceReason: string | null;
+  /** 已因暈眩前往休息（每位遊客只計入統計一次） */
+  nauseaRested: boolean;
+  /** 嚴重不適但長椅暫時全滿的連續次數 */
+  restMisses: number;
+  /** 坐上長椅時的暈眩值（休息後的想法用；-1＝不是因暈眩休息） */
+  restFrom: number;
+  /** 本次服務使用秒數（長椅暈眩休息時延長；-1＝使用設施預設秒數） */
+  svcDuration: number;
 }
 
 export const tileIndex = (width: number, x: number, z: number) => z * width + x;

@@ -45,6 +45,15 @@ export interface GuestInfo {
   readonly satisfaction: number;
   /** M06：近期想法（新到舊） */
   readonly thoughts: readonly { readonly text: string; readonly tone: 'good' | 'bad' | 'info' }[];
+  /** M09-B：個性與個人特徵（本次入園不變） */
+  readonly profile: { readonly key: string; readonly label: string; readonly ideal: number; readonly max: number; readonly tolerance: number };
+  /** M09-B：暈眩值（0–100，越高越不舒服）與舒適狀態 */
+  readonly nausea: number;
+  readonly nauseaKey: string;
+  readonly nauseaLabel: string;
+  /** M09-B：目前目的地的主要選擇理由與最近的設施體驗想法 */
+  readonly reason: string | null;
+  readonly experience: { readonly text: string; readonly tone: 'good' | 'bad' | 'info' } | null;
 }
 
 /** M06：選取商店／廁所／長椅時顯示的營運資料 */
@@ -715,16 +724,53 @@ export class BuildUi {
   private renderGuest(g: GuestInfo): void {
     this.context.dataset.mode = 'guest';
     this.ctxTitle.textContent = `遊客 #${g.id}`;
-    this.meta([g.state, `已參觀 ${g.visited}／${g.goal}`, `已搭乘 ${g.ridesTaken} 次`, `剩餘 ${fmtMoney(g.money)}`]);
+    this.meta([g.profile.label, g.state, `已參觀 ${g.visited}／${g.goal}`, `已搭乘 ${g.ridesTaken} 次`, `剩餘 ${fmtMoney(g.money)}`]);
+    const chip = this.ctxMeta.firstElementChild;
+    chip?.classList.add('profile-chip', `pf-${g.profile.key}`);
+    chip?.setAttribute('aria-label', `遊客類型：${g.profile.label}`);
     const tone = (v: number) => (v < 20 ? 'warn' : v < 40 ? 'low' : undefined);
     this.detail([
       ...g.needs.map((n): [string, string, string | undefined, number] => [n.label, String(Math.round(n.value)), tone(n.value), n.value]),
       ['滿意度', String(Math.round(g.satisfaction)), g.satisfaction < 25 ? 'warn' : g.satisfaction >= 70 ? 'ok' : undefined, g.satisfaction],
+      // M09-B：暈眩值越高越不舒服（獨立配色，不使用需求量條「越高越好」的語意）
+      ['暈眩值', String(Math.round(g.nausea)), `naus nl-${g.nauseaKey}`, g.nausea],
     ]);
-    this.thoughts(g.thoughts.slice(0, isCompact() ? 2 : 3));
-    const where = g.ride ?? `目標：${g.target}`;
+    this.guestPane(g);
+    this.thoughts(g.thoughts.slice(0, isCompact() ? 1 : 2));
+    const where = g.ride ?? `目標：${g.target}${g.reason ? `（${g.reason}）` : ''}`;
     this.status(`${where}${g.note ? `・${g.note}` : ''}`, g.note ? 'warn' : 'info');
     this.setActions([{ id: 'close-guest', label: '關閉', aria: '關閉遊客資訊', run: () => this.guestSrc?.clearSelection() }]);
+  }
+
+  /** M09-B：遊客偏好與暈眩摘要（內容不變時不重建 DOM） */
+  private guestPane(g: GuestInfo): void {
+    const n = Math.round(g.nausea);
+    const exp = g.experience;
+    const key = ['guest', g.id, g.profile.key, g.profile.ideal, g.profile.max, g.profile.tolerance, n, g.nauseaKey, exp?.text ?? ''].join('|');
+    this.pane(key, () => {
+      const box = el('div', 'guest-pref');
+      box.dataset.profile = g.profile.key;
+      box.dataset.nausea = String(n);
+      const facts = el('dl', 'gp-facts');
+      const fact = (k: string, v: string, name: string) => {
+        const d = el('div', 'gp-fact');
+        d.dataset.k = name;
+        d.append(el('dt', '', k), el('dd', '', v));
+        facts.append(d);
+      };
+      fact('理想刺激度', String(g.profile.ideal), 'ideal');
+      fact('可接受上限', String(g.profile.max), 'max');
+      fact('暈眩耐受度', String(g.profile.tolerance), 'tolerance');
+      const st = el('p', `gp-naus nl-${g.nauseaKey}`);
+      st.textContent = `舒適狀態：${g.nauseaLabel}（暈眩值越高越不舒服）`;
+      box.append(facts, st);
+      if (exp) {
+        const e = el('p', `gp-exp tone-${exp.tone}`);
+        e.textContent = `最近體驗：「${exp.text}」`;
+        box.append(e);
+      }
+      return [box];
+    });
   }
 
   private renderStaff(s: StaffInfo): void {

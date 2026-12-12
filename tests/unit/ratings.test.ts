@@ -201,36 +201,48 @@ test('已建設施：評分依類型；新建、移動、升級（三條路線�
     assert.deepEqual(ratingsOf(w, id), want);
 });
 
-test('評分不影響營運：把評分改成極端值，同一種子的一天營運、收費、維修與報表完全相同', () => {
+test('M09-B：評分只透過遊客偏好影響營運（刺激度超過上限拒絕入園、不收門票），不直接產生資金；還原後同一種子完全相同', () => {
   const run = () => {
     const w = world(7);
     const r1 = fullDay(w);
     w.ops.nextDay();
     const r2 = fullDay(w);
     const rides = [...w.guests.rides.all].map((r) => [r.id, r.served, r.revenue, r.runs, r.cost, r.durability, r.repairs, r.maints]);
-    assert.ok(rides.every((r) => (r[1] as number) > 0), '三座設施都有搭乘');
-    return JSON.stringify({ r1, r2, rides, money: w.state.money, finance: w.finance.lifetime });
+    // 資金只來自門票與票價（評分不直接產生收入）：設施收入＝各設施累計收入
+    for (const r of [r1, r2]) assert.equal(r.rideRevenue, r.rides.reduce((s, x) => s + x.revenue, 0));
+    for (const r of [r1, r2]) assert.equal(r.ticketRevenue, r.admissions * w.ops.ticketPrice);
+    return { r1, r2, rides, json: JSON.stringify({ r1, r2, rides, money: w.state.money, finance: w.finance.lifetime }) };
   };
   const baseline = run();
+  assert.ok(baseline.rides.every((r) => (r[1] as number) > 0), '三座設施都有搭乘');
+  assert.equal(baseline.r1.rejectReasons.intensity, 0, '設計值下所有類型都有可接受的設施');
   const saved = Object.fromEntries(Object.entries(RIDE_SPECS).map(([id, s]) => [id, s.ratings]));
   try {
+    // 全部設施刺激度 100：只有刺激型（上限 100）能入園；其他類型以「刺激度不合」拒絕，不收門票
     for (const s of Object.values(RIDE_SPECS)) (s as { ratings: RideRatings } & RideSpec).ratings = { excitement: 100, intensity: 100, nausea: 100 };
-    assert.equal(run(), baseline);
-    for (const s of Object.values(RIDE_SPECS)) (s as { ratings: RideRatings } & RideSpec).ratings = { excitement: 0, intensity: 0, nausea: 0 };
-    assert.equal(run(), baseline);
+    const hot = run();
+    assert.ok(hot.r1.rejectReasons.intensity > 0);
+    assert.equal(hot.r1.profiles!.admitted.casual + hot.r1.profiles!.admitted.balanced, 0);
+    assert.equal(hot.r1.profiles!.admitted.thrill, hot.r1.admissions);
+    assert.equal(hot.r1.ticketRevenue, hot.r1.admissions * 10, '拒絕入園不產生門票收入');
+    // 暈眩度 100：自然遊玩中出現明顯不適
+    assert.ok(hot.r1.profiles!.highNausea > 0);
   } finally {
     for (const [id, r] of Object.entries(saved)) (RIDE_SPECS[id] as { ratings: RideRatings }).ratings = r;
   }
   assert.deepEqual(RIDE_SPECS['pirate-ship'].ratings, EXPECT['pirate-ship']);
+  assert.equal(run().json, baseline.json, '還原評分後結果與原本完全相同（可重現）');
 });
 
-test('存檔：仍為 v6，不保存評分；讀檔與 M08-B 真實存檔遷移後評分正確，升級／外觀／土地／聲望保留', () => {
-  assert.equal(SAVE_VERSION, 6);
+test('存檔：M09-B 起為 v7（新增每日遊客類型統計），仍不保存評分；讀檔與 M08-B 真實存檔遷移後評分正確，升級／外觀／土地／聲望保留', () => {
+  assert.equal(SAVE_VERSION, 7);
   const w = world();
   assert.ok(w.guests.rides.setUpgrades(w.ids.pirate, { speed: 1, structure: 0, comfort: 1 }));
   fullDay(w);
   const raw = JSON.stringify(file(save(w)));
-  assert.ok(!/excitement|intensity|nausea|"ratings"/.test(raw), '存檔不含評分欄位');
+  assert.ok(!/"excitement"|"ratings"/.test(raw), '存檔不含評分欄位');
+  const parsed = JSON.parse(raw) as { park: { rides: Record<string, unknown>[]; placements: Record<string, unknown>[] } };
+  for (const r of [...parsed.park.rides, ...parsed.park.placements]) for (const k of ['ratings', 'excitement', 'intensity', 'nausea']) assert.ok(!(k in r), `設施資料不含 ${k}`);
   const w2 = world();
   applyPark(w2 as never, parseSave(raw, w2.env).park);
   for (const id of [w.ids.carousel, w.ids.ferris, w.ids.pirate]) assert.deepEqual(ratingsOf(w2, id), ratingsOf(w, id));

@@ -14,6 +14,7 @@ import { willingToPay } from '../economy/pricing';
 import {
   considerBelow,
   DEFAULT_NEEDS_CONFIG,
+  MOOD_REASON_LABELS,
   NEED_KEYS,
   NEED_LOW_THOUGHTS,
   NEED_MISSING_THOUGHTS,
@@ -27,6 +28,23 @@ import {
 import { ServiceSystem, type Service, type ServiceRelease } from '../services/ServiceSystem';
 import { DEFAULT_SERVICE_RULES, SERVICE_SPECS, type ServiceKind, type ServiceRules } from '../services/serviceConfig';
 import { CleaningSystem } from '../staff/CleaningSystem';
+import {
+  CHOICE_REASON_LABELS,
+  drawTraits,
+  FIT_RULES,
+  fitAdjustment,
+  intensityFit,
+  NAUSEA_RULES,
+  nauseaGain,
+  nauseaLevel,
+  PREFERENCE_RULES,
+  priceValue,
+  PROFILE_THOUGHTS,
+  scoreRide,
+  type GuestTraits,
+  type NauseaRules,
+  type PreferenceRules,
+} from './guestProfiles';
 import { StaffSystem } from '../staff/StaffSystem';
 import { CLEANING_RULES, STAFF_RULES, type CleaningRules, type StaffRules, type TaskKind } from '../staff/staffConfig';
 
@@ -40,7 +58,7 @@ export interface AdmissionRules {
 }
 
 /** 拒絕入園的原因 */
-export type RejectReason = 'no-ride' | 'no-money' | 'ticket-price' | 'ride-price';
+export type RejectReason = 'no-ride' | 'no-money' | 'ticket-price' | 'ride-price' | 'intensity';
 
 /** 遊客事件 */
 export type GuestEvent =
@@ -56,7 +74,10 @@ export type GuestEvent =
   | { type: 'ride-run'; placement: Placement; riders: number; capacity: number; cost: number }
   | { type: 'service'; guest: Guest; placement: Placement; kind: ServiceKind; price: number; cost: number }
   | { type: 'leave-service'; guest: Guest; placement: Placement; reason: ServiceRelease }
-  | { type: 'early-leave'; guest: Guest }
+  /** 提早離園：滿意度過低（mood）或 M09-B 嚴重暈眩且無法休息（nausea） */
+  | { type: 'early-leave'; guest: Guest; reason: EarlyLeaveReason }
+  /** M09-B：因暈眩（明顯不適以上）決定前往長椅休息（每位遊客只發出一次） */
+  | { type: 'nausea-rest'; guest: Guest }
   /** M07：垃圾產生（購買後）、投入垃圾桶、留在道路上 */
   | { type: 'litter'; guest: Guest; action: 'generate' | 'bin' | 'drop' }
   /** M07：員工完成一項清潔工作 */
@@ -68,6 +89,9 @@ export type GuestEvent =
 
 /** M08-A：潛在遊客無法入園（不屬於門票／設施價格等入園檢查的拒絕） */
 export type TurnAwayReason = 'capacity' | 'unreachable';
+
+/** M09-B：提早離園原因 */
+export type EarlyLeaveReason = 'mood' | 'nausea';
 
 export type DespawnReason = 'left' | 'timeout' | 'blocked' | 'evacuated';
 
@@ -106,13 +130,16 @@ export class GuestManager {
   private readonly listeners = new Set<(e: GuestEvent) => void>();
   private readonly countListeners = new Set<(count: number) => void>();
   private lastCount = 0;
-  readonly stats = { spawnAttempts: 0, capacityBlocked: 0, spawned: 0, left: 0, timedOut: 0, blocked: 0, evacuated: 0, rejected: 0, rechecks: 0, replans: 0, earlyLeft: 0 };
+  readonly stats = { spawnAttempts: 0, capacityBlocked: 0, spawned: 0, left: 0, timedOut: 0, blocked: 0, evacuated: 0, rejected: 0, rechecks: 0, replans: 0, earlyLeft: 0, nauseaRest: 0, nauseaLeft: 0 };
   /** 遊樂設施營運（排隊、登乘、運轉、下乘、收費） */
   readonly rides: RideSystem;
   /** 商店與服務設施營運（排隊、服務、交易） */
   readonly services: ServiceSystem;
   /** 需求與滿意度設定 */
   readonly needs: NeedsConfig;
+  /** M09-B：設施偏好與暈眩規則 */
+  readonly preference: PreferenceRules;
+  readonly nauseaRules: NauseaRules;
   /** 景觀：每格周圍的景觀樹數量（建造變更後重新計算，不逐影格檢查） */
   private scenery: Uint8Array = new Uint8Array(0);
   private sceneryDirty = true;
@@ -135,7 +162,11 @@ export class GuestManager {
     serviceRules: ServiceRules = DEFAULT_SERVICE_RULES,
     cleaningRules: CleaningRules = CLEANING_RULES,
     staffRules: StaffRules = STAFF_RULES,
+    preference: PreferenceRules = PREFERENCE_RULES,
+    nauseaRules: NauseaRules = NAUSEA_RULES,
   ) {
+    this.preference = preference;
+    this.nauseaRules = nauseaRules;
     this.buildings = buildings;
     this.graph = graph;
     this.entrance = entrance;
@@ -169,6 +200,7 @@ export class GuestManager {
         index: (x, z) => (pf.inBounds(x, z) ? pf.index(x, z) : -1),
         served: (g, sv, price, cost, clean) => this.onServed(g, sv, price, cost, clean),
         released: (g, sv, reason, tile) => this.onServiceRelease(g, sv, reason, tile),
+        useDuration: (g, sv) => this.restDuration(g, sv),
       },
       buildings.wallet,
       serviceRules,
@@ -497,6 +529,7 @@ export class GuestManager {
     let money = 0;
     let tolerance = Infinity;
     let ticket = 0;
+    let traits: GuestTraits;
     const adm = this.admission;
     if (adm) {
       // 入園檢查（依序）：有可抵達且開放的設施 → 錢夠且願意付門票 → 付門票後仍有負擔得起且願意搭乘的設施
@@ -504,12 +537,18 @@ export class GuestManager {
       if (open.length === 0) return this.reject('no-ride');
       money = rr.guestMoneyMin + Math.floor(this.rng() * (rr.guestMoneyMax - rr.guestMoneyMin + 1));
       tolerance = adm.toleranceMin + this.rng() * (adm.toleranceMax - adm.toleranceMin);
+      // M09-B：每位潛在遊客在入園檢查前決定個性與暈眩耐受度（固定種子亂數）
+      traits = drawTraits(this.rng(), this.rng());
       ticket = this.ticket;
       if (money < ticket) return this.reject('no-money');
       if (!willingToPay(ticket, adm.ticketReference, tolerance)) return this.reject('ticket-price');
       const left = money - ticket;
-      if (!open.some((r) => left >= r.price && willingToPay(r.price, r.spec.price, tolerance))) return this.reject('ride-price');
-    }
+      const affordable = open.filter((r) => left >= r.price && willingToPay(r.price, r.spec.price, tolerance));
+      if (affordable.length === 0) return this.reject('ride-price');
+      // M09-B：至少一座能負擔、可營運的設施在個人可接受刺激度上限內（不要求接近理想刺激度）
+      const tr = traits;
+      if (!affordable.some((r) => this.rides.ratings(r).intensity <= tr.maxIntensity)) return this.reject('intensity');
+    } else traits = drawTraits(this.rng(), this.rng());
     const lane = this.laneX(Math.floor(this.rng() * GATE_LANES.length));
     const outZ = this.entrance.z1 + 1 + GATE_OUTSIDE;
     const g: Guest = {
@@ -574,6 +613,14 @@ export class GuestManager {
       earlyLeave: false,
       litter: 0,
       litterDrop: 0,
+      traits,
+      nausea: 0,
+      peakNausea: 0,
+      choiceReason: null,
+      nauseaRested: false,
+      restMisses: 0,
+      restFrom: -1,
+      svcDuration: -1,
     };
     // 四種基本需求：入園時的個體差異（固定種子亂數）
     const nc = this.needs;
@@ -720,8 +767,12 @@ export class GuestManager {
    * 選擇下一個目的地（只在思考結束、離開設施等決策時機呼叫，不逐影格重新決策）：
    *  - 滿意度過低 → 提早離園。
    *  - 需求低於 considerBelow → 考量能恢復該需求的服務設施；低於 urgentBelow → 只在能恢復迫切需求的設施中選擇。
-   *  - 尚未達到參觀目標 → 可搭乘尚未搭過的遊樂設施。
-   *  - 權重考量需求迫切程度、道路距離、排隊情況；不可抵達、停止營運、排隊已滿、金錢不足或價格超出接受程度者排除。
+   *  - 遊樂設施分兩層（M09-B）：
+   *    1. 可行性篩選：開放／連通／未故障、有排隊空間、金錢與價格接受程度、可抵達、刺激度 ≤ 個人上限、
+   *       暈眩狀態（明顯不適避開暈眩度 > 30 的設施、嚴重不適不選新設施）、同一座設施不重複搭乘（M03）。
+   *    2. 偏好評分（guestProfiles.scoreRide）：樂趣度、刺激度適配、暈眩適配、價格價值、排隊、距離＋未體驗類型加分，
+   *       換算為選擇權重後與服務設施一起以固定種子加權抽選（相同權重依設施編號順序，結果可重現）。
+   *  - 暈眩明顯不適起考慮長椅；嚴重不適時長椅列為迫切（與飢餓等迫切需求同一優先層）；嚴重不適又沒有可用長椅 → 提早離園。
    *  - 沒有任何可行選項 → 返回入口離園（不反覆選擇相同的無效目標）。
    */
   private choose(g: Guest): void {
@@ -730,6 +781,8 @@ export class GuestManager {
       return;
     }
     const nc = this.needs;
+    const nr = this.nauseaRules;
+    const pr = this.preference;
     if (g.satisfaction < nc.earlyLeaveBelow) {
       this.leaveEarly(g);
       return;
@@ -747,58 +800,111 @@ export class GuestManager {
       if (g.needs[k] < considerBelow(nc, k)) low.add(k);
       if (g.needs[k] < urgentBelow(nc, k)) urgent.add(k);
     }
-    const options: { p: Placement; tile: TileCoord; dir: number; w: number; need: NeedKey | null; clean: number }[] = [];
+    // M09-B：暈眩狀態
+    const level = nauseaLevel(g.nausea, nr);
+    const wantRest = level === 'strong' || level === 'severe';
+    const options: { p: Placement; tile: TileCoord; dir: number; w: number; need: NeedKey | null; clean: number; rest: boolean; reason: string }[] = [];
     /** 偏低需求的設施存在但無法使用的原因（價格過高或忙碌） */
     const blocked = new Map<NeedKey, 'price' | 'busy'>();
     let ridePrice: Placement | null = null;
+    let tooIntense: Placement | null = null;
+    /** 想休息但長椅暫時無法使用（滿座、清潔、剛離開的冷卻） */
+    let benchBusy = false;
     for (const p of this.visitables()) {
       const sv = this.services.get(p.id);
+      const restSpot = wantRest && sv?.spec.kind === 'bench';
       const until = g.avoid.get(p.id);
       if (until !== undefined) {
         if (until > this.simTime) {
           if (sv && low.has(sv.spec.need) && !blocked.has(sv.spec.need)) blocked.set(sv.spec.need, 'busy');
+          if (restSpot) benchBusy = true;
           continue;
         }
         g.avoid.delete(p.id);
       }
-      let w: number;
+      let w = 0;
       let need: NeedKey | null = null;
       let crowd = 0;
+      let rideIn: { ride: Ride; typeRidden: number } | null = null;
+      let rest = false;
+      let reason = '';
       if (this.rides.isRide(p)) {
+        // 同一座設施不重複搭乘（M03）
         if (goalDone || g.visited.includes(p.id)) continue;
-        // 遊樂設施：開放、連通、有排隊空間、金錢足夠、價格可接受
+        // 第一層：可行性篩選（開放、連通、排隊空間、金錢、價格接受程度）
         const why = this.rides.unavailable(p.id, g);
         if (why) {
           if (why === 'too-expensive' || why === 'no-money') ridePrice ??= p;
           continue;
         }
         const r = this.rides.get(p.id)!;
-        crowd = r.queue.length / r.spec.queueMax;
-        w = this.config.rideWeight;
+        const rt = this.rides.ratings(r);
+        // 超過個人可接受刺激度上限：不適合（不是越刺激越好）
+        if (rt.intensity > g.traits.maxIntensity) {
+          tooIntense ??= p;
+          continue;
+        }
+        // 暈眩狀態：嚴重不適不選新設施；明顯不適避開暈眩度高的設施
+        if (level === 'severe') continue;
+        if (level === 'strong' && rt.nausea > nr.strongMaxRideNausea) continue;
+        rideIn = { ride: r, typeRidden: this.typeRidden(g, p.def.id) };
       } else if (sv) {
         need = sv.spec.need;
-        if (!low.has(need)) continue;
+        if (!low.has(need) && !restSpot) continue;
         const why = this.services.unavailable(p.id, g);
         if (why) {
           if (why === 'too-expensive' || why === 'no-money') {
             if (!blocked.has(need)) blocked.set(need, 'price');
-          } else if (why === 'full') blocked.set(need, 'busy');
+          } else if (why === 'full' || why === 'cleaning') {
+            if (low.has(need)) blocked.set(need, 'busy');
+            if (restSpot) benchBusy = true;
+          }
           continue;
         }
         crowd = sv.spec.queueMax > 0 ? sv.queue.length / sv.spec.queueMax : 0;
-        const th = considerBelow(nc, need);
-        w = nc.serviceWeight * (1 + (2 * (th - g.needs[need])) / th);
-        if (urgent.has(need)) w *= nc.urgentPriority;
+        if (low.has(need)) {
+          const th = considerBelow(nc, need);
+          w = nc.serviceWeight * (1 + (2 * (th - g.needs[need])) / th);
+          if (urgent.has(need)) w *= nc.urgentPriority;
+          reason = `${MOOD_REASON_LABELS[need]}`;
+        }
+        if (restSpot) {
+          // M09-B：暈眩休息（體力充足時也會找長椅）；權重隨暈眩值提高
+          const rw = nr.restWeight * (1 + (2 * (g.nausea - nr.strongAt)) / Math.max(1, 100 - nr.strongAt));
+          if (rw >= w) reason = '頭暈，想坐下休息';
+          w = Math.max(w, rw);
+          rest = true;
+        }
       } else {
         // 其他可參觀的設施（M03 參觀行為）
         if (goalDone || g.visited.includes(p.id)) continue;
         w = 1;
+        reason = '參觀';
       }
       const t = this.targetOf(p);
       if (!t || !this.pathfinder.canReach(from, t.tile)) continue;
       const dist = Math.abs(t.tile.x - from.x) + Math.abs(t.tile.z - from.z);
-      w = (w / (1 + dist / nc.distanceScale)) * (1 - 0.5 * Math.min(1, crowd));
-      options.push({ p, tile: t.tile, dir: t.dir, w, need, clean: sv && sv.spec.kind === 'restroom' ? sv.clean : 100 });
+      if (rideIn) {
+        // 第二層：偏好評分（距離與排隊已包含在分數內）
+        const r = rideIn.ride;
+        const sc = scoreRide(
+          { traits: g.traits, nausea: g.nausea },
+          {
+            ratings: this.rides.ratings(r),
+            price: r.price,
+            basePrice: r.spec.price,
+            waitSeconds: (r.queue.length / Math.max(1, r.spec.capacity)) * (r.spec.duration + this.rides.rules.boardWindow),
+            distance: dist,
+            typeRidden: rideIn.typeRidden,
+          },
+          pr,
+          nr,
+        );
+        w = this.config.rideWeight * sc.weight;
+        reason = CHOICE_REASON_LABELS[sc.reason];
+      } else w = (w / (1 + dist / nc.distanceScale)) * (1 - 0.5 * Math.min(1, crowd));
+      if (!(w > 0)) continue;
+      options.push({ p, tile: t.tile, dir: t.dir, w, need, clean: sv && sv.spec.kind === 'restroom' ? sv.clean : 100, rest, reason });
     }
     // M07：嚴重髒污的廁所：有其他乾淨且可抵達的廁所時大幅降低選擇機率（沒有其他廁所時仍可使用）
     const severe = this.cleaning.rules.restroomSevereBelow;
@@ -815,7 +921,24 @@ export class GuestManager {
     if (!goalDone && ridePrice && !options.some((o) => o.need === null)) {
       this.penalize(g, 'price', nc.pricePenalty, 'price:ride', `${ridePrice.def.name}太貴了`);
     }
-    const pressing = options.filter((o) => o.need !== null && urgent.has(o.need));
+    // M09-B：太刺激的設施只產生想法，不扣滿意度
+    if (tooIntense) this.think_(g, `too-intense:${tooIntense.id}`, PROFILE_THOUGHTS.tooIntense, 'info', 120);
+    if (level === 'severe' && !options.some((o) => o.rest)) {
+      // 嚴重不適：長椅暫時全滿就原地休息再找；沒有長椅、無法抵達或多次找不到 → 提早離園
+      if (benchBusy && g.restMisses < nr.restTries) {
+        g.restMisses++;
+        this.think_(g, 'need-rest', PROFILE_THOUGHTS.needRest, 'bad', 60);
+        this.setState(g, 'choosing');
+        g.duration = nr.restWait;
+        g.route = [];
+        g.routeIndex = 0;
+        g.choiceReason = '頭暈，原地休息';
+        return;
+      }
+      this.leaveEarly(g, 'nausea');
+      return;
+    }
+    const pressing = options.filter((o) => (o.need !== null && urgent.has(o.need)) || (o.rest && level === 'severe'));
     const pool = pressing.length ? pressing : options;
     if (pool.length === 0) {
       this.leave(g);
@@ -837,6 +960,15 @@ export class GuestManager {
       this.leave(g);
       return;
     }
+    g.choiceReason = pick.reason || null;
+    if (pick.rest) {
+      this.think_(g, 'need-rest', PROFILE_THOUGHTS.needRest, 'bad', 60);
+      if (!g.nauseaRested) {
+        g.nauseaRested = true;
+        this.stats.nauseaRest++;
+        this.emit({ type: 'nausea-rest', guest: g });
+      }
+    }
     this.setState(g, 'walking');
   }
 
@@ -852,6 +984,13 @@ export class GuestManager {
       return;
     }
     if (this.rides.isRide(p)) {
+      // M09-B：前往途中變成嚴重不適（或明顯不適而設施暈眩度 > 30）→ 不加入排隊，重新決策（休息／離園）
+      const lv = nauseaLevel(g.nausea, this.nauseaRules);
+      const ride = this.rides.get(p.id);
+      if (lv === 'severe' || (lv === 'strong' && !!ride && this.rides.ratings(ride).nausea > this.nauseaRules.strongMaxRideNausea)) {
+        this.think(g);
+        return;
+      }
       // 加入排隊；滿員、停止營運、未連通或金錢不足時重新選擇
       const why = this.rides.join(p.id, g);
       if (why) {
@@ -902,9 +1041,15 @@ export class GuestManager {
       g.ridesTaken++;
       // 搭乘完成：消耗少量體力、增加滿意度
       g.needs.energy = clamp100(g.needs.energy - this.needs.rideEnergyCost);
-      // M08-B：乘坐舒適升級在完成搭乘時一次加成（與基本搭乘加分合併，仍限制在 0–100）
-      this.adjust(g, this.needs.rideSatisfaction + comfortBonus(r.upgrades), 'ride');
-      this.think_(g, `ride:${r.id}`, `${r.placement.def.name}很好玩！`, 'good', 0);
+      // M09-B：個人偏好與暈眩（已付款且完成的搭乘才計算，每次搭乘一次）
+      const rt = this.rides.ratings(r);
+      const fit = intensityFit(rt.intensity, g.traits.idealIntensity);
+      const nr = this.nauseaRules;
+      g.nausea = clamp100(g.nausea + nauseaGain(rt.nausea, g.traits.nauseaTolerance, nr));
+      g.peakNausea = Math.max(g.peakNausea, g.nausea);
+      // M06 基礎 +8、M08-B 乘坐舒適升級、M09-B 刺激度適配（+3／0／−3）合併為一次調整，各自只計算一次
+      this.adjust(g, this.needs.rideSatisfaction + comfortBonus(r.upgrades) + fitAdjustment(fit), 'ride');
+      this.rideThoughts(g, r, fit, rt.intensity, rt.excitement);
       this.emit({ type: 'ride-end', guest: g, placement: r.placement });
     } else if (reason !== 'resume') {
       if (reason !== 'leave' && reason !== 'removed') g.avoid.set(r.id, this.simTime + this.rides.rules.avoidCooldown);
@@ -916,6 +1061,7 @@ export class GuestManager {
     g.exitFrom = r.id;
     g.targetId = null;
     g.targetTile = null;
+    g.choiceReason = null;
     g.route = [];
     g.routeIndex = 0;
     g.nextTile = -1;
@@ -932,9 +1078,50 @@ export class GuestManager {
     else this.think(g);
   }
 
+  /** M09-B：本次入園已搭乘過幾座同類型的設施（visited 中同一種設施定義） */
+  private typeRidden(g: Guest, defId: string): number {
+    let n = 0;
+    for (const id of g.visited) if (this.rides.get(id)?.placement.def.id === defId) n++;
+    return n;
+  }
+
+  /** M09-B：搭乘完成的想法（依實際體驗；只是想法，不另外扣滿意度） */
+  private rideThoughts(g: Guest, r: Ride, fit: number, intensity: number, excitement: number): void {
+    const name = r.placement.def.name;
+    if (fit >= FIT_RULES.goodAt) this.think_(g, `fit:${r.id}`, intensity >= 50 ? PROFILE_THOUGHTS.likeIntensity : PROFILE_THOUGHTS.fit, 'good', 0);
+    else if (fit < FIT_RULES.poorBelow && intensity < g.traits.idealIntensity) this.think_(g, 'want-more', PROFILE_THOUGHTS.wantMore, 'info', 90);
+    else this.think_(g, `ride:${r.id}`, `${name}很好玩！`, 'good', 0);
+    // 價格價值（以加入排隊時鎖定的票價為準；免費不評論）
+    const paid = g.queuePrice >= 0 ? g.queuePrice : r.price;
+    if (paid > 0) {
+      const v = priceValue((excitement + fit) / 2, paid, r.spec.price, this.preference);
+      if (v >= 80) this.think_(g, 'worth', PROFILE_THOUGHTS.worth, 'good', 90);
+      else if (v < 35) this.think_(g, 'not-worth', PROFILE_THOUGHTS.notWorth, 'bad', 90);
+    }
+    // 輕微不適：只顯示想法（明顯不適以上的扣分在每秒評估時處理，有冷卻）
+    const lv = nauseaLevel(g.nausea, this.nauseaRules);
+    if (lv === 'mild') this.think_(g, 'dizzy', PROFILE_THOUGHTS.dizzy, 'info', 60);
+  }
+
+  /** M09-B：長椅使用秒數。因暈眩（輕微不適以上）坐下時坐到暈眩值降到 restTarget，至少原本秒數、最多 restMax 秒 */
+  private restDuration(g: Guest, sv: Service): number {
+    const nr = this.nauseaRules;
+    g.restFrom = -1;
+    if (sv.spec.kind !== 'bench' || g.nausea < nr.mildAt) return -1;
+    g.restFrom = g.nausea;
+    const need = (g.nausea - nr.restTarget) / nr.benchRecover;
+    return Math.min(nr.restMax, Math.max(sv.spec.duration, need));
+  }
+
   /** 服務完成（已付款）：恢復需求、增加滿意度 */
   private onServed(g: Guest, sv: Service, price: number, cost: number, cleanBefore: number): void {
     const spec = sv.spec;
+    // M09-B：因暈眩休息後明顯舒緩
+    if (spec.kind === 'bench') {
+      if (g.restFrom >= 0 && g.restFrom - g.nausea >= this.nauseaRules.relievedDrop) this.think_(g, 'relieved', PROFILE_THOUGHTS.relieved, 'good', 0);
+      g.restFrom = -1;
+      g.restMisses = 0;
+    }
     g.needs[spec.need] = clamp100(g.needs[spec.need] + spec.restore);
     g.servicesUsed++;
     g.mood.lowSince[spec.need] = -1;
@@ -1010,6 +1197,7 @@ export class GuestManager {
     if (reason !== 'done') this.emit({ type: 'leave-service', guest: g, placement: sv.placement, reason });
     g.targetId = null;
     g.targetTile = null;
+    g.choiceReason = null;
     g.route = [];
     g.routeIndex = 0;
     g.nextTile = -1;
@@ -1029,13 +1217,16 @@ export class GuestManager {
     else this.think(g);
   }
 
-  /** 滿意度過低：提早離園 */
-  private leaveEarly(g: Guest): void {
+  /** 提早離園：滿意度過低，或 M09-B 嚴重暈眩且無法合理恢復 */
+  private leaveEarly(g: Guest, reason: 'mood' | 'nausea' = 'mood'): void {
     if (!g.earlyLeave) {
       g.earlyLeave = true;
       this.stats.earlyLeft++;
-      this.think_(g, 'early-leave', '不太開心，先回家了', 'bad', 0);
-      this.emit({ type: 'early-leave', guest: g });
+      if (reason === 'nausea') {
+        this.stats.nauseaLeft++;
+        this.think_(g, 'early-leave', PROFILE_THOUGHTS.tooDizzy, 'bad', 0);
+      } else this.think_(g, 'early-leave', '不太開心，先回家了', 'bad', 0);
+      this.emit({ type: 'early-leave', guest: g, reason });
     }
     this.leave(g);
   }
@@ -1053,6 +1244,12 @@ export class GuestManager {
     if (g.moving && (g.state === 'walking' || g.state === 'leaving' || g.state === 'entering')) n.energy = Math.max(0, n.energy - d.energy * dt);
     // 排隊站立也會累（遊樂設施、商店、廁所的隊伍）
     else if (g.state === 'queuing' || g.state === 'service-queue') n.energy = Math.max(0, n.energy - this.needs.queueEnergyDecay * dt);
+    // M09-B：暈眩恢復（模擬時間）：搭乘中不恢復；實際坐在長椅上以較快速度恢復（取代一般恢復，不相加）
+    if (g.nausea > 0 && g.state !== 'boarding' && g.state !== 'riding' && g.state !== 'exiting-ride') {
+      const nr = this.nauseaRules;
+      const onBench = g.state === 'service' && g.svcPhase === 'using' && g.svcId !== null && this.services.get(g.svcId)?.spec.kind === 'bench';
+      g.nausea = Math.max(0, g.nausea - (onBench ? nr.benchRecover : nr.recover) * dt);
+    }
     g.mood.timer -= dt;
     if (g.mood.timer <= 0) {
       g.mood.timer += this.needs.evalInterval;
@@ -1079,6 +1276,12 @@ export class GuestManager {
           this.think_(g, `urgent:${k}`, NEED_URGENT_THOUGHTS[k], 'bad', nc.penaltyCooldown);
         }
       } else m.lowSince[k] = -1;
+    }
+    // M09-B：明顯／嚴重不適降低滿意度（同一原因共用冷卻，兩段不疊加）
+    const nr = this.nauseaRules;
+    if (g.nausea >= nr.strongAt) {
+      const sev = g.nausea >= nr.severeAt;
+      this.penalize(g, 'nausea', sev ? nr.severePenalty : nr.strongPenalty, 'nausea', sev ? PROFILE_THOUGHTS.verySick : PROFILE_THOUGHTS.sick);
     }
     if (g.state === 'waiting') {
       this.adjust(g, -nc.strandedPerSecond * dt, 'stranded');
@@ -1168,6 +1371,7 @@ export class GuestManager {
   private leave(g: Guest): void {
     g.targetId = null;
     g.targetTile = null;
+    g.choiceReason = g.earlyLeave ? '提早離園' : '返回入口';
     const a = this.anchor(g);
     if (a < 0) {
       this.wait(g, 'stranded', 'leave');
@@ -1386,6 +1590,8 @@ export class GuestManager {
 }
 
 const clamp100 = (v: number) => Math.min(100, Math.max(0, v));
+
+
 
 /** 能恢復該需求的商品名稱（價格過高的想法） */
 function itemOf(need: NeedKey): string {

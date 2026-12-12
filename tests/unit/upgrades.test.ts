@@ -10,6 +10,7 @@ import { RoadNetwork } from '../../src/build/RoadNetwork.ts';
 import { GuestManager } from '../../src/guests/GuestManager.ts';
 import { DEFAULT_GUEST_CONFIG } from '../../src/guests/guestConfig.ts';
 import { DEFAULT_NEEDS_CONFIG } from '../../src/guests/needsConfig.ts';
+import { fitAdjustment, intensityFit } from '../../src/guests/guestProfiles.ts';
 import { Finance, FINANCE_KINDS, isIncomeKind, summarize } from '../../src/economy/Finance.ts';
 import { GameClock, ParkOps, type DayReport } from '../../src/economy/ParkOps.ts';
 import { RIDE_SPECS } from '../../src/rides/rideConfig.ts';
@@ -358,7 +359,7 @@ test('營運效率：實際登乘到下乘的運轉秒數＝升級後時間（�
   }
 });
 
-test('乘坐舒適：每次完成搭乘只加成一次（+2／+4，與基本搭乘 +8 合併），限制在 0–100', () => {
+test('乘坐舒適：每次完成搭乘只加成一次（+2／+4，與基本搭乘 +8、M09-B 刺激度適配 ±3 合併），限制在 0–100', () => {
   const w = world({ level: 3 });
   const id = w.ids.carousel!;
   assert.ok(w.ops.upgradeRide(id, 'comfort', 1).ok);
@@ -377,20 +378,27 @@ test('乘坐舒適：每次完成搭乘只加成一次（+2／+4，與基本搭�
   };
   let ends = 0;
   const ends4: Record<number, number> = {};
+  /** 每次完成搭乘的預期加分：基本 +8＋舒適升級（只有旋轉木馬 +4）＋刺激度適配 */
+  const expected: number[] = [];
   w.guests.subscribe((e) => {
     if (e.type === 'ride-end') {
       ends++;
       ends4[e.placement.id] = (ends4[e.placement.id] ?? 0) + 1;
+      const rt = RIDE_SPECS[e.placement.def.id].ratings;
+      const fit = fitAdjustment(intensityFit(rt.intensity, e.guest.traits.idealIntensity));
+      expected.push(DEFAULT_NEEDS_CONFIG.rideSatisfaction + (e.placement.id === id ? 4 : 0) + fit);
     }
   });
   fullDay(w);
   assert.ok(ends > 0);
   assert.equal(deltas.length, ends, '每次完成搭乘一次');
+  assert.deepEqual(deltas, expected, '每次搭乘：基本＋舒適＋適配，各只計算一次');
   const base = DEFAULT_NEEDS_CONFIG.rideSatisfaction;
   const carouselN = ends4[id] ?? 0;
   assert.ok(carouselN > 0);
-  assert.equal(deltas.filter((d) => d === base + 4).length, carouselN);
-  assert.equal(deltas.filter((d) => d === base).length, ends - carouselN);
+  // 旋轉木馬的每次加分都含舒適 +4（扣除適配修正後恰為 base + 4），其他設施不含
+  const fitOf = (d: number) => [3, 0, -3].find((f) => d - f === base || d - f === base + 4);
+  assert.equal(deltas.filter((d) => d - fitOf(d)! === base + 4).length, carouselN);
   assert.ok(after.every((s) => s >= 0 && s <= 100));
   // 上限：滿意度 99 → 100
   const g = { satisfaction: 99, mood: { lost: {} as Record<string, number> } };
@@ -553,7 +561,7 @@ test('舊存檔遷移到 v5（v0.1.0 ×2、M07-A、v0.2.0、M08-A 真實存檔�
     const w = world({});
     const file = parseSave(raw, w.env);
     assert.equal(file.version, SAVE_VERSION);
-    assert.equal(SAVE_VERSION, 6);
+    assert.equal(SAVE_VERSION, 7);
     const p = file.park;
     assert.equal(p.money, old.park.money, f);
     assert.deepEqual(p.placements, old.park.placements, f);

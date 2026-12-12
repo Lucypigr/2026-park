@@ -3376,3 +3376,129 @@ body {
     font-size: 11px;
   }
 }
+
+/* ———————— M09-B：遊客個性、偏好與暈眩 ———————— */
+/* 遊客類型配色（文字標籤一律並列，顏色只是輔助辨識；已通過色盲辨識檢查） */
+.ctx-chip.profile-chip {
+  font-weight: 600;
+  color: #fff;
+}
+.ctx-chip.pf-casual,
+.pf-dot.pf-casual {
+  background: #2b8f63;
+}
+.ctx-chip.pf-balanced,
+.pf-dot.pf-balanced {
+  background: #4a62c9;
+}
+.ctx-chip.pf-thrill,
+.pf-dot.pf-thrill {
+  background: #cf5a24;
+}
+.pf-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  margin-right: 4px;
+  vertical-align: 1px;
+}
+/* 遊客面板：四項需求＋滿意度＋暈眩值，桌面一列 6 欄 */
+.context-bar[data-mode='guest'] .ctx-detail.meters {
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+}
+/* 暈眩值：越高越不舒服（梅紫色；與「越高越好」的需求量條區分，門檻 30／60／80 有刻度） */
+.d-item.naus .d-fill {
+  background: #a3477a;
+}
+.d-item.naus .d-bar {
+  position: relative;
+  background:
+    linear-gradient(90deg, transparent calc(30% - 1px), rgba(31, 59, 51, 0.35) calc(30% - 1px) 30%, transparent 30%),
+    linear-gradient(90deg, transparent calc(60% - 1px), rgba(31, 59, 51, 0.35) calc(60% - 1px) 60%, transparent 60%),
+    linear-gradient(90deg, transparent calc(80% - 1px), rgba(31, 59, 51, 0.35) calc(80% - 1px) 80%, transparent 80%),
+    rgba(163, 71, 122, 0.12);
+}
+.d-item.naus.nl-strong .d-v,
+.d-item.naus.nl-severe .d-v {
+  color: #8c2f5f;
+  font-weight: 700;
+}
+.guest-pref {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 12px;
+  margin: 3px 0 0;
+  font-size: 12px;
+  color: var(--ink-soft);
+}
+.gp-facts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 10px;
+  margin: 0;
+}
+.gp-fact {
+  display: flex;
+  gap: 4px;
+  white-space: nowrap;
+}
+.gp-fact dt {
+  margin: 0;
+}
+.gp-fact dd {
+  margin: 0;
+  font-weight: 700;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+.gp-naus,
+.gp-exp {
+  margin: 0;
+}
+.gp-naus.nl-mild {
+  color: #7a3a5c;
+}
+.gp-naus.nl-strong,
+.gp-naus.nl-severe {
+  color: #8c2f5f;
+  font-weight: 700;
+}
+.gp-exp.tone-good {
+  color: #2f6b42;
+}
+.gp-exp.tone-bad {
+  color: #9a3f2c;
+}
+/* 營運面板：遊客類型表 */
+.pf-table th[scope='col'] {
+  font-weight: 600;
+  white-space: nowrap;
+}
+.pf-table td {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+@media (max-width: 640px) {
+  .context-bar[data-mode='guest'] .ctx-detail.meters {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+  .guest-pref {
+    font-size: 11.5px;
+    gap: 1px 10px;
+  }
+}
+@media (max-height: 500px) and (orientation: landscape) {
+  .context-bar[data-mode='guest'] .ctx-detail.meters {
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+  }
+  .guest-pref {
+    font-size: 11px;
+    gap: 0 10px;
+    margin: 1px 0 0;
+  }
+  .context-bar[data-mode='guest'] .gp-exp {
+    display: none;
+  }
+}

@@ -4,7 +4,8 @@ import { RoadNetwork } from '../build/RoadNetwork';
 import type { Rotation } from '../build/footprint';
 import { ECONOMY, type Speed } from '../economy/economyConfig';
 import { FINANCE_KINDS, isIncomeKind, type FinanceKind, type FinanceRecord, type KindTotals } from '../economy/Finance';
-import type { DayReport, DemandReport, SafePhase } from '../economy/ParkOps';
+import type { DayReport, DemandReport, ProfileReport, SafePhase } from '../economy/ParkOps';
+import { PROFILE_KEYS, type ProfileKey } from '../guests/guestProfiles';
 import { levelFor, MAX_LEVEL, REPUTATION_RULES, type ReputationDay, type ReputationSnapshot } from '../economy/reputation';
 import { GridMap } from '../map/GridMap';
 import { LAND_RULES, LandOwnership, type LandPurchase, type LandRules } from '../map/land';
@@ -28,7 +29,7 @@ import { GAME_VERSION } from '../version';
  *    v6：M08-C 地圖設定版本與最大範圍、已擁有地塊、土地購買紀錄；財務新增土地購買支出；報表加上土地購買支出。
  */
 export const SAVE_FORMAT = 'tiny-park-tycoon-save';
-export const SAVE_VERSION = 6;
+export const SAVE_VERSION = 7;
 
 /** M08-C：地圖設定版本（最大範圍／地塊大小改變時遞增） */
 export const LAND_MAP_VERSION = 1;
@@ -219,7 +220,27 @@ export const MIGRATIONS: Readonly<Record<number, Migration>> = {
   4: migrateV4toV5,
   // v5（M08-B）→ v6（M08-C）：土地為原有 32×32（四個初始地塊）、沒有購買紀錄；財務新增土地購買支出（0）；舊報表土地支出 0。座標、建築與其餘資料完全保留
   5: migrateV5toV6,
+  // v6（M08-C／v0.3.0）→ v7（M09-B）：舊報表沒有遊客類型與暈眩統計（profiles＝null，介面顯示「無資料」）；
+  // 拒絕原因新增「刺激度不合」——舊版沒有這項檢查，因此舊報表的此項拒絕確實為 0。遊客為當日執行期資料，不新增遊客存檔。其餘資料完全保留
+  6: migrateV6toV7,
 };
+
+function migrateV6toV7(raw: Record<string, unknown>): Record<string, unknown> {
+  if (!isObj(raw.park)) return raw;
+  const park: Record<string, unknown> = { ...raw.park };
+  if (isObj(park.ops)) {
+    const ops = park.ops;
+    park.ops = {
+      ...ops,
+      reports: Array.isArray(ops.reports)
+        ? ops.reports.map((r) =>
+            isObj(r) ? { profiles: null, ...r, rejectReasons: isObj(r.rejectReasons) ? { intensity: 0, ...r.rejectReasons } : r.rejectReasons } : r,
+          )
+        : ops.reports,
+    };
+  }
+  return { ...raw, park };
+}
 
 /** v5 以前的存檔只有原有 32×32 土地：擁有初始地塊 */
 export function legacyLand(rules: LandRules = LAND_RULES): LandSave {
@@ -956,6 +977,7 @@ function validateReport(v: V, raw: unknown): DayReport {
     'no-money': rr.at('no-money').num(rro['no-money'], { int: true, min: 0 }),
     'ticket-price': rr.at('ticket-price').num(rro['ticket-price'], { int: true, min: 0 }),
     'ride-price': rr.at('ride-price').num(rro['ride-price'], { int: true, min: 0 }),
+    intensity: rr.at('intensity').num(rro.intensity, { int: true, min: 0 }),
   };
   const rv = v.at('rides');
   const rides = rv.arr(o.rides, 1024).map((r, i) => {
@@ -1080,7 +1102,41 @@ function validateReport(v: V, raw: unknown): DayReport {
     upkeep,
     reputation,
     demand: o.demand === null ? null : validateDemand(v.at('demand'), o.demand, nums.admissions, nums.rejected),
+    profiles: o.profiles === null ? null : validateProfiles(v.at('profiles'), o.profiles, nums, rejectReasons.intensity),
   };
+}
+
+/** M09-B：每日遊客類型與暈眩統計（合計須與報表的入園、搭乘、拒絕、提早離園一致） */
+function validateProfiles(
+  v: V,
+  raw: unknown,
+  nums: { admissions: number; ridesCompleted: number; earlyLeaves: number },
+  rejectedIntensity: number,
+): ProfileReport {
+  const o = v.obj(raw);
+  const byProfile = (key: 'admitted' | 'rides'): Record<ProfileKey, number> => {
+    const bv = v.at(key);
+    const bo = bv.obj(o[key]);
+    const out = {} as Record<ProfileKey, number>;
+    for (const k of PROFILE_KEYS) out[k] = bv.at(k).num(bo[k], { int: true, min: 0 });
+    return out;
+  };
+  const cnt = (k: string) => v.at(k).num(o[k], { int: true, min: 0 });
+  const p: ProfileReport = {
+    admitted: byProfile('admitted'),
+    rides: byProfile('rides'),
+    rejectedIntensity: cnt('rejectedIntensity'),
+    nauseaRest: cnt('nauseaRest'),
+    nauseaLeave: cnt('nauseaLeave'),
+    highNausea: cnt('highNausea'),
+    peakNauseaAvg: o.peakNauseaAvg === null ? null : v.at('peakNauseaAvg').num(o.peakNauseaAvg, { min: 0, max: 100 }),
+  };
+  const sum = (r: Record<ProfileKey, number>) => PROFILE_KEYS.reduce((a, k) => a + r[k], 0);
+  if (sum(p.admitted) !== nums.admissions) v.at('admitted').fail('與入園人數不一致');
+  if (sum(p.rides) !== nums.ridesCompleted) v.at('rides').fail('與完成搭乘次數不一致');
+  if (p.rejectedIntensity !== rejectedIntensity) v.at('rejectedIntensity').fail('與拒絕原因不一致');
+  if (p.nauseaLeave > nums.earlyLeaves) v.at('nauseaLeave').fail('超過提早離園人數');
+  return p;
 }
 
 /** 新遊戲的初始資料（$50,000、空地、Day 1 準備中） */
