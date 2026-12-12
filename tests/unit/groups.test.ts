@@ -206,6 +206,8 @@ test('A：年齡層只影響個性抽樣與刺激度：兒童上限 ≤ 40、理
   // 實際生成的家庭（正式入園）沒有全部同個性
   const w = world({ seed: 5, level: 3 });
   fullDay(w);
+  w.ops.nextDay();
+  fullDay(w); // 兩個營業日，確保樣本足夠
   const fams = ofType(w, 'group-spawn').filter((e) => e.groupType === 'family');
   assert.ok(fams.length >= 5, `families ${fams.length}`);
   for (const f of fams) assert.ok(new Set(f.guests.map((g) => g.traits.profile)).size > 1, '家庭成員個性不全相同');
@@ -412,6 +414,51 @@ test('C：部分搭乘：家長搭海盜船時兒童不搭（刺激度上限 ≤
   const fares = ofType(w, 'fare');
   const keys = fares.map((f) => `${f.guest.id}:${f.placement.id}`);
   assert.equal(new Set(keys).size, keys.length, '同一設施每人只付一次（同一座不重複搭乘）');
+  reconciles(w);
+});
+
+test('C：部分搭乘時，等待中的成員出現迫切需求（注入飢餓）→ 自己先去漢堡店購買再回來等待；群組不會因此分散或卡住', () => {
+  const w = world({ seed: 8, rides: ['carousel', 'pirate'] });
+  openQuiet(w);
+  assert.ok(w.guests.spawnGroupNow({ type: 'friends', ages: ['adult', 'adult', 'adult'] }));
+  const gid = lastGroupId(w);
+  const [a, b, c] = members(w, gid);
+  // 注入：兩位刺激型（可搭海盜船），一位休閒型（海盜船超過上限）
+  setProfile(a, 'thrill');
+  setProfile(b, 'thrill');
+  setProfile(c, 'casual');
+  for (const m of [a, b, c]) {
+    m.visitGoal = 4;
+    Object.assign(m.needs, { hunger: 90, hydration: 90, bladder: 90, energy: 90 });
+  }
+  const pirate = w.ids.pirate;
+  let injected = false;
+  let cWentToBurger = false;
+  let othersRiding = false;
+  const check = roadCheck(w);
+  step(w, 300, () => {
+    check();
+    const g = w.guests.group(gid);
+    if (!g) return;
+    if (!injected && c.state === 'group-wait' && (a.rideId === pirate || b.rideId === pirate)) {
+      c.needs.hunger = 5;
+      injected = true;
+    }
+    if (injected && c.targetId === w.ids.burger && (a.rideId === pirate || b.rideId === pirate)) {
+      cWentToBurger = true;
+      othersRiding = true;
+    }
+  });
+  assert.ok(injected, '出現部分搭乘並注入飢餓');
+  assert.ok(cWentToBurger && othersRiding, '其他成員搭乘時，飢餓的成員自己前往漢堡店');
+  const buys = ofType(w, 'service').filter((e) => e.placement.id === w.ids.burger);
+  assert.equal(buys.length, 1, '只有該成員購買一次');
+  assert.equal(buys[0].guest, c);
+  assert.ok(c.needs.hunger > 30, '飢餓已恢復');
+  assert.ok(w.guests.stats.groupDetours >= 1);
+  // 之後群組仍在一起（或已一起離園）
+  const g = w.guests.group(gid);
+  if (g) assert.equal(g.members.length, 3, '沒有成員脫隊');
   reconciles(w);
 });
 

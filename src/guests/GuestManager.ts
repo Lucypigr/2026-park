@@ -154,7 +154,7 @@ export class GuestManager {
   private readonly listeners = new Set<(e: GuestEvent) => void>();
   private readonly countListeners = new Set<(count: number) => void>();
   private lastCount = 0;
-  readonly stats = { spawnAttempts: 0, capacityBlocked: 0, spawned: 0, left: 0, timedOut: 0, blocked: 0, evacuated: 0, rejected: 0, rechecks: 0, replans: 0, earlyLeft: 0, nauseaRest: 0, nauseaLeft: 0, groupsSpawned: 0, groupDecisions: 0, groupRegroups: 0, groupSplits: 0, groupLeaderChanges: 0 };
+  readonly stats = { spawnAttempts: 0, capacityBlocked: 0, spawned: 0, left: 0, timedOut: 0, blocked: 0, evacuated: 0, rejected: 0, rechecks: 0, replans: 0, earlyLeft: 0, nauseaRest: 0, nauseaLeft: 0, groupsSpawned: 0, groupDecisions: 0, groupRegroups: 0, groupSplits: 0, groupLeaderChanges: 0, groupDetours: 0 };
   /** 遊樂設施營運（排隊、登乘、運轉、下乘、收費） */
   readonly rides: RideSystem;
   /** 商店與服務設施營運（排隊、服務、交易） */
@@ -662,6 +662,7 @@ export class GuestManager {
             since: -1,
             regroupAt: -1,
             holdUntil: -1,
+            detourCheck: 0,
             departing: false,
             leaveReason: null,
             createdAt: this.simTime,
@@ -1645,6 +1646,11 @@ export class GuestManager {
     if (free < ms.length) {
       grp.state = inActivity > 0 ? (free > 0 || inActivity < ms.length ? 'partial' : 'activity') : free > 0 ? 'waiting' : 'together';
       if (inActivity > 0 && inActivity === ms.length) grp.state = 'activity';
+      // 其他成員還在設施內時，等待中的成員若有迫切需求（飢餓、口渴、如廁、嚴重暈眩），先自己去處理再回來（兒童不單獨行動）
+      if (free > 0 && inActivity > 0 && this.simTime >= grp.detourCheck) {
+        grp.detourCheck = this.simTime + 1;
+        for (const m of ms) if (m.state === 'group-wait' && m.age !== 'child' && this.hasPressingNeed(m)) this.detour(m);
+      }
       // 等待上限：仍受困（道路不通）的非兒童成員改為單獨行動，避免整組永久卡住
       if (grp.since >= 0 && this.simTime - grp.since > gr.gatherMax) {
         for (const m of ms) if (m.state === 'waiting' && m.age !== 'child') this.splitMember(grp, m);
@@ -1659,6 +1665,27 @@ export class GuestManager {
     }
     if (!this.gathered(grp, ms, gr) && this.regroup(grp, ms, gr)) return;
     this.decideGroup(grp, ms);
+  }
+
+  /** 是否有迫切需求（只比較數值，不搜尋設施） */
+  private hasPressingNeed(g: Guest): boolean {
+    if (g.nausea >= this.nauseaRules.severeAt) return true;
+    for (const k of NEED_KEYS) if (g.needs[k] < urgentBelow(this.needs, k)) return true;
+    return false;
+  }
+
+  /** 迫切需求的個人短暫行動：前往能恢復該需求的設施（完成後回到等待同伴） */
+  private detour(g: Guest): void {
+    const s = this.survey(g);
+    if (!s) return;
+    const pool = pressingOf(s);
+    if (!pool.length) return;
+    this.feedback(g, s);
+    const pick = this.pickWeighted(pool);
+    if (this.goTo(g, pick)) {
+      this.stats.groupDetours++;
+      if (pick.rest) this.noteRest(g);
+    } else this.groupIdle(g);
   }
 
   /** 所有成員都在領隊附近 */

@@ -143,6 +143,8 @@ export interface GuestGroup {
   regroupAt: number;
   /** 嚴重暈眩但長椅暫時全滿：全組原地休息到此時間 */
   holdUntil: number;
+  /** 下次檢查等待中成員迫切需求的時間（每秒一次，不逐影格） */
+  detourCheck: number;
   /** 已決定一起離園 */
   departing: boolean;
   leaveReason: GroupLeaveReason | null;
