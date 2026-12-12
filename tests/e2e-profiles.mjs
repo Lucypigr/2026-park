@@ -25,6 +25,10 @@ const only = (name) => !process.env.E2E_ONLY || process.env.E2E_ONLY.split(',').
 const G = (page, fn, arg) => T(page, fn, arg);
 const LABELS = { casual: '休閒型', balanced: '均衡型', thrill: '刺激型' };
 const PROFILE = { casual: [15, 55, 20, 45], balanced: [40, 80, 45, 70], thrill: [70, 100, 65, 90] };
+/** M09-C：兒童的理想刺激度 ≤ 25、可接受上限 ≤ 40（青少年與成人沿用類型值） */
+const CHILD_CAP = { ideal: 25, max: 40 };
+const idealOf = (g) => (g.age === 'child' ? Math.min(PROFILE[g.profile][0], CHILD_CAP.ideal) : PROFILE[g.profile][0]);
+const maxOf = (g) => (g.age === 'child' ? Math.min(PROFILE[g.profile][1], CHILD_CAP.max) : PROFILE[g.profile][1]);
 
 /** 以 API 建造測試園區（三種遊樂設施、餐飲、廁所、2 張長椅） */
 async function buildPark(page) {
@@ -187,8 +191,8 @@ const profileCheck = (gv, g) =>
   Number(gv.ideal) === g.traits.idealIntensity &&
   Number(gv.max) === g.traits.maxIntensity &&
   Number(gv.tolerance) === g.traits.nauseaTolerance &&
-  PROFILE[g.profile][0] === g.traits.idealIntensity &&
-  PROFILE[g.profile][1] === g.traits.maxIntensity &&
+  idealOf(g) === g.traits.idealIntensity &&
+  maxOf(g) === g.traits.maxIntensity &&
   g.traits.nauseaTolerance >= PROFILE[g.profile][2] &&
   g.traits.nauseaTolerance <= PROFILE[g.profile][3] &&
   /越高越不舒服/.test(gv.comfort ?? '');
@@ -205,7 +209,7 @@ if (only('desktop')) {
   await sleep(300);
   let list = await guestList(page);
   const kinds = new Set(list.map((g) => g.profile));
-  check(`[${L}] 在園遊客有三種類型，每人有固定特徵`, kinds.size === 3 && list.every((g) => g.traits && PROFILE[g.profile][1] === g.traits.maxIntensity), JSON.stringify([...kinds]));
+  check(`[${L}] 在園遊客有三種類型，每人有固定特徵`, kinds.size === 3 && list.every((g) => g.traits && maxOf(g) === g.traits.maxIntensity), JSON.stringify([...kinds]));
   const stats = await G(page, () => window.__TPT__.rides.list().map((r) => r));
   const ship = built.ids.ship;
   check(`[${L}] 休閒型（上限 55）不會在海盜船（刺激度 65）`, list.filter((g) => g.profile === 'casual').every((g) => g.rideId !== ship && !(g.targetId === ship && g.state !== 'walking')), '');

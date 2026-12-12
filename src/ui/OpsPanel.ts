@@ -919,7 +919,7 @@ function groupOps(p: OpsGroups, settled: boolean): string {
     `<tr data-row="spend"><th scope="row">人均花費</th>${cells((k) => (t[k].guests ? money(Math.round((t[k].ticket + t[k].ride + t[k].food) / t[k].guests)) : '—'))}</tr>` +
     `<tr data-row="rides"><th scope="row">人均搭乘</th>${cells((k) => avgOf(t[k].rides, t[k].guests, 1))}</tr>` +
     `</tbody></table>` +
-    `<table class="ops-table pf-sum"><tbody>` +
+    `<table class="ops-table gp-sum"><tbody>` +
     row('目前在園群組', `${nowGroups} 組・等待成員中 ${p.waitingNow} 組`) +
     row(`整組未入園（${today}）`, `${gt.rejectedGroups} 組（入園檢查）・${gt.turnedAwayGroups} 組（人數上限／道路）`, gt.rejectedGroups + gt.turnedAwayGroups ? 'neg' : '') +
     row(`平均等待同伴（${today}）`, gt.waitAvg === null ? '無資料' : `${Math.round(gt.waitAvg)} 秒／人`) +
