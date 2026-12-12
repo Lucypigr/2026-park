@@ -187,7 +187,8 @@ if (only('desktop')) {
   await sleep(120);
   check(`[${L}] 重疊位置點擊不建造、不扣款`, (await countOf(page, 'carousel')) === 1 && (await money(page)) === money1);
 
-  // 阻擋入口通道
+  // 阻擋入口通道（M09-A：建造預覽多了體驗評分，情境列較高；先把鏡頭移到入口附近，避免測試地格被情境列遮住）
+  await focus(page, 17, 24);
   await hoverTile(18, 27);
   pv = await preview(page);
   check(`[${L}] 阻擋入口通道：紅色預覽`, pv?.ok === false && pv.reason.includes('入口通道'), pv?.reason);

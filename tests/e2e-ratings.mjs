@@ -54,7 +54,10 @@ const readPane = (page) =>
         });
       })(),
     }));
-    return { ride: box.dataset.ride, note: box.querySelector('.exp-note')?.textContent ?? '', rows };
+    // 「體驗」分頁的說明在區塊內；建造預覽（精簡版）的說明在資訊標籤列
+    const chip = document.querySelector('.context-bar .ctx-meta .exp-chip');
+    const note = box.classList.contains('compact') ? (chip && chip.offsetParent ? chip.textContent : '') : (box.querySelector('.exp-note')?.textContent ?? '');
+    return { ride: box.dataset.ride, compact: box.classList.contains('compact'), note, rows };
   });
 const paneValues = (p) => (p ? Object.fromEntries(p.rows.map((r) => [r.key, r.num])) : null);
 const paneOk = (p, id) =>
@@ -160,7 +163,7 @@ if (only('desktop')) {
     await pickRide(page, id, x, z);
     const p = await readPane(page);
     build[id] = paneValues(p);
-    check(`[${L}] 建造選單「${EXPECT[id].note}」：${id} 的三項評分、量條、程度與說明`, paneOk(p, id), JSON.stringify(p));
+    check(`[${L}] 建造選單「${EXPECT[id].note}」：${id} 的三項評分、量條、程度與說明（精簡版）`, paneOk(p, id) && p.compact, JSON.stringify(p));
     if (id === 'carousel') await page.screenshot({ path: join(SHOTS, 'ratings-build-carousel.png') });
   }
   await page.keyboard.press('Escape');
@@ -181,7 +184,7 @@ if (only('desktop')) {
     p?.rows.forEach((r) => colors.add(`${r.key}:${r.color}`));
     const tabSel = await page.getAttribute('.ctx-tab[data-tab="exp"]', 'aria-selected');
     const detailHidden = await G(page, () => getComputedStyle(document.querySelector('.ctx-detail')).display === 'none');
-    check(`[${L}] 設施面板「體驗」分頁（${key}）：數值與建造選單、評分介面一致`, paneOk(p, defId) && same(panel[defId], build[defId]) && same(api, build[defId]) && tabSel === 'true' && detailHidden, JSON.stringify({ p: panel[defId], api }));
+    check(`[${L}] 設施面板「體驗」分頁（${key}）：數值與建造選單、評分介面一致`, paneOk(p, defId) && !p.compact && same(panel[defId], build[defId]) && same(api, build[defId]) && tabSel === 'true' && detailHidden, JSON.stringify({ p: panel[defId], api }));
     await page.screenshot({ path: join(SHOTS, `ratings-panel-${defId}.png`) });
     await layoutCheck(page, `${L} 體驗分頁 ${key}`);
   }

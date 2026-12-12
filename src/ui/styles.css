@@ -3322,3 +3322,57 @@ body {
     height: 6px;
   }
 }
+/* 建造預覽的精簡版：說明在資訊標籤列（.exp-chip），三項評分固定一列三欄 */
+.ctx-chip.exp-chip {
+  color: var(--ink);
+  font-weight: 600;
+}
+.ride-exp.compact .exp-list {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 5px;
+}
+.ride-exp.compact .exp-row {
+  padding: 4px 7px;
+  row-gap: 3px;
+}
+.ride-exp.compact .exp-num {
+  font-size: 14px;
+}
+.ride-exp.compact .exp-bar {
+  height: 6px;
+}
+@media (max-width: 640px) {
+  .context-bar:has(.ride-exp.compact) .ctx-main {
+    width: 100%;
+  }
+  /* 兩行：名稱＋數值、量條（省略圖示與程度底色，避免三欄過窄） */
+  .ride-exp.compact .exp-row {
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas: 'k v' 'bar bar';
+    column-gap: 3px;
+    row-gap: 3px;
+    padding: 4px 6px;
+  }
+  .ride-exp.compact .exp-k {
+    font-size: 12px;
+  }
+  .ride-exp.compact .exp-k svg {
+    display: none;
+  }
+  .ride-exp.compact .exp-v {
+    gap: 2px;
+  }
+  .ride-exp.compact .exp-num {
+    font-size: 13px;
+  }
+  .ride-exp.compact .exp-band {
+    padding: 0;
+    background: none;
+    font-size: 11px;
+  }
+  /* 說明標籤與其他資訊同一列，必要時縮小而不換行 */
+  .context-bar[data-mode='place'] .ctx-chip.exp-chip,
+  .context-bar[data-mode='move'] .ctx-chip.exp-chip {
+    font-size: 11px;
+  }
+}

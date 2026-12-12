@@ -632,11 +632,12 @@ export class BuildUi {
       const s = t.rot % 2 === 0 ? def.size : { w: def.size.d, d: def.size.w };
       this.ctxTitle.textContent = t.kind === 'move' ? `移動：${def.name}` : def.name;
       const facing = needsPathAccess(def) ? [`入口朝${['南', '西', '北', '東'][t.rot]}`] : [];
-      this.meta([t.kind === 'move' ? '移動不收費' : fmtMoney(def.cost), `${s.w}×${s.d}`, ...facing]);
-      this.facilityStatus(pv, coarse, t.kind === 'move');
-      // M09-A：遊樂設施的體驗評分（與已建設施面板同一來源）
+      // M09-A：遊樂設施的體驗評分（與已建設施面板同一來源）；建造預覽用精簡版，說明放在資訊標籤列
       const exp = rideExperience(def.id);
-      if (exp) this.experiencePane(def.id, exp);
+      this.meta([t.kind === 'move' ? '移動不收費' : fmtMoney(def.cost), `${s.w}×${s.d}`, ...facing, ...(exp?.note ? [exp.note] : [])]);
+      if (exp?.note) this.ctxMeta.lastElementChild?.classList.add('exp-chip');
+      this.facilityStatus(pv, coarse, t.kind === 'move');
+      if (exp) this.experiencePane(def.id, exp, true);
       this.setActions([
         { id: 'rotate', label: '旋轉', aria: '旋轉 90 度', icon: ROTATE_ICON, run: () => this.ctl.rotate() },
         { id: 'confirm', label: t.kind === 'move' ? '確認移動' : '確認', aria: t.kind === 'move' ? '確認移動' : '確認建造', tone: 'primary', disabled: !(pv?.kind === 'facility' && pv.check.ok), run: () => this.ctl.confirm() },
@@ -917,14 +918,15 @@ export class BuildUi {
    * M09-A：體驗評分區塊（建造預覽與設施面板「體驗」分頁共用）：三項評分的數值、量條、程度與設施說明。
    * 各評分使用不同色系，不以「高＝好」的顏色表示；刺激度與暈眩度不是品質分數。
    */
-  private experiencePane(defId: string, exp: RideExperience): void {
-    const key = `exp|${defId}|${exp.lines.map((l) => `${l.key}:${l.value}:${l.band.key}`).join(',')}|${exp.note}`;
+  private experiencePane(defId: string, exp: RideExperience, compact = false): void {
+    const key = `exp|${compact ? 'c' : 'f'}|${defId}|${exp.lines.map((l) => `${l.key}:${l.value}:${l.band.key}`).join(',')}|${exp.note}`;
     this.pane(key, () => {
-      const box = el('div', 'ride-exp');
+      const box = el('div', `ride-exp${compact ? ' compact' : ''}`);
       box.dataset.ride = defId;
       box.setAttribute('role', 'group');
       box.setAttribute('aria-label', '設施體驗評分');
-      if (exp.note) box.append(el('p', 'exp-note', exp.note));
+      box.dataset.note = exp.note;
+      if (exp.note && !compact) box.append(el('p', 'exp-note', exp.note));
       const list = el('dl', 'exp-list');
       for (const l of exp.lines) {
         const row = el('div', 'exp-row');
