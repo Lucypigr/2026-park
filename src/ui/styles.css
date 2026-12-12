@@ -3533,6 +3533,11 @@ body {
   background: #fff;
   border-color: rgba(31, 59, 51, 0.6);
 }
+/* 群組摘要：數值較長（組數＋說明），窄螢幕換行而不超出面板 */
+.gp-sum td {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
 @media (pointer: coarse) {
   .gp-member {
     height: 28px;

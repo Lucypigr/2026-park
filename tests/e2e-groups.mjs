@@ -173,6 +173,8 @@ const readOpsGroups = (page) =>
       note: sumT?.nextElementSibling?.textContent ?? '',
       fits: tb.right <= card.right + 1 && tb.left >= card.left - 1,
       wide: t.scrollWidth <= t.clientWidth + 1,
+      // 摘要表：每格都在面板內、沒有被裁切
+      sumFits: !!sumT && sumT.scrollWidth <= sumT.clientWidth + 1 && [...sumT.querySelectorAll('th, td')].every((c) => { const b = c.getBoundingClientRect(); return b.right <= card.right + 1 && b.left >= card.left - 1 && c.scrollWidth <= c.clientWidth + 1; }),
     };
   });
 
@@ -384,7 +386,7 @@ if (only('desktop')) {
   check(`[${L}] 各類型人數合計＝今日入園人數（以人計）`, sumGuests === adm.admissions, JSON.stringify({ sumGuests, adm: adm.admissions }));
   check(`[${L}] 人數占比、平均滿意度、人均花費、人均搭乘都有顯示`, op && op.share.length === 4 && op.sat.length === 4 && op.spend.length === 4 && op.rides.length === 4 && op.share.some((s) => /%$/.test(s)), JSON.stringify(op && [op.share, op.sat, op.spend, op.rides]));
   check(`[${L}] 摘要：目前在園群組、整組未入園、平均等待同伴`, op && op.sum.length === 3 && /目前在園群組/.test(op.sum[0][0]) && /整組未入園/.test(op.sum[1][0]) && /平均等待同伴/.test(op.sum[2][0]), JSON.stringify(op?.sum));
-  check(`[${L}] 群組表格未超出營運面板`, op?.fits && op?.wide);
+  check(`[${L}] 群組表格與摘要未超出營運面板`, op?.fits && op?.wide && op?.sumFits);
   await page.screenshot({ path: join(SHOTS, 'groups-ops-desktop.png') });
   await layoutCheck(page, `${L} 營運面板`);
   await closeOps(page);
@@ -512,7 +514,7 @@ for (const [label, device] of [
   await openOps(page, '營運', true);
   await scrollCard(page, '.ops-card .ops-view:not([hidden]) .gp-table');
   const op = await readOpsGroups(page);
-  check(`[${label}] 營運面板「群組遊客」完整顯示、未超出`, !!op && op.heads.length === 4 && op.fits && op.wide && op.groupsNow.length === 4, JSON.stringify(op));
+  check(`[${label}] 營運面板「群組遊客」完整顯示、未超出（含摘要）`, !!op && op.heads.length === 4 && op.fits && op.wide && op.sumFits && op.groupsNow.length === 4, JSON.stringify(op));
   await layoutCheck(page, `${label} 營運面板`);
   await page.screenshot({ path: join(SHOTS, `groups-ops-${label.replace('gp-', '')}.png`) });
   await closeOps(page);
