@@ -3170,3 +3170,155 @@ body {
     padding: 0 10px;
   }
 }
+
+/* ═══════════ M09-A：遊樂設施體驗評分（建造預覽與設施面板「體驗」分頁）═══════════
+   三項評分各用一個色系（不以「高＝好」的綠色表示）：樂趣度藍、刺激度琥珀、暈眩度梅紫；
+   數值與程度文字一律用文字色，量條上的刻度標示 20／40／60／80 的分級門檻。 */
+.ride-exp {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.exp-note {
+  margin: 0;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ink);
+}
+.exp-list {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+  margin: 0;
+}
+.exp-row {
+  --exp-c: #2a72c2;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-areas: 'k v' 'bar bar';
+  align-items: center;
+  column-gap: 6px;
+  row-gap: 4px;
+  padding: 6px 8px;
+  border-radius: 9px;
+  background: rgba(60, 52, 40, 0.05);
+  border: 1px solid var(--line);
+  min-width: 0;
+}
+.exp-row[data-rating='intensity'] {
+  --exp-c: #d0802a;
+}
+.exp-row[data-rating='nausea'] {
+  --exp-c: #a3477a;
+}
+.exp-k {
+  grid-area: k;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin: 0;
+  font-size: 13px;
+  font-weight: 700;
+  white-space: nowrap;
+  min-width: 0;
+}
+.exp-k svg {
+  width: 16px;
+  height: 16px;
+  flex: none;
+  color: var(--exp-c);
+}
+.exp-v {
+  grid-area: v;
+  display: flex;
+  align-items: baseline;
+  gap: 5px;
+  margin: 0;
+  white-space: nowrap;
+}
+.exp-num {
+  font-size: 15px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+.exp-band {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--ink-soft);
+  padding: 0 5px;
+  border-radius: 5px;
+  background: rgba(60, 52, 40, 0.07);
+  line-height: 18px;
+}
+.exp-bar {
+  grid-area: bar;
+  position: relative;
+  display: block;
+  height: 7px;
+  border-radius: 4px;
+  overflow: hidden;
+  background: rgba(60, 52, 40, 0.12);
+}
+.exp-fill {
+  position: absolute;
+  inset: 0 auto 0 0;
+  border-radius: 4px;
+  background: var(--exp-c);
+}
+/* 刻度畫在量條上方（填色區域也看得到分級門檻） */
+.exp-bar::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(90deg, transparent calc(20% - 1px), rgba(250, 247, 240, 0.85) calc(20% - 1px) 20%, transparent 20% calc(40% - 1px), rgba(250, 247, 240, 0.85) calc(40% - 1px) 40%, transparent 40% calc(60% - 1px), rgba(250, 247, 240, 0.85) calc(60% - 1px) 60%, transparent 60% calc(80% - 1px), rgba(250, 247, 240, 0.85) calc(80% - 1px) 80%, transparent 80%);
+}
+/* 體驗分頁不顯示營運數據格 */
+.context-bar[data-tab='exp'] .ctx-detail {
+  display: none;
+}
+/* 手機直向：三項評分改為三列（名稱｜量條｜數值＋程度） */
+@media (max-width: 640px) {
+  .exp-list {
+    grid-template-columns: 1fr;
+    gap: 3px;
+  }
+  .exp-row {
+    grid-template-columns: 76px minmax(0, 1fr) 78px;
+    grid-template-areas: 'k bar v';
+    padding: 4px 8px;
+  }
+  .exp-v {
+    justify-content: flex-end;
+  }
+  .exp-num {
+    font-size: 14px;
+  }
+}
+/* 手機橫向：高度有限，維持三欄並精簡 */
+@media (max-height: 500px) and (orientation: landscape) {
+  .exp-note {
+    font-size: 11.5px;
+  }
+  .exp-list {
+    gap: 4px;
+  }
+  .exp-row {
+    padding: 3px 6px;
+    row-gap: 2px;
+  }
+  .exp-k {
+    font-size: 12px;
+  }
+  .exp-num {
+    font-size: 13px;
+  }
+  .exp-band {
+    font-size: 10.5px;
+    line-height: 16px;
+  }
+  .exp-bar {
+    height: 6px;
+  }
+}

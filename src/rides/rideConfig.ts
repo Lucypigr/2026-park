@@ -2,6 +2,7 @@
  * 遊樂設施營運的集中設定（初始平衡數值）。M05 的門票、維護費、價格接受程度等見 economy/economyConfig.ts。
  * 只有列在 RIDE_SPECS 的設施具備營運功能；餐飲、服務、裝飾設施暫不營運。
  */
+import type { RideRatings } from './rideRatings';
 
 export interface RideSpec {
   /** 最大搭乘容量（座位數） */
@@ -18,13 +19,18 @@ export interface RideSpec {
   readonly wear: number;
   readonly maintCost: number;
   readonly repairCost: number;
+  /**
+   * M09-A 體驗評分設計值（0–100）：樂趣度／刺激度／暈眩度。預製設施固定不變，升級與外觀不改變；
+   * 取得一律經由 rideRatings.ts 的 rideRatings()（未來自訂軌道設施改由軌道統計計算）。
+   */
+  readonly ratings: RideRatings;
 }
 
 /** 以建造資料的設施 id 為鍵 */
 export const RIDE_SPECS: Readonly<Record<string, RideSpec>> = {
-  carousel: { capacity: 12, duration: 15, queueMax: 24, price: 15, runCost: 12, wear: 2.5, maintCost: 25, repairCost: 80 },
-  'ferris-wheel': { capacity: 16, duration: 25, queueMax: 32, price: 25, runCost: 20, wear: 3, maintCost: 40, repairCost: 120 },
-  'pirate-ship': { capacity: 12, duration: 20, queueMax: 24, price: 20, runCost: 15, wear: 3, maintCost: 35, repairCost: 100 },
+  carousel: { capacity: 12, duration: 15, queueMax: 24, price: 15, runCost: 12, wear: 2.5, maintCost: 25, repairCost: 80, ratings: { excitement: 45, intensity: 15, nausea: 10 } },
+  'ferris-wheel': { capacity: 16, duration: 25, queueMax: 32, price: 25, runCost: 20, wear: 3, maintCost: 40, repairCost: 120, ratings: { excitement: 55, intensity: 20, nausea: 8 } },
+  'pirate-ship': { capacity: 12, duration: 20, queueMax: 24, price: 20, runCost: 15, wear: 3, maintCost: 35, repairCost: 100, ratings: { excitement: 70, intensity: 65, nausea: 50 } },
 };
 
 /**

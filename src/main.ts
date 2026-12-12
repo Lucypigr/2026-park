@@ -1,3 +1,4 @@
+import { rideExperience } from './rides/rideRatings';
 import './ui/styles.css';
 import { Game } from './core/Game';
 import { FINANCE_KINDS } from './economy/Finance';
@@ -178,6 +179,8 @@ function boot(): void {
           skins: [...r.skins],
           upgradeSpent: r.upgradeSpent,
           skinSpent: r.skinSpent,
+          // M09-A
+          ratings: game.guests.rides.ratings(r),
         }));
       },
       /** M08-B：升級／外觀（與介面相同的 ParkOps 路徑，含全部條件檢查與扣款） */
@@ -188,6 +191,12 @@ function boot(): void {
         return r;
       },
       skins: (id: number) => game.ops.skinInfo(id),
+      /** M09-A：已建設施的體驗評分（與設施面板相同來源）與設施類型的評分（與建造選單相同來源） */
+      ratings: (id: number) => {
+        const r = game.guests.rides.get(id);
+        return r ? game.guests.rides.ratings(r) : null;
+      },
+      typeRatings: (defId: string) => rideExperience(defId),
       applySkin: (id: number, skin: RideSkin) => {
         const r = game.ops.applySkin(id, skin);
         if (r.ok) game.saves.changed();

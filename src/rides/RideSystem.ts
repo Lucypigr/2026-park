@@ -37,6 +37,7 @@ import {
   type RideModel,
   type SeatPose,
 } from './rideGeometry';
+import { rideRatings, type RideRatings } from './rideRatings';
 import { DEFAULT_SKIN, effectiveSpec, noUpgrades, SKIN_IDS, type RideSkin, type RideUpgrades } from './rideUpgrades';
 
 /** 遊客離開設施的原因 */
@@ -232,6 +233,14 @@ export class RideSystem {
   }
 
   /** 本輪剩餘秒數：運轉中為營運剩餘時間，登乘中為收集搭乘者的剩餘時間 */
+  /**
+   * M09-A：設施體驗評分（預製設施依類型取設定值；升級、外觀、移動都不改變）。
+   * 未來自訂軌道設施在此提供實際測得的 measured。
+   */
+  ratings(r: Ride): RideRatings {
+    return rideRatings({ defId: r.placement.def.id }) ?? { excitement: 0, intensity: 0, nausea: 0 };
+  }
+
   remaining(r: Ride): number | null {
     if (r.phase === 'running') return Math.max(0, r.spec.duration - r.timer);
     if (r.phase === 'boarding' && !r.admissionClosed) return Math.max(0, this.rules.boardWindow - r.timer);

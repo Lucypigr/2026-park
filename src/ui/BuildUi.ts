@@ -8,6 +8,7 @@ import { el, fmtSigned, type Hud } from './Hud';
 import { PriceStepper } from './PriceStepper';
 import type { SkinInfo, UpgradeInfo } from '../economy/ParkOps';
 import { UPGRADE_TRACKS, type RideSkin, type UpgradeTrack } from '../rides/rideUpgrades';
+import { RATING_META, rideExperience, type RatingKey, type RideExperience } from '../rides/rideRatings';
 
 const TILE_KIND_LABEL: Record<Tile['kind'], string> = { grass: '草地', entrance: '園區入口' };
 
@@ -186,6 +187,8 @@ export interface RideInfo {
   /** 已投入的升級／外觀費用（拆除不退還） */
   readonly upgradeSpent: number;
   readonly skinSpent: number;
+  // —— M09-A：體驗評分與說明 ——
+  readonly experience: RideExperience;
 }
 
 /** 遊樂設施營運資料來源（由 Game 實作） */
@@ -206,9 +209,10 @@ export interface RideUiSource {
 }
 
 /** M08-B：設施面板分頁 */
-type RideTab = 'ops' | 'upgrade' | 'skin';
+type RideTab = 'ops' | 'exp' | 'upgrade' | 'skin';
 const RIDE_TABS: { id: RideTab; label: string }[] = [
   { id: 'ops', label: '營運' },
+  { id: 'exp', label: '體驗' },
   { id: 'upgrade', label: '升級' },
   { id: 'skin', label: '外觀' },
 ];
@@ -216,6 +220,13 @@ const TRACK_ICONS: Record<UpgradeTrack, string> = {
   speed: `<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="13" r="8" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M12 13l4-4M10 3h4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>`,
   structure: `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 4 6v6c0 4.5 3.4 7.8 8 9 4.6-1.2 8-4.5 8-9V6z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/><path d="M8.5 12l2.5 2.5 4.5-5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>`,
   comfort: `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20s-7-4.4-7-10a4 4 0 0 1 7-2.6A4 4 0 0 1 19 10c0 5.6-7 10-7 10z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/></svg>`,
+};
+
+/** M09-A：體驗評分圖示（自製 SVG）：樂趣度＝星形、刺激度＝閃電、暈眩度＝螺旋 */
+const RATING_ICONS: Record<RatingKey, string> = {
+  excitement: `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.5l2.6 5.3 5.8.8-4.2 4.1 1 5.8L12 16.8l-5.2 2.7 1-5.8-4.2-4.1 5.8-.8z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/></svg>`,
+  intensity: `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M13.5 3 5.5 13.5h5.5L9.5 21l9-11h-5.7z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/></svg>`,
+  nausea: `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 12.2a1.2 1.2 0 1 1 1.2-1.2 3 3 0 0 1-3 3 4 4 0 0 1-4-4 5.5 5.5 0 0 1 5.5-5.5A7 7 0 0 1 18.7 11a8.3 8.3 0 0 1-8.3 8.3" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>`,
 };
 
 /** 遊客／營運提供給介面的資料（由 Game 實作） */
@@ -623,6 +634,9 @@ export class BuildUi {
       const facing = needsPathAccess(def) ? [`入口朝${['南', '西', '北', '東'][t.rot]}`] : [];
       this.meta([t.kind === 'move' ? '移動不收費' : fmtMoney(def.cost), `${s.w}×${s.d}`, ...facing]);
       this.facilityStatus(pv, coarse, t.kind === 'move');
+      // M09-A：遊樂設施的體驗評分（與已建設施面板同一來源）
+      const exp = rideExperience(def.id);
+      if (exp) this.experiencePane(def.id, exp);
       this.setActions([
         { id: 'rotate', label: '旋轉', aria: '旋轉 90 度', icon: ROTATE_ICON, run: () => this.ctl.rotate() },
         { id: 'confirm', label: t.kind === 'move' ? '確認移動' : '確認', aria: t.kind === 'move' ? '確認移動' : '確認建造', tone: 'primary', disabled: !(pv?.kind === 'facility' && pv.check.ok), run: () => this.ctl.confirm() },
@@ -818,6 +832,7 @@ export class BuildUi {
     this.ridePrice.root.hidden = false;
     this.ridePrice.set(r.price);
     this.ridePrice.root.title = `參考價 ${fmtMoney(r.reference)}；每輪營運成本 ${fmtMoney(r.runCost)}；調價只影響之後排隊的遊客`;
+    if (this.rideTab === 'exp') return this.renderExperience(p, r);
     if (this.rideTab === 'upgrade') return this.renderUpgrades(p, r);
     if (this.rideTab === 'skin') return this.renderSkins(p, r);
     const t = r.today;
@@ -896,6 +911,55 @@ export class BuildUi {
       { id: 'demolish', label: `拆除 +${fmtMoney(refund)}`, aria: r.lock ? `拆除（${r.lock}）` : '拆除', tone: 'danger', run: () => this.ctl.requestDemolish() },
       { id: 'close', label: '關閉', aria: '關閉設施資訊', run: () => this.ctl.cancel() },
     ]);
+  }
+
+  /**
+   * M09-A：體驗評分區塊（建造預覽與設施面板「體驗」分頁共用）：三項評分的數值、量條、程度與設施說明。
+   * 各評分使用不同色系，不以「高＝好」的顏色表示；刺激度與暈眩度不是品質分數。
+   */
+  private experiencePane(defId: string, exp: RideExperience): void {
+    const key = `exp|${defId}|${exp.lines.map((l) => `${l.key}:${l.value}:${l.band.key}`).join(',')}|${exp.note}`;
+    this.pane(key, () => {
+      const box = el('div', 'ride-exp');
+      box.dataset.ride = defId;
+      box.setAttribute('role', 'group');
+      box.setAttribute('aria-label', '設施體驗評分');
+      if (exp.note) box.append(el('p', 'exp-note', exp.note));
+      const list = el('dl', 'exp-list');
+      for (const l of exp.lines) {
+        const row = el('div', 'exp-row');
+        row.dataset.rating = l.key;
+        row.dataset.band = l.band.key;
+        row.title = `${l.label}（${RATING_META[l.key].en}）：${RATING_META[l.key].hint}`;
+        const dt = el('dt', 'exp-k', `${RATING_ICONS[l.key]}<span>${l.label}</span>`);
+        const dd = el('dd', 'exp-v');
+        const num = el('span', 'exp-num');
+        num.textContent = String(l.value);
+        const band = el('span', 'exp-band');
+        band.textContent = l.band.label;
+        dd.append(num, band);
+        const bar = el('span', 'exp-bar');
+        bar.setAttribute('role', 'meter');
+        bar.setAttribute('aria-valuemin', '0');
+        bar.setAttribute('aria-valuemax', '100');
+        bar.setAttribute('aria-valuenow', String(l.value));
+        bar.setAttribute('aria-label', `${l.label} ${l.value}，${l.band.label}`);
+        const fill = el('span', 'exp-fill');
+        fill.style.width = `${l.value}%`;
+        bar.append(fill);
+        row.append(dt, dd, bar);
+        list.append(row);
+      }
+      box.append(list);
+      return [box];
+    });
+  }
+
+  /** M09-A：體驗分頁（只顯示評分；升級與外觀不改變評分） */
+  private renderExperience(p: Placement, r: RideInfo): void {
+    this.experiencePane(p.def.id, r.experience);
+    this.status('評分為設施類型的設計值，升級與外觀不改變；刺激度不是越高越好，暈眩度不是品質分數', 'info');
+    this.setActions([{ id: 'close', label: '關閉', aria: '關閉設施資訊', run: () => this.ctl.cancel() }]);
   }
 
   /** M08-B：升級分頁：三條路線的目前階級、目前與下一階效果、費用、門檻（未解鎖原因）；升級需在情境列確認後才扣款 */

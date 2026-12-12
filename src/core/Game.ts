@@ -22,6 +22,7 @@ import { GameState } from '../state/GameState';
 import { Settings } from '../state/Settings';
 import { fmtMoney } from '../build/ParkBuildings';
 import { CONDITION_LABELS, conditionOf, DURABILITY_RULES, RIDE_STATUS_LABELS } from '../rides/rideConfig';
+import { rideExperience } from '../rides/rideRatings';
 import { BuildUi, type BinInfo, type GuestInfo, type RideInfo, type ServiceInfo, type StaffInfo, type StaffRoomInfo } from '../ui/BuildUi';
 import { StaffPanel, type StaffPanelSource } from '../ui/StaffPanel';
 import { STAFF_KINDS, STAFF_RULES, STAFF_STATE_LABELS, TASK_LABELS } from '../staff/staffConfig';
@@ -494,6 +495,8 @@ export class Game implements SaveHost {
       model: r.placement.def.model,
       upgradeSpent: r.upgradeSpent,
       skinSpent: r.skinSpent,
+      // M09-A
+      experience: rideExperience({ defId: r.placement.def.id, measured: rs.ratings(r) })!,
     };
   }
 
