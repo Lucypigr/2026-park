@@ -3533,6 +3533,12 @@ body {
   background: #fff;
   border-color: rgba(31, 59, 51, 0.6);
 }
+@media (pointer: coarse) {
+  .gp-member {
+    height: 28px;
+    min-width: 40px;
+  }
+}
 /* 營運面板：遊客類型表（表頭為定位容器：讓 .sr-only 留在捲動區內，不撐大 HUD 的可捲動範圍） */
 .pf-table th[scope='col'] {
   position: relative;
