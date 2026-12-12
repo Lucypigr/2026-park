@@ -294,7 +294,7 @@ if (only('desktop')) {
   await sleep(500);
   const saved = await G(page, () => window.__TPT__.save.read('main'));
   const sl = saved?.file?.park?.land;
-  check(`[${L}] 自動存檔 v7（M09-B）：地圖版本、16 塊擁有、12 筆購買`, saved?.file?.version === 7 && sl?.mapVersion === 1 && sl.owned.length === 16 && sl.purchases.length === 12, JSON.stringify(sl).slice(0, 200));
+  check(`[${L}] 自動存檔 v8（M09-C）：地圖版本、16 塊擁有、12 筆購買`, saved?.file?.version === 8 && sl?.mapVersion === 1 && sl.owned.length === 16 && sl.purchases.length === 12, JSON.stringify(sl).slice(0, 200));
   const before = { money: await money(page), n: await facilityCount(page), land: (await land(page)).purchases };
   await page.reload();
   await page.waitForFunction(() => window.__TPT__?.ready === true);
@@ -349,7 +349,7 @@ for (const [tag, fixture] of [
     check(`[${L}] 聲望與歷史最高等級保留`, Math.abs(rep.value - old.park.ops.reputation.value) < 1e-9 && rep.maxLevel === old.park.ops.reputation.maxLevel);
   }
   const saved = await G(page, () => window.__TPT__.save.read('main'));
-  check(`[${L}] 匯入後主存檔為 v7（M09-B）`, saved.file.version === 7 && saved.file.park.land.owned.length === 4);
+  check(`[${L}] 匯入後主存檔為 v8（M09-C）`, saved.file.version === 8 && saved.file.park.land.owned.length === 4);
   await G(page, () => window.__TPT__.ops.setReputation(window.__TPT__.ops.reputation().value, 2));
   const b = await G(page, () => window.__TPT__.land.buy(5));
   check(`[${L}] 遷移後可購買土地`, b.ok && b.cost === 8000, JSON.stringify(b));
