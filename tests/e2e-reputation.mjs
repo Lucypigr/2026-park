@@ -121,6 +121,9 @@ if (only('desktop')) {
   await page.click('.ops-close');
 
   // —— 第 1 日：注入聲望 59 → 結算後升到 Lv.2（升級通知） ——
+  // M08-A 的生成頻率檢查（每次嘗試一位遊客、間隔 2÷倍率）以「全部單人」模式重現；M09-C 群組模式為每次嘗試一組、
+  // 間隔再 × 期望人數，長期潛在人數維持同一基準（由 tests/unit/groups.test.ts 與 tests/compare-groups.ts 驗證）
+  check(`[${L}] 測試介面切換為全部單人生成（M08-A 生成頻率情境）`, await G(page, () => window.__TPT__.guests.setGroupMode('solo')));
   check(`[${L}] 測試注入聲望 59（準備中）`, await G(page, () => window.__TPT__.ops.setReputation(59)));
   await sleep(200);
   check(`[${L}] 狀態列更新為 59.0`, (await hudRep(page)).includes('59.0'));
