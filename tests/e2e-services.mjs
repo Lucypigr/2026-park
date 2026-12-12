@@ -262,7 +262,8 @@ if (only('desktop')) {
   txt = await ctxText(page);
   const gi = (await G(page, () => window.__TPT__.guests.list())).find((g) => g.id === gid);
   check(`[${L}] 遊客資訊：金錢、四項需求、滿意度、行為與目標`, [`遊客 #${gid}`, `剩餘 $${gi.money}`, '飽食度', '水分', '如廁舒適度', '體力', '滿意度', String(Math.round(gi.satisfaction))].every((s) => txt.includes(s)), txt);
-  check(`[${L}] 需求量條 5 條`, (await page.locator('.ctx-detail .d-bar').count()) === 5);
+  // M09-B：四項需求＋滿意度＋暈眩值（越高越不舒服）＝ 6 條
+  check(`[${L}] 需求量條 6 條（四項需求、滿意度、M09-B 暈眩值）`, (await page.locator('.ctx-detail .d-bar').count()) === 6 && txt.includes('暈眩值'));
   check(`[${L}] 近期想法（新到舊）`, gi.thoughts.length === 0 || txt.includes(gi.thoughts[gi.thoughts.length - 1]), `${JSON.stringify(gi.thoughts)} / ${txt}`);
   const firstItem = await page.$('.ctx-detail .d-item');
   const closeBtn = await page.$('.ctx-btn[data-action="close-guest"]');
@@ -351,7 +352,7 @@ for (const [label, device, shot] of [
   await G(page, (id) => window.__TPT__.guests.select(id), gid);
   await sleep(500);
   const gt = await ctxText(page);
-  check(`[${L}] 遊客資訊顯示四項需求與滿意度`, ['飽食度', '水分', '如廁舒適度', '體力', '滿意度'].every((s) => gt.includes(s)) && (await page.locator('.ctx-detail .d-bar').count()) === 5, gt);
+  check(`[${L}] 遊客資訊顯示四項需求、滿意度與暈眩值（M09-B）`, ['飽食度', '水分', '如廁舒適度', '體力', '滿意度', '暈眩值'].every((s) => gt.includes(s)) && (await page.locator('.ctx-detail .d-bar').count()) === 6, gt);
   await layoutCheck(page, `${L}+遊客資訊`);
   await contextInner(page, `${L}+遊客資訊`);
   await page.screenshot({ path: join(SHOTS, `${shot}-guest.png`) });
