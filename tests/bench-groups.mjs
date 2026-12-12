@@ -85,6 +85,7 @@ async function measure(mode) {
   await sleep(4000);
   const perf = await G(page, () => window.__TPT__.perf());
   await page.screenshot({ path: join(SHOTS, `bench-groups-${mode}.png`) });
+  // 模擬耗時：3 段 × 60 模擬秒取中位數（同一頁面、暫停渲染推進）
   const sim = await G(page, () => {
     const t = window.__TPT__;
     const gm = t.game.guests;
@@ -94,16 +95,23 @@ async function measure(mode) {
     const h0 = pf.cacheHits;
     let min = Infinity;
     let sum = 0;
-    const t0 = performance.now();
-    for (let s = 0; s < 60; s++) {
-      t.guests.simulate(1);
-      min = Math.min(min, gm.count);
-      sum += gm.count;
+    let n = 0;
+    const per = [];
+    for (let k = 0; k < 3; k++) {
+      t.ops.setClock(12 * 60);
+      const t0 = performance.now();
+      for (let s = 0; s < 60; s++) {
+        t.guests.simulate(1);
+        min = Math.min(min, gm.count);
+        sum += gm.count;
+        n++;
+      }
+      per.push((performance.now() - t0) / 60);
     }
-    const ms = performance.now() - t0;
+    per.sort((a, b) => a - b);
     t.ops.setClock(12 * 60);
     t.ops.setSpeed(1);
-    return { perSec: ms / 60, min, avg: sum / 60, searches: pf.searches - s0, cacheHits: pf.cacheHits - h0, groups: gm.groupList.length };
+    return { perSec: per[1], samples: per, min, avg: sum / n, searches: (pf.searches - s0) / 3, cacheHits: (pf.cacheHits - h0) / 3, groups: [...gm.groupList].length };
   });
   await finish(ctx);
   return { mode, n, perf, sim };
@@ -111,12 +119,12 @@ async function measure(mode) {
 
 const rows = [await measure('solo'), await measure('groups')];
 console.log(`\n機器：${os.cpus()[0]?.model ?? '?'} × ${os.cpus().length}；headless Chromium + SwiftShader（軟體渲染）`);
-console.log('模式 | 在園 | 群組數 | FPS | Frame (ms) | Draw Calls | Triangles | 模擬 ms／模擬秒 | 60 秒內 A* 搜尋 | 快取命中');
+console.log('模式 | 在園 | 群組數 | FPS | Frame (ms) | Draw Calls | Triangles | 模擬 ms／模擬秒（中位數，3 段） | 每 60 秒 A* 搜尋 | 快取命中');
 console.log('--- | --- | --- | --- | --- | --- | --- | --- | --- | ---');
 for (const r of rows) {
   const p = r.perf;
   console.log(
-    `${r.mode === 'solo' ? '全部單人' : '群組'} | ${r.sim.avg.toFixed(1)}（最少 ${r.sim.min}） | ${r.sim.groups} | ${p.fps?.toFixed?.(1) ?? p.fps} | ${p.frameMs?.toFixed?.(1) ?? p.frameMs} | ${p.drawCalls} | ${p.triangles?.toLocaleString?.('en-US') ?? p.triangles} | ${r.sim.perSec.toFixed(2)} | ${r.sim.searches} | ${r.sim.cacheHits}`,
+    `${r.mode === 'solo' ? '全部單人' : '群組'} | ${r.sim.avg.toFixed(1)}（最少 ${r.sim.min}） | ${r.sim.groups} | ${p.fps?.toFixed?.(1) ?? p.fps} | ${p.frameMs?.toFixed?.(1) ?? p.frameMs} | ${p.drawCalls} | ${p.triangles?.toLocaleString?.('en-US') ?? p.triangles} | ${r.sim.perSec.toFixed(2)}（${r.sim.samples.map((x) => x.toFixed(2)).join('／')}） | ${r.sim.searches.toFixed(1)} | ${r.sim.cacheHits.toFixed(1)}`,
   );
 }
 console.log(JSON.stringify(rows));
