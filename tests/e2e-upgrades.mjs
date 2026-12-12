@@ -113,7 +113,7 @@ if (only('desktop')) {
   if (inspected !== carousel) await G(page, (id) => window.__TPT__.game.build.inspect(id), carousel);
   await sleep(200);
   const tabs = await page.locator('.ctx-tab').allInnerTexts();
-  check(`[${L}] 設施面板有「營運／升級／外觀」分頁`, tabs.join(',') === '營運,升級,外觀', tabs.join(','));
+  check(`[${L}] 設施面板有「營運／體驗／升級／外觀」分頁（M09-A 加入體驗）`, tabs.join(',') === '營運,體驗,升級,外觀', tabs.join(','));
   let t = await ctxText(page);
   check(`[${L}] 營運分頁：容量、運轉時間、每輪耐久消耗、舒適加成、票價、耐久度、收益`, ['搭乘 0／12 人', '運轉 15 秒／輪', '磨損 −2.5%／輪', '舒適 無加成', '耐久度', '收入', '累計'].every((s) => t.includes(s)) && (await page.locator('.ride-price, [aria-label="設施票價"]').count()) >= 0, t.slice(0, 240));
 
