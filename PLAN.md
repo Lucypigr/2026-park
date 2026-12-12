@@ -535,8 +535,9 @@ D 良好後惡化（同 A，第 6 日解僱員工、關閉商店、門票 $20）
   - 桌面 1280×800：工具列含「土地」與土地模式排版。
   - 舊存檔：主選單匯入 v0.2.0（v3）與 M08-B（v5）真實存檔 → 原 32×32、升級／外觀／聲望保留、存檔 v6、可購買。
   - iPhone 13 直向／橫向觸控模擬：點擊選取、單指拖曳與雙指縮放不選取、排版、觸控確認購買、離開後沒有誤建造。
-  - 結果：<<LAND>>
-- M01–M08 完整 e2e 回歸：<<REG>>
+  - 結果：124 項全部通過（Chromium headless＋SwiftShader，手機為 Playwright 裝置模擬，不等同真機）。
+- M01–M08 完整 e2e 回歸（`db481ad`，正式建置子路徑 `/2026-park/`）：typecheck、unit 179/179、production build（主 chunk 1,003 kB，僅大小警告）；e2e 12 個檔案共 1,356 項全部通過——e2e 135、build 147、guests 90、rides 91、economy 139、services 106、save 162、staff 79、maint 95、reputation 94、upgrades 94、land 124。
+  - 第一次回歸發現 25 項失敗並已修正：工具列多了「土地」後，手機直向按鈕被擠壓使存檔圓點超出按鈕（≤1400px 規則覆寫手機留白；改為只在 901px 以上生效，直向畫質群組改用圖示）、直向轉橫向時工具列超出畫面；舊測試預期存檔 v5（改為 v6）、超出擁有土地的預覽原因改為「尚未擁有此土地」、觸控點選準確度只取擁有土地上的地格（一般模式不選取未擁有地格）。
 - 截圖（`screenshots/`）：`land-01-initial.png`（初始園區）、`land-02-mode.png`（土地模式）、`land-03-confirm.png`（購買確認）、`land-04-irregular.png`／`land-04-irregular-mode.png`（不規則邊界）、`land-05-full.png`／`land-05-full-mode.png`（全部擴建）、`land-06-reload.png`（重新整理後）、`land-panel-1280.png`、`land-panel-mobile-portrait.png`、`land-panel-mobile-landscape.png`、`bench-land-*.png`。
 
 ### 效能（`tests/bench-land.mjs`，正式建置、同時在園 50 人；SwiftShader headless Chromium，非實體 GPU、非真機）
