@@ -258,6 +258,8 @@ if (only('desktop')) {
   // —— 買滿 12 塊（Lv.4）——
   const order = [1, 2, 6, 3, 7, 11, 15];
   const all = await G(page, (order) => order.map((id) => window.__TPT__.land.buy(id)), order);
+  // 場景在下一個影格才依 revision 更新外框；等待更新完成再讀取（避免讀到上一個狀態）
+  await page.waitForFunction(() => window.__TPT__.land.view().fenceSegments === 4, null, { timeout: 5000 }).catch(() => {});
   s = await land(page);
   check(`[${L}] 依級距購買：第 6–8 塊 $12,000、第 9–12 塊 $18,000`, all.map((r) => r.cost).join() === '12000,12000,12000,18000,18000,18000,18000', JSON.stringify(all));
   check(`[${L}] 全部擴建：64×64＝4,096 格、外框 4 段、累計土地支出 $152,000`, s.summary.ownedArea === 4096 && s.summary.purchased === 12 && s.view.fenceSegments === 4 && s.summary.spent === 152000 && s.summary.nextPrice === null, JSON.stringify(s.summary));

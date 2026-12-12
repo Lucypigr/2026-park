@@ -590,9 +590,10 @@ D 良好後惡化（同 A，第 6 日解僱員工、關閉商店、門票 $20）
 - `tests/unit/ratings.test.ts`（6 組）：設定值與範圍、非遊樂設施為 null；分級門檻（含 19.9／20／79.9／80、超出範圍、NaN）與自訂分級；共用介面（實測值優先、限制範圍、回傳複本、無平均欄位）；新建／移動／三條路線升級／外觀後評分不變且升級效果照常、營運一天後不變；**把評分改成 0 或 100 時，同一種子兩天的營運、收費、維修、報表與資金完全相同**（評分不影響營運）；存檔不含評分、仍為 v6、讀檔與 M08-B 真實存檔後評分正確並保留升級／外觀／土地／聲望。
 - `tests/unit/rides.test.ts` 的營運資料測試加入評分設計值。
 - 單元測試全部：185／185 通過。
-- `tests/e2e-ratings.mjs`：<<RATE>>
-- 受影響的瀏覽器回歸：<<REG9>>
-- 截圖（`screenshots/`）：`ratings-build-carousel.png`（建造預覽）、`ratings-panel-carousel.png`／`ratings-panel-ferris-wheel.png`／`ratings-panel-pirate-ship.png`（三種設施的「體驗」分頁）、`ratings-mobile-portrait-build.png`／`ratings-mobile-portrait-panel.png`、`ratings-mobile-landscape-build.png`／`ratings-mobile-landscape-panel.png`。
+- `tests/e2e-ratings.mjs`：96 項全部通過（桌面 39、M08-B 存檔匯入 5、iPhone 13 直向／橫向各 26；SwiftShader，手機為裝置模擬）。
+- 完整瀏覽器回歸（`4910ebb`＋測試修正）：typecheck、unit 185/185、production build（主 chunk 1,007 kB，僅大小警告）；e2e 13 個檔案共 1,452 項全部通過——e2e 135、build 147、guests 90、rides 91、economy 139、services 106、save 162、staff 79、maint 95、reputation 94、upgrades 94、land 124、ratings 96。
+  - 回歸中修正：建造預覽加入評分後情境列變高，遮住 e2e-build 的測試地格 → 建造預覽改用精簡版（說明移到資訊標籤列、手機兩行卡片；手機直向情境列比第一版矮 47 px），桌面入口通道檢查前先移動鏡頭；e2e-upgrades 分頁預期改為「營運／體驗／升級／外觀」；e2e-land 買滿 12 塊後的外框段數在下一影格才更新，改為等待更新後再讀取（既有的時序問題，與評分無關）。
+- 截圖（`screenshots/`）：`ratings-build-carousel.png`（建造預覽，精簡版）、`ratings-panel-carousel.png`／`ratings-panel-ferris-wheel.png`／`ratings-panel-pirate-ship.png`（三種設施的「體驗」分頁）、`ratings-mobile-portrait-build.png`／`ratings-mobile-portrait-panel.png`、`ratings-mobile-landscape-build.png`／`ratings-mobile-landscape-panel.png`。
 
 ### 已知問題／未驗證
 - 手機為 Playwright iPhone 13 裝置模擬（SwiftShader），不等同真機。
