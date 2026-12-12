@@ -56,6 +56,24 @@ export interface GuestInfo {
   /** M09-B：目前目的地的主要選擇理由與最近的設施體驗想法 */
   readonly reason: string | null;
   readonly experience: { readonly text: string; readonly tone: 'good' | 'bad' | 'info' } | null;
+  /** M09-C：年齡層 */
+  readonly age: { readonly key: string; readonly label: string };
+  /** M09-C：群組（id 為 null＝單人或已脫離群組） */
+  readonly group: GuestGroupInfo;
+}
+
+/** M09-C：遊客面板的群組資訊 */
+export interface GuestGroupInfo {
+  readonly id: number | null;
+  readonly type: string;
+  readonly typeLabel: string;
+  readonly size: number;
+  /** 群組狀態與共同活動（單人為 null） */
+  readonly state: string | null;
+  readonly activity: string | null;
+  /** 正在等待的成員（還在設施內或路上） */
+  readonly waitingFor: readonly number[];
+  readonly members: readonly { readonly id: number; readonly age: string; readonly leader: boolean; readonly self: boolean }[];
 }
 
 /** M06：選取商店／廁所／長椅時顯示的營運資料 */
@@ -246,6 +264,8 @@ export interface GuestUiSource {
   parkHint(): { text: string; tone: 'ok' | 'info' | 'warn' } | null;
   selected(): GuestInfo | null;
   clearSelection(): void;
+  /** M09-C：切換到同群組的其他成員 */
+  selectGuest(id: number): void;
 }
 
 interface Action {
@@ -726,12 +746,15 @@ export class BuildUi {
   private renderGuest(g: GuestInfo): void {
     this.context.dataset.mode = 'guest';
     // M09-B：遊客類型標籤放在標題列（資訊標籤列維持一行，手機情境列不增高）
-    const titleKey = `${g.id}|${g.profile.key}`;
+    const titleKey = `${g.id}|${g.profile.key}|${g.age.key}`;
     if (this.ctxTitle.dataset.key !== titleKey || !this.ctxTitle.querySelector('.profile-chip')) {
       this.ctxTitle.dataset.key = titleKey;
       const chip = el('span', `ctx-chip profile-chip pf-${g.profile.key}`, g.profile.label);
       chip.setAttribute('aria-label', `遊客類型：${g.profile.label}`);
-      this.ctxTitle.replaceChildren(document.createTextNode(`遊客 #${g.id}`), chip);
+      // M09-C：年齡層（與個性分開；只影響可接受刺激度）
+      const age = el('span', `age-chip age-${g.age.key}`, g.age.label);
+      age.setAttribute('aria-label', `年齡層：${g.age.label}`);
+      this.ctxTitle.replaceChildren(document.createTextNode(`遊客 #${g.id}`), chip, age);
     }
     this.meta([g.state, `已參觀 ${g.visited}／${g.goal}`, `已搭乘 ${g.ridesTaken} 次`, `剩餘 ${fmtMoney(g.money)}`]);
     const tone = (v: number) => (v < 20 ? 'warn' : v < 40 ? 'low' : undefined);
@@ -753,7 +776,8 @@ export class BuildUi {
   private guestPane(g: GuestInfo): void {
     const n = Math.round(g.nausea);
     const exp = g.experience;
-    const key = ['guest', g.id, g.profile.key, g.profile.ideal, g.profile.max, g.profile.tolerance, n, g.nauseaKey, exp?.text ?? ''].join('|');
+    const gr = g.group;
+    const key = ['guest', g.id, g.profile.key, g.profile.ideal, g.profile.max, g.profile.tolerance, n, g.nauseaKey, exp?.text ?? '', JSON.stringify(gr)].join('|');
     this.pane(key, () => {
       const box = el('div', 'guest-pref');
       box.dataset.profile = g.profile.key;
@@ -771,6 +795,7 @@ export class BuildUi {
       const st = el('p', `gp-naus nl-${g.nauseaKey}`);
       st.textContent = `舒適狀態：${g.nauseaLabel}（暈眩值越高越不舒服）`;
       box.append(facts, st);
+      box.append(this.groupLine(gr));
       if (exp) {
         const e = el('p', `gp-exp tone-${exp.tone}`);
         e.textContent = `最近體驗：「${exp.text}」`;
@@ -778,6 +803,38 @@ export class BuildUi {
       }
       return [box];
     });
+  }
+
+  /** M09-C：群組摘要（類型、編號、人數、狀態與共同活動、等待中的成員）＋切換成員按鈕 */
+  private groupLine(gr: GuestGroupInfo): HTMLElement {
+    const line = el('p', 'gp-group');
+    line.dataset.group = gr.id === null ? '' : String(gr.id);
+    line.dataset.type = gr.type;
+    if (gr.id === null) {
+      line.textContent = gr.type === 'solo' ? '同行：單人遊客' : `同行：${gr.typeLabel}（已單獨行動）`;
+      return line;
+    }
+    const txt = el('span', 'gp-group-text');
+    const parts = [`${gr.typeLabel} #${gr.id}・${gr.size} 人`];
+    if (gr.state) parts.push(gr.state);
+    if (gr.activity) parts.push(`共同目的地：${gr.activity}`);
+    if (gr.waitingFor.length) parts.push(`等待 ${gr.waitingFor.map((id) => `#${id}`).join('、')}`);
+    txt.textContent = parts.join('｜');
+    line.append(txt);
+    const list = el('span', 'gp-members');
+    list.setAttribute('role', 'group');
+    list.setAttribute('aria-label', '同群組成員');
+    for (const m of gr.members) {
+      if (m.self) continue;
+      const b = el('button', 'gp-member', `#${m.id}${m.leader ? '★' : ''}`) as HTMLButtonElement;
+      b.type = 'button';
+      b.dataset.member = String(m.id);
+      b.setAttribute('aria-label', `查看成員 #${m.id}（${m.age}${m.leader ? '・領隊' : ''}）`);
+      b.addEventListener('click', () => this.guestSrc?.selectGuest(m.id));
+      list.append(b);
+    }
+    line.append(list);
+    return line;
   }
 
   private renderStaff(s: StaffInfo): void {

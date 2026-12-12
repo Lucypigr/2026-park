@@ -235,7 +235,7 @@ test('M09-B：評分只透過遊客偏好影響營運（刺激度超過上限拒
 });
 
 test('存檔：M09-B 起為 v7（新增每日遊客類型統計），仍不保存評分；讀檔與 M08-B 真實存檔遷移後評分正確，升級／外觀／土地／聲望保留', () => {
-  assert.equal(SAVE_VERSION, 7);
+  assert.equal(SAVE_VERSION, 8); // M09-C 起為 v8
   const w = world();
   assert.ok(w.guests.rides.setUpgrades(w.ids.pirate, { speed: 1, structure: 0, comfort: 1 }));
   fullDay(w);

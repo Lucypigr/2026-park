@@ -4,7 +4,8 @@ import { RoadNetwork } from '../build/RoadNetwork';
 import type { Rotation } from '../build/footprint';
 import { ECONOMY, type Speed } from '../economy/economyConfig';
 import { FINANCE_KINDS, isIncomeKind, type FinanceKind, type FinanceRecord, type KindTotals } from '../economy/Finance';
-import type { DayReport, DemandReport, ProfileReport, SafePhase } from '../economy/ParkOps';
+import type { DayReport, DemandReport, GroupReport, GroupTypeStats, ProfileReport, SafePhase } from '../economy/ParkOps';
+import { AGE_CLASSES, GROUP_TYPES, type AgeClass, type GroupLeaveReason, type GroupType } from '../guests/groups';
 import { PROFILE_KEYS, type ProfileKey } from '../guests/guestProfiles';
 import { levelFor, MAX_LEVEL, REPUTATION_RULES, type ReputationDay, type ReputationSnapshot } from '../economy/reputation';
 import { GridMap } from '../map/GridMap';
@@ -29,7 +30,7 @@ import { GAME_VERSION } from '../version';
  *    v6：M08-C 地圖設定版本與最大範圍、已擁有地塊、土地購買紀錄；財務新增土地購買支出；報表加上土地購買支出。
  */
 export const SAVE_FORMAT = 'tiny-park-tycoon-save';
-export const SAVE_VERSION = 7;
+export const SAVE_VERSION = 8;
 
 /** M08-C：地圖設定版本（最大範圍／地塊大小改變時遞增） */
 export const LAND_MAP_VERSION = 1;
@@ -223,7 +224,19 @@ export const MIGRATIONS: Readonly<Record<number, Migration>> = {
   // v6（M08-C／v0.3.0）→ v7（M09-B）：舊報表沒有遊客類型與暈眩統計（profiles＝null，介面顯示「無資料」）；
   // 拒絕原因新增「刺激度不合」——舊版沒有這項檢查，因此舊報表的此項拒絕確實為 0。遊客為當日執行期資料，不新增遊客存檔。其餘資料完全保留
   6: migrateV6toV7,
+  // v7（M09-B）→ v8（M09-C）：舊報表沒有群組遊客統計（groups＝null，介面顯示「無資料」）。群組為當日執行期資料，不新增存檔。其餘資料完全保留
+  7: migrateV7toV8,
 };
+
+function migrateV7toV8(raw: Record<string, unknown>): Record<string, unknown> {
+  if (!isObj(raw.park)) return raw;
+  const park: Record<string, unknown> = { ...raw.park };
+  if (isObj(park.ops)) {
+    const ops = park.ops;
+    park.ops = { ...ops, reports: Array.isArray(ops.reports) ? ops.reports.map((r) => (isObj(r) ? { groups: null, ...r } : r)) : ops.reports };
+  }
+  return { ...raw, park };
+}
 
 function migrateV6toV7(raw: Record<string, unknown>): Record<string, unknown> {
   if (!isObj(raw.park)) return raw;
@@ -1103,7 +1116,66 @@ function validateReport(v: V, raw: unknown): DayReport {
     reputation,
     demand: o.demand === null ? null : validateDemand(v.at('demand'), o.demand, nums.admissions, nums.rejected),
     profiles: o.profiles === null ? null : validateProfiles(v.at('profiles'), o.profiles, nums, rejectReasons.intensity),
+    groups: o.groups === null ? null : validateGroups(v.at('groups'), o.groups, nums),
   };
+}
+
+/** M09-C：每日群組統計（各類型合計須與報表的入園、搭乘、各項收入、離園、提早離園一致） */
+function validateGroups(
+  v: V,
+  raw: unknown,
+  nums: { admissions: number; ridesCompleted: number; earlyLeaves: number; guestsLeft: number; ticketRevenue: number; rideRevenue: number; foodRevenue: number },
+): GroupReport {
+  const o = v.obj(raw);
+  const tv = v.at('byType');
+  const to = tv.obj(o.byType);
+  const byType = {} as Record<GroupType, GroupTypeStats>;
+  for (const k of GROUP_TYPES) {
+    const kv = tv.at(k);
+    const ko = kv.obj(to[k]);
+    const int = (f: string) => kv.at(f).num(ko[f], { int: true, min: 0 });
+    const money = (f: string) => kv.at(f).num(ko[f], { min: 0 });
+    const st: GroupTypeStats = {
+      groups: int('groups'),
+      guests: int('guests'),
+      left: int('left'),
+      satisfactionSum: money('satisfactionSum'),
+      ticket: money('ticket'),
+      ride: money('ride'),
+      food: money('food'),
+      rides: int('rides'),
+    };
+    if (st.groups > st.guests) kv.at('groups').fail('組數超過人數');
+    if (st.satisfactionSum > st.left * 100 + EPS) kv.at('satisfactionSum').fail('超過離園人數 × 100');
+    byType[k] = st;
+  }
+  if (byType.solo.groups !== byType.solo.guests) tv.at('solo').fail('單人組數須等於人數');
+  const counts = <K extends string>(key: string, keys: readonly K[]): Record<K, number> => {
+    const cv = v.at(key);
+    const co = cv.obj(o[key]);
+    const out = {} as Record<K, number>;
+    for (const k of keys) out[k] = cv.at(k).num(co[k], { int: true, min: 0 });
+    return out;
+  };
+  const g: GroupReport = {
+    byType,
+    ages: counts<AgeClass>('ages', AGE_CLASSES),
+    rejectedGroups: v.at('rejectedGroups').num(o.rejectedGroups, { int: true, min: 0 }),
+    turnedAwayGroups: v.at('turnedAwayGroups').num(o.turnedAwayGroups, { int: true, min: 0 }),
+    earlyLeave: counts<'mood' | 'nausea'>('earlyLeave', ['mood', 'nausea']),
+    groupLeaves: counts<GroupLeaveReason>('groupLeaves', ['goal', 'mood', 'nausea', 'closing']),
+    waitAvg: o.waitAvg === null ? null : v.at('waitAvg').num(o.waitAvg, { min: 0 }),
+  };
+  const sum = (f: keyof GroupTypeStats) => GROUP_TYPES.reduce((a, k) => a + byType[k][f], 0);
+  if (sum('guests') !== nums.admissions) tv.fail('類型人數合計與入園人數不一致');
+  if (sum('rides') !== nums.ridesCompleted) tv.fail('類型搭乘合計與完成搭乘次數不一致');
+  if (sum('left') !== nums.guestsLeft) tv.fail('類型離園合計與離園人數不一致');
+  if (Math.abs(sum('ticket') - nums.ticketRevenue) > EPS) tv.fail('類型門票合計與門票收入不一致');
+  if (Math.abs(sum('ride') - nums.rideRevenue) > EPS) tv.fail('類型設施票價合計與設施收入不一致');
+  if (Math.abs(sum('food') - nums.foodRevenue) > EPS) tv.fail('類型餐飲合計與餐飲收入不一致');
+  if (AGE_CLASSES.reduce((a, k) => a + g.ages[k], 0) !== nums.admissions) v.at('ages').fail('年齡層合計與入園人數不一致');
+  if (g.earlyLeave.mood + g.earlyLeave.nausea !== nums.earlyLeaves) v.at('earlyLeave').fail('與提早離園人數不一致');
+  return g;
 }
 
 /** M09-B：每日遊客類型與暈眩統計（合計須與報表的入園、搭乘、拒絕、提早離園一致） */

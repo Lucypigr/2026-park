@@ -3,6 +3,7 @@ import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js
 import type { Guest } from '../guests/Guest';
 import type { GridMap } from '../map/GridMap';
 import type { RidePoseSource } from './RidePoses';
+import { GROUP_RULES } from '../guests/groups';
 
 /**
  * 遊客外觀與動畫（純視覺，邏輯不得讀取此處狀態）。
@@ -31,6 +32,8 @@ export interface Figure {
   readonly rideId: number | null;
   readonly exitFrom: number | null;
   readonly svcId: number | null;
+  /** M09-C：年齡層（兒童／青少年以共用模型縮小身高；員工沒有此欄位） */
+  readonly age?: string;
   /** 員工職業（staff 樣式：janitor 清潔人員、mechanic 維修技師） */
   readonly kind?: string;
 }
@@ -46,6 +49,8 @@ const WORK_STATES = new Set(['cleaning', 'emptying-bin', 'cleaning-restroom', 's
 
 /** 人偶總高約 0.56 格（約 1.7 公尺，1 格 ≈ 3 公尺） */
 const SCALE = 0.93;
+/** M09-C：年齡層身高比例（共用遊客模型等比例縮放，不新增模型或 Draw Call） */
+const AGE_SCALE: Readonly<Record<string, number>> = Object.fromEntries(Object.values(GROUP_RULES.ages).map((a) => [a.key, a.scale]));
 const HIP_Y = 0.27;
 const SHOULDER_Y = 0.455;
 const STRIDE = 0.55; // 每個步行週期前進距離（格）
@@ -231,6 +236,7 @@ export class GuestsView {
         };
         this.anim.set(g.id, a);
       }
+      this.s.setScalar(SCALE * (g.age ? (AGE_SCALE[g.age] ?? 1) : 1));
       // 就座姿勢（搭乘中）；切換行走／就座時記錄起點做短暫過渡
       const seated = poses ? poses.seat(g as Guest, alpha, this.tPos, this.tQuat) : null;
       const mode = seated ? 1 : 0;
@@ -302,7 +308,7 @@ export class GuestsView {
       } else {
         a.walk = 0;
         // 座位點為臀部位置：人偶原點（腳底）沿身體向下偏移
-        this.hip.set(0, HIP_Y * SCALE, 0).applyQuaternion(this.tQuat);
+        this.hip.set(0, HIP_Y * this.s.y, 0).applyQuaternion(this.tQuat);
         this.tPos.sub(this.hip);
       }
       if (a.blend < 1) {
@@ -378,7 +384,7 @@ export class GuestsView {
         p = new THREE.Vector3();
         this.drawn.set(g.id, p);
       }
-      this.v.set(0, 0.32 * SCALE, 0).applyQuaternion(a.quat);
+      this.v.set(0, 0.32 * this.s.y, 0).applyQuaternion(a.quat);
       p.copy(a.pos).add(this.v);
       if (g.id === selectedId) {
         this.ring.visible = true;

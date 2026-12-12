@@ -6,6 +6,7 @@ import {
   type ComplaintStat,
   type DayReport,
   type DemandReport,
+  type GroupReport,
   type ProfileReport,
   type ParkPhase,
   type ParkRating,
@@ -16,6 +17,7 @@ import {
 import { PARK_LEVELS, type LevelProgress, type ReputationDay } from '../economy/reputation';
 import type { RejectReason } from '../guests/GuestManager';
 import { GUEST_PROFILES, PROFILE_KEYS, type ProfileKey } from '../guests/guestProfiles';
+import { AGE_CLASSES, AGE_LABELS, GROUP_LEAVE_LABELS, GROUP_TYPE_LABELS, GROUP_TYPES, type GroupType } from '../guests/groups';
 import { el, fmtSigned } from './Hud';
 import { PriceStepper } from './PriceStepper';
 
@@ -45,6 +47,8 @@ export interface OpsSource {
   reputation(): OpsReputation;
   /** M09-B：遊客類型與暈眩 */
   profiles(): OpsProfiles;
+  /** M09-C：群組遊客 */
+  groups(): OpsGroups;
   /** 沒有可遊玩設施等提醒（無則 null） */
   warning(): string | null;
   records(): readonly FinanceRecord[];
@@ -100,6 +104,15 @@ export interface OpsProfiles {
   readonly sick: number;
   readonly resting: number;
   readonly today: ProfileReport;
+}
+
+/** M09-C：營運面板的群組摘要（組數與人數分開；單人每人一組） */
+export interface OpsGroups {
+  readonly groupsNow: Readonly<Record<GroupType, number>>;
+  readonly guestsNow: Readonly<Record<GroupType, number>>;
+  /** 目前正在等待成員／部分成員搭乘中的群組數 */
+  readonly waitingNow: number;
+  readonly today: GroupReport;
 }
 
 export type OpsTab = 'ops' | 'records' | 'report';
@@ -288,7 +301,8 @@ export class OpsPanel {
     const rp = s.reputation();
     const rk = [rp.value, rp.progress.level, rp.attraction, rp.demand, rp.rejectReasons, rp.history.length, rp.inPark];
     const pf = s.profiles();
-    const key = JSON.stringify([s.phase, s.day, fmtClock(s.minute), s.money, s.guestsInPark, t, g, warn, sat.rating, avg, sat.leaves, sat.complaints.map((x) => [x.reason, x.guests]), ck, uk, rk, pf]);
+    const gp = s.groups();
+    const key = JSON.stringify([s.phase, s.day, fmtClock(s.minute), s.money, s.guestsInPark, t, g, warn, sat.rating, avg, sat.leaves, sat.complaints.map((x) => [x.reason, x.guests]), ck, uk, rk, pf, gp]);
     if (key === this.dynKey) return;
     this.dynKey = key;
     const row = (k: string, v: string, cls = '') => `<tr class="${cls}"><th scope="row">${k}</th><td>${v}</td></tr>`;
@@ -339,6 +353,7 @@ export class OpsPanel {
       `</tbody></table>` +
       `<p class="ops-note">評價＝今日正常離園遊客的平均最終滿意度（異常清除不計入）；結算時以評價更新園區聲望，聲望決定之後的潛在客源</p>` +
       profileOps(pf, settled) +
+      groupOps(gp, settled) +
       `<h3>園區清潔</h3>` +
       `<table class="ops-table clean-table"><tbody>` +
       row('園區清潔度', cleanHtml(c.score)) +
@@ -464,6 +479,7 @@ export class OpsPanel {
       `</div>` +
       fameSection(r, hist) +
       profileSection(r) +
+      groupSection(r) +
       cleaningSection(r) +
       upkeepSection(r) +
       `<h3>設施表現與排行 <small>（依淨額排序）</small></h3>` +
@@ -871,6 +887,72 @@ function profileSection(r: DayReport): string {
     line('嚴重暈眩提前離園', `${p.nauseaLeave} 人`, p.nauseaLeave ? 'neg' : '') +
     line('最高暈眩 ≥ 60', `${p.highNausea} 人`) +
     line('平均最高暈眩值', p.peakNauseaAvg === null ? '無資料' : p.peakNauseaAvg.toFixed(1)) +
+    `</tbody></table>` +
+    `</div>`
+  );
+}
+
+/** M09-C：群組類型表頭（文字標籤；組數與人數分列標示） */
+const groupHead = () =>
+  `<thead><tr><th scope="col"><span class="sr-only">項目</span></th>${GROUP_TYPES.map((k) => `<th scope="col">${GROUP_TYPE_LABELS[k]}</th>`).join('')}</tr></thead>`;
+const avgOf = (sum: number, n: number, digits = 0) => (n > 0 ? (sum / n).toFixed(digits) : '—');
+const shareOf = (n: number, total: number) => (total > 0 ? `${Math.round((n / total) * 100)}%` : '—');
+
+/** M09-C：營運分頁的群組遊客（目前在園＝即時；今日＝開園以來累計；組數與人數分開） */
+function groupOps(p: OpsGroups, settled: boolean): string {
+  const today = settled ? '本日' : '今日';
+  const t = p.today.byType;
+  const cells = (f: (k: GroupType) => string) => GROUP_TYPES.map((k) => `<td>${f(k)}</td>`).join('');
+  const guests = GROUP_TYPES.reduce((a, k) => a + t[k].guests, 0);
+  const nowGroups = GROUP_TYPES.reduce((a, k) => a + p.groupsNow[k], 0);
+  const row = (k: string, v: string, cls = '') => `<tr class="${cls}"><th scope="row">${k}</th><td>${v}</td></tr>`;
+  const gt = p.today;
+  return (
+    `<h3>群組遊客</h3>` +
+    `<table class="ops-table pf-table gp-table">${groupHead()}<tbody>` +
+    `<tr data-row="groups-now"><th scope="row">目前在園（組）</th>${cells((k) => `${p.groupsNow[k]}`)}</tr>` +
+    `<tr data-row="guests-now"><th scope="row">目前在園（人）</th>${cells((k) => `${p.guestsNow[k]}`)}</tr>` +
+    `<tr data-row="groups-today"><th scope="row">${today}入園（組）</th>${cells((k) => `${t[k].groups}`)}</tr>` +
+    `<tr data-row="guests-today"><th scope="row">${today}入園（人）</th>${cells((k) => `${t[k].guests}`)}</tr>` +
+    `<tr data-row="share"><th scope="row">人數占比</th>${cells((k) => shareOf(t[k].guests, guests))}</tr>` +
+    `<tr data-row="sat"><th scope="row">平均滿意度</th>${cells((k) => avgOf(t[k].satisfactionSum, t[k].left))}</tr>` +
+    `<tr data-row="spend"><th scope="row">人均花費</th>${cells((k) => (t[k].guests ? money(Math.round((t[k].ticket + t[k].ride + t[k].food) / t[k].guests)) : '—'))}</tr>` +
+    `<tr data-row="rides"><th scope="row">人均搭乘</th>${cells((k) => avgOf(t[k].rides, t[k].guests, 1))}</tr>` +
+    `</tbody></table>` +
+    `<table class="ops-table pf-sum"><tbody>` +
+    row('目前在園群組', `${nowGroups} 組・等待成員中 ${p.waitingNow} 組`) +
+    row(`整組未入園（${today}）`, `${gt.rejectedGroups} 組（入園檢查）・${gt.turnedAwayGroups} 組（人數上限／道路）`, gt.rejectedGroups + gt.turnedAwayGroups ? 'neg' : '') +
+    row(`平均等待同伴（${today}）`, gt.waitAvg === null ? '無資料' : `${Math.round(gt.waitAvg)} 秒／人`) +
+    `</tbody></table>` +
+    `<p class="ops-note">「組」為群組數（單人每人一組）、「人」為遊客人數；客源、入園、評價與聲望一律以人計。每位成員各自付款、各自評分，沒有群組錢包；滿意度為正常離園者的平均。</p>`
+  );
+}
+
+/** M09-C：每日報表的群組遊客（舊版本存檔的報表顯示「無資料」，不以 0 代替） */
+function groupSection(r: DayReport): string {
+  const g = r.groups;
+  if (!g) return `<h3>群組遊客</h3><p class="ops-empty">此日為舊版本存檔的報表，沒有群組遊客資料（無資料）</p>`;
+  const t = g.byType;
+  const cells = (f: (k: GroupType) => string) => GROUP_TYPES.map((k) => `<td>${f(k)}</td>`).join('');
+  const line = (k: string, v: string, cls = '') => `<tr class="${cls}"><th scope="row">${k}</th><td>${v}</td></tr>`;
+  const leaves = (Object.keys(g.groupLeaves) as (keyof typeof g.groupLeaves)[]).filter((k) => g.groupLeaves[k] > 0);
+  return (
+    `<h3>群組遊客</h3>` +
+    `<div class="rep-grid">` +
+    `<table class="ops-table pf-table gp-table">${groupHead()}<tbody>` +
+    `<tr><th scope="row">入園（組）</th>${cells((k) => `${t[k].groups}`)}</tr>` +
+    `<tr><th scope="row">入園（人）</th>${cells((k) => `${t[k].guests}`)}</tr>` +
+    `<tr><th scope="row">平均滿意度</th>${cells((k) => avgOf(t[k].satisfactionSum, t[k].left))}</tr>` +
+    `<tr><th scope="row">門票＋設施</th>${cells((k) => money(t[k].ticket + t[k].ride))}</tr>` +
+    `<tr><th scope="row">餐飲</th>${cells((k) => money(t[k].food))}</tr>` +
+    `<tr><th scope="row">人均搭乘</th>${cells((k) => avgOf(t[k].rides, t[k].guests, 1))}</tr>` +
+    `</tbody></table>` +
+    `<table class="ops-table"><tbody>` +
+    line('年齡層（人）', AGE_CLASSES.map((k) => `${AGE_LABELS[k]} ${g.ages[k]}`).join('・')) +
+    line('整組未入園', `${g.rejectedGroups} 組・人數上限／道路 ${g.turnedAwayGroups} 組`) +
+    line('提早離園原因', `不開心 ${g.earlyLeave.mood}・暈眩 ${g.earlyLeave.nausea} 人`, g.earlyLeave.mood + g.earlyLeave.nausea ? 'neg' : '') +
+    line('群組離園', leaves.length ? leaves.map((k) => `${GROUP_LEAVE_LABELS[k]} ${g.groupLeaves[k]}`).join('・') + ' 組' : '—') +
+    line('平均等待同伴', g.waitAvg === null ? '無資料' : `${Math.round(g.waitAvg)} 秒／人`) +
     `</tbody></table>` +
     `</div>`
   );

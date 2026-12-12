@@ -784,7 +784,8 @@ test('D：每日遊客類型統計與入園／搭乘／拒絕／提早離園一�
 });
 
 test('D：存檔 v7：新存檔重新載入後報表（含遊客類型統計）、資金、設施完全保留；不保存個別遊客；統計不一致的存檔被拒絕', () => {
-  assert.equal(SAVE_VERSION, 7);
+  // M09-C 起最新存檔格式為 v8（v7 的遊客類型統計檢查不變）
+  assert.equal(SAVE_VERSION, 8);
   const w = world({ seed: 67, benches: 2 });
   fullDay(w);
   w.ops.nextDay();
@@ -814,7 +815,8 @@ test('D：七個舊版本真實存檔遷移到 v7：舊報表的遊客類型統�
   for (const name of FIXTURES) {
     const text = readFileSync(new URL(`../fixtures/${name}`, import.meta.url), 'utf8');
     const v6 = migrate(JSON.parse(text), undefined, 6) as { park: { ops: { reports: Record<string, unknown>[] } } };
-    const v7 = migrate(JSON.parse(text)) as typeof v6;
+    // 只遷移到 v7 檢查本步驟（M09-C 起最新版本為 v8，v7→v8 由 groups.test.ts 檢查）
+    const v7 = migrate(JSON.parse(text), undefined, 7) as typeof v6;
     assert.equal((v7 as unknown as { version: number }).version, 7, name);
     const strip = (r: Record<string, unknown>) => {
       const { profiles: _p, rejectReasons, ...rest } = r as { profiles?: unknown; rejectReasons: Record<string, number> };

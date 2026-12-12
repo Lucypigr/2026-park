@@ -1,7 +1,8 @@
 import * as THREE from 'three';
 import { CameraRig, deg } from '../camera/CameraRig';
-import { GUEST_STATE_LABELS } from '../guests/Guest';
+import { GUEST_STATE_LABELS, type Guest } from '../guests/Guest';
 import { DEFAULT_GUEST_CONFIG } from '../guests/guestConfig';
+import { AGE_LABELS, GROUP_RULES, GROUP_STATE_LABELS, GROUP_TYPE_LABELS } from '../guests/groups';
 
 /**
  * M08-A 效能基準專用：只有以 VITE_BENCH_GUESTS 建置的獨立測試版（tests/bench-guests.mjs）會提高同時在園上限。
@@ -23,7 +24,7 @@ import { Settings } from '../state/Settings';
 import { fmtMoney } from '../build/ParkBuildings';
 import { CONDITION_LABELS, conditionOf, DURABILITY_RULES, RIDE_STATUS_LABELS } from '../rides/rideConfig';
 import { rideExperience } from '../rides/rideRatings';
-import { BuildUi, type BinInfo, type GuestInfo, type RideInfo, type ServiceInfo, type StaffInfo, type StaffRoomInfo } from '../ui/BuildUi';
+import { BuildUi, type BinInfo, type GuestGroupInfo, type GuestInfo, type RideInfo, type ServiceInfo, type StaffInfo, type StaffRoomInfo } from '../ui/BuildUi';
 import { StaffPanel, type StaffPanelSource } from '../ui/StaffPanel';
 import { STAFF_KINDS, STAFF_RULES, STAFF_STATE_LABELS, TASK_LABELS } from '../staff/staffConfig';
 import type { Staff } from '../staff/StaffSystem';
@@ -166,6 +167,8 @@ export class Game implements SaveHost {
     this.buildUi = new BuildUi(this.hud, this.build, this.buildings, this.network, () => this.state.money);
     // —— 遊客（沿用同一份道路資料尋路） ——
     this.guests = new GuestManager(this.buildings, this.network, this.park.entrance, GUEST_CONFIG, (Date.now() & 0x7fffffff) || 1);
+    // M09-C：正式遊戲啟用群組遊客（單人、情侶、朋友、家庭）
+    this.guests.setGroupRules(GROUP_RULES);
     this.ridePoses = new RidePoses(map, this.guests.rides, this.guests.services);
     // M08-B：設施外觀由 RideSystem 資料決定（視圖只讀取並替換模型實例）
     this.world.buildings.setSkinSource((id) => this.guests.rides.get(id)?.skin ?? DEFAULT_SKIN);
@@ -187,6 +190,7 @@ export class Game implements SaveHost {
       parkHint: () => this.parkHint(),
       selected: () => this.guestInfo(),
       clearSelection: () => this.selectGuest(null),
+      selectGuest: (id) => this.selectGuest(id),
     });
     this.buildUi.setCleaningSource({
       bin: (id) => this.binInfo(id),
@@ -503,6 +507,25 @@ export class Game implements SaveHost {
     };
   }
 
+  /** M09-C：遊客面板的群組資訊 */
+  private groupInfo(g: Guest): GuestGroupInfo {
+    const grp = this.guests.group(g.groupId);
+    if (!grp) return { id: null, type: g.groupType, typeLabel: GROUP_TYPE_LABELS[g.groupType], size: 1, state: null, activity: null, waitingFor: [], members: [] };
+    const members = grp.members.map((id) => this.guests.get(id)).filter((m): m is Guest => !!m);
+    // 等待中的成員：自己正在等同伴時，列出仍在設施內或路上的成員
+    const waitingFor = g.state === 'group-wait' ? members.filter((m) => m !== g && m.state !== 'group-wait').map((m) => m.id) : [];
+    return {
+      id: grp.id,
+      type: grp.type,
+      typeLabel: GROUP_TYPE_LABELS[grp.type],
+      size: members.length,
+      state: GROUP_STATE_LABELS[grp.state],
+      activity: grp.departing ? null : grp.activity,
+      waitingFor,
+      members: members.map((m) => ({ id: m.id, age: AGE_LABELS[m.age], leader: m.id === grp.leader, self: m === g })),
+    };
+  }
+
   private guestInfo(): GuestInfo | null {
     const g = this.selectedGuest !== null ? this.guests.get(this.selectedGuest) : undefined;
     if (!g) return null;
@@ -552,6 +575,8 @@ export class Game implements SaveHost {
       nauseaKey: nauseaLevel(g.nausea),
       nauseaLabel: NAUSEA_LEVEL_LABELS[nauseaLevel(g.nausea)],
       reason: g.choiceReason,
+      age: { key: g.age, label: AGE_LABELS[g.age] },
+      group: this.groupInfo(g),
       experience: (() => {
         for (let i = g.thoughts.length - 1; i >= 0; i--) if (EXPERIENCE_THOUGHT.test(g.thoughts[i].key)) return { text: g.thoughts[i].text, tone: g.thoughts[i].tone };
         return null;
@@ -1062,6 +1087,21 @@ export class Game implements SaveHost {
           if (g.restFrom >= 0 && g.svcPhase === 'using') resting++;
         }
         return { keys: PROFILE_KEYS, labels: PROFILE_KEYS.map((k) => GUEST_PROFILES[k].label), inPark, sick, resting, today: ops().profilesToday };
+      },
+      groups: () => {
+        const zero = () => ({ solo: 0, couple: 0, friends: 0, family: 0 });
+        const groupsNow = zero();
+        const guestsNow = zero();
+        let waitingNow = 0;
+        for (const g of this.guests.all) {
+          guestsNow[g.groupType]++;
+          if (g.groupId === null) groupsNow.solo += g.groupType === 'solo' ? 1 : 0;
+        }
+        for (const grp of this.guests.groupList) {
+          groupsNow[grp.type]++;
+          if (grp.state === 'waiting' || grp.state === 'partial' || grp.state === 'regrouping') waitingNow++;
+        }
+        return { groupsNow, guestsNow, waitingNow, today: ops().groupsToday };
       },
       records: () => this.finance.entries,
       facilityName: (id) => {

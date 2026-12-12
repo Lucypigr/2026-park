@@ -10,6 +10,7 @@ import { showFatalError } from './ui/Hud';
 import type { RideSkin, UpgradeTrack } from './rides/rideUpgrades';
 import { capturePark } from './save/parkSave';
 import { SAVE_VERSION, validateSave, type ParkSave } from './save/saveFormat';
+import { GROUP_RULES } from './guests/groups';
 
 declare global {
   interface Window {
@@ -121,7 +122,39 @@ function boot(): void {
           peakNausea: g.peakNausea,
           choiceReason: g.choiceReason,
           earlyLeave: g.earlyLeave,
+          // M09-C
+          age: g.age,
+          groupType: g.groupType,
+          groupId: g.groupId,
+          groupWaitTime: g.groupWaitTime,
+          earlyReason: g.earlyReason,
+          lane: g.lane,
         })),
+      /** M09-C：目前園內的群組（2 人以上） */
+      groups: () =>
+        [...game.guests.groupList].map((grp) => ({
+          id: grp.id,
+          type: grp.type,
+          members: [...grp.members],
+          leader: grp.leader,
+          state: grp.state,
+          target: grp.target,
+          activity: grp.activity,
+          willing: [...grp.willing],
+          departing: grp.departing,
+          leaveReason: grp.leaveReason,
+          decisions: grp.decisions,
+        })),
+      /**
+       * M09-C：測試用的生成模式（只在園內沒有遊客時可切換）：'groups'＝正式遊戲的群組生成；
+       * 'solo'＝M09-B 以前的全部單人生成（重現原有單人行為的固定情境）。
+       */
+      setGroupMode: (mode: 'groups' | 'solo') => {
+        if (game.guests.count > 0) return false;
+        game.guests.setGroupRules(mode === 'groups' ? GROUP_RULES : null);
+        return true;
+      },
+      groupMode: () => (game.guests.groupRulesActive ? 'groups' : 'solo'),
       /** M09-B：設定遊客暈眩值（測試用；只改數值，行為依正常決策時機反應） */
       setNausea: (id: number, value: number) => {
         const g = game.guests.get(id);
@@ -384,6 +417,8 @@ function boot(): void {
       /** M08-A：聲望、等級進度、吸引力、今日客源與聲望歷史 */
       /** M09-B：今日遊客類型與暈眩統計（結算畫面時為剛結算的那一天） */
       profiles: () => game.ops.profilesToday,
+      /** M09-C：今日群組統計（結算畫面時為剛結算的那一天） */
+      groups: () => game.ops.groupsToday,
       reputation: () => ({
         value: game.ops.reputation.value,
         maxLevel: game.ops.reputation.maxLevel,

@@ -17,6 +17,7 @@ import { ParkBuildings, type Placement } from '../../src/build/ParkBuildings.ts'
 import { RoadNetwork } from '../../src/build/RoadNetwork.ts';
 import { GuestManager } from '../../src/guests/GuestManager.ts';
 import { DEFAULT_GUEST_CONFIG } from '../../src/guests/guestConfig.ts';
+import { GROUP_RULES } from '../../src/guests/groups.ts';
 import { Finance } from '../../src/economy/Finance.ts';
 import { GameClock, ParkOps } from '../../src/economy/ParkOps.ts';
 
@@ -28,6 +29,8 @@ export interface SimOptions {
   layout: Layout;
   /** 歷史最高等級（聲望同時設定；影響吸引力倍率） */
   level?: 1 | 2 | 3;
+  /** M09-C：啟用群組遊客（正式遊戲的設定）；false＝全部單人（M09-B 以前的行為） */
+  groups?: boolean;
 }
 
 export function buildPark(o: SimOptions) {
@@ -38,6 +41,7 @@ export function buildPark(o: SimOptions) {
   const buildings = new ParkBuildings(layout.map, layout.entrance, finance);
   const network = new RoadNetwork(layout.map, layout.entrance, buildings);
   const guests = new GuestManager(buildings, network, layout.entrance, DEFAULT_GUEST_CONFIG, o.seed);
+  if (o.groups) guests.setGroupRules(GROUP_RULES);
   buildings.subscribe(() => {
     network.recompute();
     guests.worldChanged();

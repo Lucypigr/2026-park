@@ -1,10 +1,11 @@
-import type { GuestEvent, GuestManager, RejectReason } from '../guests/GuestManager';
+import type { EarlyLeaveReason, GuestEvent, GuestManager, RejectReason } from '../guests/GuestManager';
 import type { GameState } from '../state/GameState';
 import type { ChunkStatus, LandOwnership } from '../map/land';
 import { ECONOMY, minutesPerSecond, type EconomyConfig, type Speed } from './economyConfig';
 import { summarize, type Finance, type FinanceClock, type KindTotals } from './Finance';
 import { MOOD_REASON_LABELS, type MoodReason } from '../guests/needsConfig';
 import { NAUSEA_RULES, type ProfileKey } from '../guests/guestProfiles';
+import { AGE_CLASSES, GROUP_TYPES, type AgeClass, type GroupLeaveReason, type GroupType } from '../guests/groups';
 import type { ServiceKind } from '../services/serviceConfig';
 import { levelDef, Reputation, type ReputationDay, type ReputationSnapshot } from './reputation';
 import {
@@ -195,7 +196,53 @@ export interface DayReport {
   readonly demand: DemandReport | null;
   // —— M09-B：遊客類型與暈眩（v6 以前的舊報表沒有資料，為 null，介面顯示「無資料」） ——
   readonly profiles: ProfileReport | null;
+  // —— M09-C：群組遊客（v7 以前的舊報表沒有資料，為 null，介面顯示「無資料」） ——
+  readonly groups: GroupReport | null;
 }
+
+/** M09-C：一種群組類型的當日統計（人數、花費、搭乘皆以「人」計；groups 為組數，單人每人一組） */
+export interface GroupTypeStats {
+  /** 入園組數與入園人數 */
+  readonly groups: number;
+  readonly guests: number;
+  /** 正常離園人數與其滿意度合計（平均＝satisfactionSum ÷ left） */
+  readonly left: number;
+  readonly satisfactionSum: number;
+  /** 花費：門票、設施票價、餐飲與服務 */
+  readonly ticket: number;
+  readonly ride: number;
+  readonly food: number;
+  /** 完成搭乘次數 */
+  readonly rides: number;
+}
+
+/** M09-C：每日群組統計（各類型合計須與報表的入園、搭乘、收入、離園一致） */
+export interface GroupReport {
+  readonly byType: Readonly<Record<GroupType, GroupTypeStats>>;
+  /** 入園人數依年齡層 */
+  readonly ages: Readonly<Record<AgeClass, number>>;
+  /** 整組拒絕入園的組數、因人數上限或道路未連接而未進行檢查的組數 */
+  readonly rejectedGroups: number;
+  readonly turnedAwayGroups: number;
+  /** 個人提早離園原因（合計＝earlyLeaves） */
+  readonly earlyLeave: Readonly<Record<EarlyLeaveReason, number>>;
+  /** 群組一起離園的原因（組數） */
+  readonly groupLeaves: Readonly<Record<GroupLeaveReason, number>>;
+  /** 群組成員（離園者）平均等待同伴秒數（沒有群組成員離園為 null） */
+  readonly waitAvg: number | null;
+}
+
+const zeroTypeStats = () => ({ groups: 0, guests: 0, left: 0, satisfactionSum: 0, ticket: 0, ride: 0, food: 0, rides: 0 });
+const zeroGroupStats = () => ({
+  byType: Object.fromEntries(GROUP_TYPES.map((k) => [k, zeroTypeStats()])) as Record<GroupType, ReturnType<typeof zeroTypeStats>>,
+  ages: Object.fromEntries(AGE_CLASSES.map((k) => [k, 0])) as Record<AgeClass, number>,
+  rejectedGroups: 0,
+  turnedAwayGroups: 0,
+  earlyLeave: { mood: 0, nausea: 0 } as Record<EarlyLeaveReason, number>,
+  groupLeaves: { goal: 0, mood: 0, nausea: 0, closing: 0 } as Record<GroupLeaveReason, number>,
+  waitSum: 0,
+  waitN: 0,
+});
 
 /** M09-B：每日遊客類型與暈眩統計 */
 export interface ProfileReport {
@@ -288,6 +335,8 @@ export class ParkOps {
   private earlyLeaves = 0;
   /** M09-B：今日遊客類型與暈眩統計 */
   private profileStats = zeroProfileStats();
+  /** M09-C：今日群組統計 */
+  private groupStats = zeroGroupStats();
   private abnormalLeaves = 0;
   private satisfactionSum = 0;
   private lost = new Map<MoodReason, { points: number; guests: number }>();
@@ -459,6 +508,25 @@ export class ParkOps {
       nauseaLeave: p.nauseaLeave,
       highNausea: p.highNausea,
       peakNauseaAvg: p.peakN > 0 ? p.peakSum / p.peakN : null,
+    };
+  }
+
+  /** M09-C：今日群組統計（結算畫面時為剛結算的那一天） */
+  get groupsToday(): GroupReport {
+    if (this.phase === 'settlement' && this.lastReport?.groups) return this.lastReport.groups;
+    return this.groupReport();
+  }
+
+  private groupReport(): GroupReport {
+    const g = this.groupStats;
+    return {
+      byType: Object.fromEntries(GROUP_TYPES.map((k) => [k, { ...g.byType[k] }])) as Record<GroupType, GroupTypeStats>,
+      ages: { ...g.ages },
+      rejectedGroups: g.rejectedGroups,
+      turnedAwayGroups: g.turnedAwayGroups,
+      earlyLeave: { ...g.earlyLeave },
+      groupLeaves: { ...g.groupLeaves },
+      waitAvg: g.waitN > 0 ? g.waitSum / g.waitN : null,
     };
   }
 
@@ -1007,6 +1075,7 @@ export class ParkOps {
       reputation,
       demand,
       profiles: this.profileReport(),
+      groups: this.groupReport(),
     };
     this.reports.push(report);
     while (this.reports.length > this.config.historyDays) this.reports.shift();
@@ -1024,6 +1093,7 @@ export class ParkOps {
     this.guestsLeft = 0;
     this.earlyLeaves = 0;
     this.profileStats = zeroProfileStats();
+    this.groupStats = zeroGroupStats();
     this.abnormalLeaves = 0;
     this.satisfactionSum = 0;
     this.lost = new Map();
@@ -1037,9 +1107,27 @@ export class ParkOps {
 
   private onGuestEvent(e: GuestEvent): void {
     switch (e.type) {
-      case 'admit':
+      case 'admit': {
         this.admissions++;
         this.profileStats.admitted[e.guest.traits.profile]++;
+        const t = this.groupStats.byType[e.guest.groupType];
+        t.guests++;
+        t.ticket += e.ticket;
+        this.groupStats.ages[e.guest.age]++;
+        break;
+      }
+      case 'group-spawn':
+        // 正式營運（有入園規則）才計入；單人每人一組
+        if (this.guests.admissionRules) this.groupStats.byType[e.groupType].groups++;
+        break;
+      case 'group-reject':
+        this.groupStats.rejectedGroups++;
+        break;
+      case 'group-turned-away':
+        this.groupStats.turnedAwayGroups++;
+        break;
+      case 'group-leave':
+        this.groupStats.groupLeaves[e.reason]++;
         break;
       case 'nausea-rest':
         this.profileStats.nauseaRest++;
@@ -1058,11 +1146,13 @@ export class ParkOps {
       case 'ride-end':
         this.ridesCompleted++;
         this.profileStats.rides[e.guest.traits.profile]++;
+        this.groupStats.byType[e.guest.groupType].rides++;
         break;
       case 'fare': {
         const s = this.statsFor(e.placement.id, e.placement.def.id, e.placement.def.name);
         s.riders++;
         s.revenue += e.amount;
+        this.groupStats.byType[e.guest.groupType].ride += e.amount;
         break;
       }
       case 'service': {
@@ -1075,6 +1165,7 @@ export class ParkOps {
         st.uses++;
         st.revenue += e.price;
         st.cost += e.cost;
+        this.groupStats.byType[e.guest.groupType].food += e.price;
         break;
       }
       case 'despawn': {
@@ -1089,6 +1180,14 @@ export class ParkOps {
           this.guestsLeft++;
           this.satisfactionSum += g.satisfaction;
           if (g.earlyLeave) this.earlyLeaves++;
+          if (g.earlyLeave) this.groupStats.earlyLeave[g.earlyReason ?? 'mood']++;
+          const t = this.groupStats.byType[g.groupType];
+          t.left++;
+          t.satisfactionSum += g.satisfaction;
+          if (g.groupType !== 'solo') {
+            this.groupStats.waitSum += g.groupWaitTime;
+            this.groupStats.waitN++;
+          }
         } else this.abnormalLeaves++;
         let top: MoodReason | null = null;
         for (const [k, v] of Object.entries(g.mood.lost) as [MoodReason, number][]) {

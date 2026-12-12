@@ -3482,6 +3482,57 @@ body {
 .gp-exp.tone-bad {
   color: #9a3f2c;
 }
+/* ———————— M09-C：年齡層與群組 ———————— */
+/* 年齡層：中性外框標籤（不與個性配色混淆） */
+.ctx-title .age-chip {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 0 7px;
+  font-size: 11.5px;
+  line-height: 1.55;
+  vertical-align: 2px;
+  border: 1px solid rgba(31, 59, 51, 0.35);
+  border-radius: 999px;
+  color: var(--ink);
+  background: rgba(255, 255, 255, 0.55);
+}
+.ctx-title .age-chip.age-child {
+  border-color: #b98a2e;
+  color: #7a5714;
+}
+.gp-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 8px;
+  margin: 0;
+}
+.gp-group-text {
+  color: var(--ink);
+}
+.gp-members {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.gp-member {
+  height: 22px;
+  min-width: 34px;
+  padding: 0 7px;
+  font: inherit;
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink);
+  background: rgba(255, 255, 255, 0.7);
+  border: 1px solid rgba(31, 59, 51, 0.3);
+  border-radius: 6px;
+  cursor: pointer;
+}
+.gp-member:hover,
+.gp-member:focus-visible {
+  background: #fff;
+  border-color: rgba(31, 59, 51, 0.6);
+}
 /* 營運面板：遊客類型表（表頭為定位容器：讓 .sr-only 留在捲動區內，不撐大 HUD 的可捲動範圍） */
 .pf-table th[scope='col'] {
   position: relative;

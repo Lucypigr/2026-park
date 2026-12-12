@@ -42,10 +42,26 @@ import {
   PROFILE_THOUGHTS,
   scoreRide,
   type GuestTraits,
+  type NauseaLevel,
   type NauseaRules,
   type PreferenceRules,
 } from './guestProfiles';
 import { StaffSystem } from '../staff/StaffSystem';
+import {
+  diversifyFamily,
+  drawAgeTraits,
+  drawComposition,
+  expectedGroupSize,
+  GROUP_RULES,
+  GROUP_TYPE_LABELS,
+  scoreGroupCandidates,
+  type AgeClass,
+  type GroupComposition,
+  type GroupLeaveReason,
+  type GroupRules,
+  type GroupType,
+  type GuestGroup,
+} from './groups';
 import { CLEANING_RULES, STAFF_RULES, type CleaningRules, type StaffRules, type TaskKind } from '../staff/staffConfig';
 
 /** 入園規則（M05 正式營運）。未設定時為獨立測試場景：不收門票、不檢查價格。 */
@@ -85,7 +101,15 @@ export type GuestEvent =
   | { type: 'ride-breakdown'; placement: Placement }
   | { type: 'ride-service'; placement: Placement; work: ServiceWork; cost: number; staffId: number }
   /** M08-A：生成嘗試未進行入園檢查即中止：園內已達人數上限、入口道路未連接任何可參觀設施 */
-  | { type: 'turned-away'; reason: TurnAwayReason };
+  | { type: 'turned-away'; reason: TurnAwayReason }
+  /** M09-C：一組遊客入園（單人也發出；guests 為全部成員，每位成員另有 spawn／admit 事件） */
+  | { type: 'group-spawn'; groupType: GroupType; guests: readonly Guest[]; groupId: number | null }
+  /** M09-C：整組拒絕入園（每位成員另有一次 reject 事件，以人計） */
+  | { type: 'group-reject'; groupType: GroupType; size: number; reason: RejectReason }
+  /** M09-C：整組未進行入園檢查（人數上限、道路未連接；每位成員另有一次 turned-away 事件） */
+  | { type: 'group-turned-away'; groupType: GroupType; size: number; reason: TurnAwayReason }
+  /** M09-C：群組決定一起離園 */
+  | { type: 'group-leave'; group: GuestGroup; reason: GroupLeaveReason };
 
 /** M08-A：潛在遊客無法入園（不屬於門票／設施價格等入園檢查的拒絕） */
 export type TurnAwayReason = 'capacity' | 'unreachable';
@@ -130,7 +154,7 @@ export class GuestManager {
   private readonly listeners = new Set<(e: GuestEvent) => void>();
   private readonly countListeners = new Set<(count: number) => void>();
   private lastCount = 0;
-  readonly stats = { spawnAttempts: 0, capacityBlocked: 0, spawned: 0, left: 0, timedOut: 0, blocked: 0, evacuated: 0, rejected: 0, rechecks: 0, replans: 0, earlyLeft: 0, nauseaRest: 0, nauseaLeft: 0 };
+  readonly stats = { spawnAttempts: 0, capacityBlocked: 0, spawned: 0, left: 0, timedOut: 0, blocked: 0, evacuated: 0, rejected: 0, rechecks: 0, replans: 0, earlyLeft: 0, nauseaRest: 0, nauseaLeft: 0, groupsSpawned: 0, groupDecisions: 0, groupRegroups: 0, groupSplits: 0, groupLeaderChanges: 0 };
   /** 遊樂設施營運（排隊、登乘、運轉、下乘、收費） */
   readonly rides: RideSystem;
   /** 商店與服務設施營運（排隊、服務、交易） */
@@ -150,6 +174,11 @@ export class GuestManager {
   private walkableRev = -1;
   private walkableN = 0;
   private cleanCache = { at: -Infinity, score: 100 };
+  /** M09-C：群組設定（null＝全部單人）、期望群組人數、執行期群組 */
+  private groupRules: GroupRules | null = null;
+  private groupSize = 1;
+  private readonly groups = new Map<number, GuestGroup>();
+  private nextGroupId = 1;
 
   constructor(
     buildings: ParkBuildings,
@@ -361,7 +390,8 @@ export class GuestManager {
 
   /** 目前的生成嘗試間隔（模擬秒） */
   get spawnInterval(): number {
-    return this.config.spawnInterval / this.spawnRate;
+    // M09-C：每次嘗試生成一組，間隔 × 期望群組人數，長期潛在遊客人數與單人生成相同（不因群組倍增）
+    return (this.config.spawnInterval * this.groupSize) / this.spawnRate;
   }
 
   /** 啟用入園規則（門票與價格接受程度）；null＝獨立測試場景 */
@@ -407,6 +437,8 @@ export class GuestManager {
    */
   reset(s: { rngState: number; nextGuestId: number; simTime: number }): void {
     this.guests.clear();
+    this.groups.clear();
+    this.nextGroupId = 1;
     this.recheck.length = 0;
     this.queued.clear();
     this.rides.clear();
@@ -440,7 +472,7 @@ export class GuestManager {
     this.sceneryDirty = true;
     for (const g of this.guests.values()) {
       // 正在走向的道路格被拆除：立即處理，絕不走進已拆除的道路
-      if (g.nextTile >= 0 && !this.pathfinder.isWalkableIndex(g.nextTile) && (g.state === 'walking' || g.state === 'leaving')) {
+      if (g.nextTile >= 0 && !this.pathfinder.isWalkableIndex(g.nextTile) && (g.state === 'walking' || g.state === 'leaving' || g.state === 'group-wait')) {
         this.replan(g);
       }
       if (!this.queued.has(g.id)) {
@@ -503,6 +535,8 @@ export class GuestManager {
       this.updateNeeds(g, dt);
       this.updateGuest(g, dt);
     }
+    // M09-C：群組集合、決策與一起離園（條件成立時才決策）
+    if (this.groups.size) this.stepGroups(dt);
     // 員工（清潔人員）：與遊客同一模擬時間
     this.staff.step(dt);
     if (this.guests.size !== this.lastCount) {
@@ -514,6 +548,7 @@ export class GuestManager {
   // —— 生成 ——
 
   private trySpawn(): boolean {
+    if (this.groupRules) return this.trySpawnGroup(this.groupRules);
     this.stats.spawnAttempts++;
     if (this.guests.size >= this.config.maxGuests) {
       this.stats.capacityBlocked++;
@@ -524,7 +559,6 @@ export class GuestManager {
       this.emit({ type: 'turned-away', reason: 'unreachable' });
       return false;
     }
-    const c = this.config;
     const rr = this.rides.rules;
     let money = 0;
     let tolerance = Infinity;
@@ -540,17 +574,153 @@ export class GuestManager {
       // M09-B：每位潛在遊客在入園檢查前決定個性與暈眩耐受度（固定種子亂數）
       traits = drawTraits(this.rng(), this.rng());
       ticket = this.ticket;
-      if (money < ticket) return this.reject('no-money');
-      if (!willingToPay(ticket, adm.ticketReference, tolerance)) return this.reject('ticket-price');
-      const left = money - ticket;
-      const affordable = open.filter((r) => left >= r.price && willingToPay(r.price, r.spec.price, tolerance));
-      if (affordable.length === 0) return this.reject('ride-price');
-      // M09-B：至少一座能負擔、可營運的設施在個人可接受刺激度上限內（不要求接近理想刺激度）
-      const tr = traits;
-      if (!affordable.some((r) => this.rides.ratings(r).intensity <= tr.maxIntensity)) return this.reject('intensity');
+      const why = this.admissionFail({ money, tolerance, traits }, open, ticket, adm);
+      if (why) return this.reject(why);
     } else traits = drawTraits(this.rng(), this.rng());
     const lane = this.laneX(Math.floor(this.rng() * GATE_LANES.length));
-    const outZ = this.entrance.z1 + 1 + GATE_OUTSIDE;
+    const g = this.createGuest({ money, tolerance, ticket, traits, laneX: lane, outZ: this.entrance.z1 + 1 + GATE_OUTSIDE, age: 'adult', groupType: 'solo', groupId: null, lane: -1 });
+    this.admitGuest(g, ticket);
+    this.emit({ type: 'group-spawn', groupType: 'solo', guests: [g], groupId: null });
+    return true;
+  }
+
+  /** 單一潛在遊客的入園檢查（M05／M09-B 原有順序）；通過時回傳 null */
+  private admissionFail(m: { money: number; tolerance: number; traits: GuestTraits }, open: readonly Ride[], ticket: number, adm: AdmissionRules): RejectReason | null {
+    if (m.money < ticket) return 'no-money';
+    if (!willingToPay(ticket, adm.ticketReference, m.tolerance)) return 'ticket-price';
+    const left = m.money - ticket;
+    const affordable = open.filter((r) => left >= r.price && willingToPay(r.price, r.spec.price, m.tolerance));
+    if (affordable.length === 0) return 'ride-price';
+    // M09-B：至少一座能負擔、可營運的設施在個人可接受刺激度上限內（不要求接近理想刺激度）
+    if (!affordable.some((r) => this.rides.ratings(r).intensity <= m.traits.maxIntensity)) return 'intensity';
+    return null;
+  }
+
+  /**
+   * M09-C：生成一組潛在遊客（單人、情侶、朋友、家庭）。
+   *  - 組成先以固定種子亂數決定，再檢查整組能否進入（人數上限、入口道路）；
+   *  - 入園檢查依原有順序逐項檢查每一位成員（各自付自己的門票、各自至少一座負擔得起且刺激度可接受的設施），
+   *    任何一位不符合就整組拒絕，不會只收部分成員的門票；
+   *  - 客源統計（潛在／拒絕／人數上限／入園）一律以「人」計，另外以群組事件記錄組數。
+   */
+  private trySpawnGroup(rules: GroupRules, forced: GroupComposition | null = null): boolean {
+    this.stats.spawnAttempts++;
+    const comp = forced ?? drawComposition(this.rng, rules);
+    const size = comp.ages.length;
+    if (this.guests.size + size > this.config.maxGuests) {
+      this.stats.capacityBlocked += size;
+      for (let i = 0; i < size; i++) this.emit({ type: 'turned-away', reason: 'capacity' });
+      this.emit({ type: 'group-turned-away', groupType: comp.type, size, reason: 'capacity' });
+      return false;
+    }
+    if (!this.canSpawn()) {
+      for (let i = 0; i < size; i++) this.emit({ type: 'turned-away', reason: 'unreachable' });
+      this.emit({ type: 'group-turned-away', groupType: comp.type, size, reason: 'unreachable' });
+      return false;
+    }
+    const rr = this.rides.rules;
+    const adm = this.admission;
+    const open = adm ? [...this.rides.all].filter((r) => this.rides.accepting(r)) : [];
+    if (adm && open.length === 0) return this.rejectGroup(comp.type, size, 'no-ride');
+    // 每位成員：金錢、價格接受程度、個性（依年齡層）
+    const members: { money: number; tolerance: number; traits: GuestTraits }[] = [];
+    const tolU: number[] = [];
+    const traits: GuestTraits[] = [];
+    for (const age of comp.ages) {
+      const money = adm ? rr.guestMoneyMin + Math.floor(this.rng() * (rr.guestMoneyMax - rr.guestMoneyMin + 1)) : 0;
+      const tolerance = adm ? adm.toleranceMin + this.rng() * (adm.toleranceMax - adm.toleranceMin) : Infinity;
+      const u1 = this.rng();
+      const u2 = this.rng();
+      tolU.push(u2);
+      traits.push(drawAgeTraits(age, u1, u2, rules));
+      members.push({ money, tolerance, traits: traits[traits.length - 1] });
+    }
+    if (comp.type === 'family' && diversifyFamily(comp.ages, traits, tolU, rules)) for (let i = 0; i < members.length; i++) members[i].traits = traits[i];
+    const ticket = adm ? this.ticket : 0;
+    if (adm) {
+      // 依原有檢查順序：只要任一成員不符合該項就整組拒絕（以第一個不符合的項目為原因）
+      const fails = members.map((m) => this.admissionFail(m, open, ticket, adm));
+      for (const reason of ['no-money', 'ticket-price', 'ride-price', 'intensity'] as const) {
+        if (fails.includes(reason)) return this.rejectGroup(comp.type, size, reason);
+      }
+    }
+    const lane0 = Math.floor(this.rng() * GATE_LANES.length);
+    const baseZ = this.entrance.z1 + 1 + GATE_OUTSIDE;
+    const grp: GuestGroup | null =
+      size > 1
+        ? {
+            id: this.nextGroupId++,
+            type: comp.type,
+            members: [],
+            leader: -1,
+            state: 'together',
+            target: null,
+            activity: null,
+            willing: [],
+            travel: false,
+            leaderWait: 0,
+            since: -1,
+            regroupAt: -1,
+            holdUntil: -1,
+            departing: false,
+            leaveReason: null,
+            createdAt: this.simTime,
+            decisions: 0,
+          }
+        : null;
+    const created: Guest[] = [];
+    for (let i = 0; i < size; i++) {
+      const m = members[i];
+      const g = this.createGuest({
+        ...m,
+        ticket,
+        // 成員依序排成一列穿過閘道（相鄰通道、前後錯開）
+        laneX: this.laneX((lane0 + i) % GATE_LANES.length),
+        outZ: baseZ + i * 0.55,
+        age: comp.ages[i],
+        groupType: comp.type,
+        groupId: grp ? grp.id : null,
+        // 道路內側偏移平均分散，成員並排時不完全重疊
+        lane: size > 1 ? (i + 0.5) / size : -1,
+      });
+      created.push(g);
+    }
+    if (grp) {
+      for (const g of created) grp.members.push(g.id);
+      grp.leader = created[0].id;
+      this.groups.set(grp.id, grp);
+      this.stats.groupsSpawned++;
+    }
+    for (const g of created) this.admitGuest(g, ticket);
+    this.emit({ type: 'group-spawn', groupType: comp.type, guests: created, groupId: grp ? grp.id : null });
+    return true;
+  }
+
+  /** M09-C：整組拒絕入園：每位成員各計一次拒絕（以人計），另記一次群組拒絕 */
+  private rejectGroup(type: GroupType, size: number, reason: RejectReason): false {
+    for (let i = 0; i < size; i++) this.reject(reason);
+    this.emit({ type: 'group-reject', groupType: type, size, reason });
+    return false;
+  }
+
+  /** 建立遊客資料（亂數使用順序與 M09-B 相同：速度、參觀數、外觀、內側偏移、評估計時、四項需求、〔無入園規則時〕金錢） */
+  private createGuest(o: {
+    money: number;
+    tolerance: number;
+    ticket: number;
+    traits: GuestTraits;
+    laneX: number;
+    outZ: number;
+    age: AgeClass;
+    groupType: GroupType;
+    groupId: number | null;
+    /** 指定道路內側偏移（-1＝亂數） */
+    lane: number;
+  }): Guest {
+    const c = this.config;
+    const rr = this.rides.rules;
+    const lane = o.laneX;
+    const outZ = o.outZ;
     const g: Guest = {
       id: this.nextId++,
       x: lane,
@@ -577,7 +747,7 @@ export class GuestManager {
       waitRevision: -1,
       exiting: false,
       look: Math.floor(this.rng() * 0x7fffffff),
-      lane: this.rng(),
+      lane: o.lane >= 0 ? (this.rng(), o.lane) : this.rng(),
       moving: true,
       money: 0,
       spent: 0,
@@ -589,7 +759,7 @@ export class GuestManager {
       ticket: null,
       exitFrom: null,
       avoid: new Map(),
-      tolerance,
+      tolerance: o.tolerance,
       ticketPaid: 0,
       queuePrice: -1,
       needs: { hunger: 0, hydration: 0, bladder: 0, energy: 0 },
@@ -611,9 +781,10 @@ export class GuestManager {
       svcTime: 0,
       inside: false,
       earlyLeave: false,
+      earlyReason: null,
       litter: 0,
       litterDrop: 0,
-      traits,
+      traits: o.traits,
       nausea: 0,
       peakNausea: 0,
       choiceReason: null,
@@ -621,24 +792,32 @@ export class GuestManager {
       restMisses: 0,
       restFrom: -1,
       svcDuration: -1,
+      age: o.age,
+      groupType: o.groupType,
+      groupId: o.groupId,
+      groupWaitTime: 0,
     };
     // 四種基本需求：入園時的個體差異（固定種子亂數）
     const nc = this.needs;
     for (const k of NEED_KEYS) g.needs[k] = nc.initialMin + this.rng() * (nc.initialMax - nc.initialMin);
-    if (adm) {
-      // 入園交易：扣除遊客金錢 → 增加園區資金並記錄門票收入（免費門票不產生紀錄）
-      g.money = money - ticket;
-      g.spent = ticket;
-      g.ticketPaid = ticket;
-      this.buildings.wallet.credit(ticket, { kind: 'ticket', guestId: g.id });
+    if (this.admission) {
+      // 入園交易在 admitGuest：每位遊客各自支付門票
+      g.money = o.money - o.ticket;
+      g.spent = o.ticket;
+      g.ticketPaid = o.ticket;
     } else {
       g.money = rr.guestMoneyMin + Math.floor(this.rng() * (rr.guestMoneyMax - rr.guestMoneyMin + 1));
     }
+    return g;
+  }
+
+  /** 遊客進入園區：入園交易（扣除遊客金錢 → 增加園區資金並記錄門票收入；免費門票不產生紀錄）與事件 */
+  private admitGuest(g: Guest, ticket: number): void {
+    if (this.admission) this.buildings.wallet.credit(ticket, { kind: 'ticket', guestId: g.id });
     this.guests.set(g.id, g);
     this.stats.spawned++;
     this.emit({ type: 'spawn', guest: g });
-    if (adm) this.emit({ type: 'admit', guest: g, ticket });
-    return true;
+    if (this.admission) this.emit({ type: 'admit', guest: g, ticket });
   }
 
   private reject(reason: RejectReason): false {
@@ -652,6 +831,14 @@ export class GuestManager {
     const all = [...this.guests.values()];
     for (const g of all) this.despawn(g, 'evacuated');
     return all.length;
+  }
+
+  /**
+   * 測試用：立即嘗試生成指定組成的一組遊客（仍經過人數上限、道路與入園檢查；不受生成計時影響）。
+   * 群組規則未啟用時以預設群組規則處理。
+   */
+  spawnGroupNow(comp: GroupComposition): boolean {
+    return this.trySpawnGroup(this.groupRules ?? GROUP_RULES, comp);
   }
 
   /** 測試用：立即嘗試生成一位遊客（仍須符合上限與道路條件） */
@@ -681,18 +868,35 @@ export class GuestManager {
         g.moving = false;
         if (g.stateTime >= g.duration) this.choose(g);
         break;
-      case 'walking':
-        if (this.move(g, dt) && g.state === 'walking') this.arrive(g);
+      case 'walking': {
+        // M09-C：同行移動（領隊等待落後成員、成員保持間距、以最慢成員的速度前進）
+        const f = g.groupId !== null ? this.travelFactor(g, dt) : 1;
+        if (f <= 0) {
+          g.moving = false;
+          break;
+        }
+        if (this.move(g, dt * f) && g.state === 'walking') this.arrive(g);
         break;
+      }
       case 'visiting':
         g.moving = false;
         if (g.stateTime >= g.duration) this.finishVisit(g);
         break;
-      case 'leaving':
-        if (this.move(g, dt) && g.state === 'leaving') {
+      case 'leaving': {
+        const f = g.groupId !== null ? this.travelFactor(g, dt) : 1;
+        if (f <= 0) {
+          g.moving = false;
+          break;
+        }
+        if (this.move(g, dt * f) && g.state === 'leaving') {
           if (g.exiting) this.despawn(g, 'left');
           else this.startExit(g);
         }
+        break;
+      }
+      case 'group-wait':
+        // M09-C：走到等待位置（出口附近、集合點）後原地等待；決策由群組進行
+        this.move(g, dt);
         break;
       case 'waiting':
         this.move(g, dt);
@@ -776,22 +980,104 @@ export class GuestManager {
    *  - 沒有任何可行選項 → 返回入口離園（不反覆選擇相同的無效目標）。
    */
   private choose(g: Guest): void {
+    // M09-C：群組成員不自行決定目的地：在道路上等待，由群組決策（全員空閒且集合後）統一決定
+    const grp = this.groupOf(g);
+    if (grp) {
+      if (grp.departing || !this.spawningOn) this.leave(g);
+      else this.groupIdle(g);
+      return;
+    }
     if (!this.spawningOn) {
       this.leave(g);
       return;
     }
     const nc = this.needs;
     const nr = this.nauseaRules;
-    const pr = this.preference;
     if (g.satisfaction < nc.earlyLeaveBelow) {
       this.leaveEarly(g);
       return;
     }
-    const a = this.anchor(g);
-    if (a < 0) {
+    const s = this.survey(g);
+    if (!s) {
       this.wait(g, 'stranded', 'visit');
       return;
     }
+    this.feedback(g, s);
+    const options = s.options;
+    if (s.level === 'severe' && !options.some((o) => o.rest)) {
+      // 嚴重不適：長椅暫時全滿就原地休息再找；沒有長椅、無法抵達或多次找不到 → 提早離園
+      if (s.benchBusy && g.restMisses < nr.restTries) {
+        g.restMisses++;
+        this.think_(g, 'need-rest', PROFILE_THOUGHTS.needRest, 'bad', 60);
+        this.setState(g, 'choosing');
+        g.duration = nr.restWait;
+        g.route = [];
+        g.routeIndex = 0;
+        g.choiceReason = '頭暈，原地休息';
+        return;
+      }
+      this.leaveEarly(g, 'nausea');
+      return;
+    }
+    const pool = pressingOf(s);
+    const finalPool = pool.length ? pool : options;
+    if (finalPool.length === 0) {
+      this.leave(g);
+      return;
+    }
+    const pick = this.pickWeighted(finalPool);
+    if (!this.goTo(g, pick)) {
+      this.leave(g);
+      return;
+    }
+    if (pick.rest) this.noteRest(g);
+  }
+
+  /** 依權重以固定種子抽選（相同權重依清單順序，結果可重現） */
+  private pickWeighted<T extends { w: number }>(pool: readonly T[]): T {
+    let r = this.rng() * pool.reduce((sum, o) => sum + o.w, 0);
+    let pick = pool[pool.length - 1];
+    for (const o of pool) {
+      r -= o.w;
+      if (r < 0) {
+        pick = o;
+        break;
+      }
+    }
+    return pick;
+  }
+
+  /** 設定目的地並規劃路線（成功時進入 walking） */
+  private goTo(g: Guest, pick: ChoiceOption, reason: string | null = pick.reason || null): boolean {
+    g.targetId = pick.p.id;
+    g.targetTile = pick.tile;
+    g.faceDir = (pick.dir + 2) % 4;
+    if (!this.routeTo(g, this.pathfinder.index(pick.tile.x, pick.tile.z))) return false;
+    g.choiceReason = reason;
+    this.setState(g, 'walking');
+    return true;
+  }
+
+  /** M09-B：因暈眩前往長椅（每位遊客只計入統計一次） */
+  private noteRest(g: Guest): void {
+    this.think_(g, 'need-rest', PROFILE_THOUGHTS.needRest, 'bad', 60);
+    if (!g.nauseaRested) {
+      g.nauseaRested = true;
+      this.stats.nauseaRest++;
+      this.emit({ type: 'nausea-rest', guest: g });
+    }
+  }
+
+  /**
+   * 決策時點的可行選項（不扣分、不使用亂數；只清除已過期的冷卻）。個人決策與 M09-C 群組決策共用。
+   * 回傳 null＝所在道路已不存在（受困）。
+   */
+  private survey(g: Guest): ChoiceSurvey | null {
+    const nc = this.needs;
+    const nr = this.nauseaRules;
+    const pr = this.preference;
+    const a = this.anchor(g);
+    if (a < 0) return null;
     const from = this.pathfinder.coord(a);
     const goalDone = g.visited.length >= g.visitGoal;
     const low = new Set<NeedKey>();
@@ -803,7 +1089,7 @@ export class GuestManager {
     // M09-B：暈眩狀態
     const level = nauseaLevel(g.nausea, nr);
     const wantRest = level === 'strong' || level === 'severe';
-    const options: { p: Placement; tile: TileCoord; dir: number; w: number; need: NeedKey | null; clean: number; rest: boolean; reason: string }[] = [];
+    const options: ChoiceOption[] = [];
     /** 偏低需求的設施存在但無法使用的原因（價格過高或忙碌） */
     const blocked = new Map<NeedKey, 'price' | 'busy'>();
     let ridePrice: Placement | null = null;
@@ -911,65 +1197,23 @@ export class GuestManager {
     if (options.some((o) => o.need === 'bladder' && o.clean >= severe)) {
       for (const o of options) if (o.need === 'bladder' && o.clean < severe) o.w *= this.cleaning.rules.severeRestroomWeight;
     }
-    // 偏低的需求沒有可用設施：價格太高或找不到（有冷卻，不會因重複決策瞬間扣光）
-    for (const k of low) {
-      if (options.some((o) => o.need === k)) continue;
-      const why = blocked.get(k);
+    return { options, low, urgent, level, blocked, ridePrice, tooIntense, benchBusy, goalDone };
+  }
+
+  /** 決策時點的扣分與想法：偏低需求沒有可用設施、設施太貴、太刺激（有冷卻，不會因重複決策瞬間扣光） */
+  private feedback(g: Guest, s: ChoiceSurvey): void {
+    const nc = this.needs;
+    for (const k of s.low) {
+      if (s.options.some((o) => o.need === k)) continue;
+      const why = s.blocked.get(k);
       if (why === 'price') this.penalize(g, 'price', nc.pricePenalty, `price:${k}`, `${itemOf(k)}太貴了`);
       else if (why === undefined) this.penalize(g, 'missing', nc.missingPenalty, `missing:${k}`, NEED_MISSING_THOUGHTS[k]);
     }
-    if (!goalDone && ridePrice && !options.some((o) => o.need === null)) {
-      this.penalize(g, 'price', nc.pricePenalty, 'price:ride', `${ridePrice.def.name}太貴了`);
+    if (!s.goalDone && s.ridePrice && !s.options.some((o) => o.need === null)) {
+      this.penalize(g, 'price', nc.pricePenalty, 'price:ride', `${s.ridePrice.def.name}太貴了`);
     }
     // M09-B：太刺激的設施只產生想法，不扣滿意度
-    if (tooIntense) this.think_(g, `too-intense:${tooIntense.id}`, PROFILE_THOUGHTS.tooIntense, 'info', 120);
-    if (level === 'severe' && !options.some((o) => o.rest)) {
-      // 嚴重不適：長椅暫時全滿就原地休息再找；沒有長椅、無法抵達或多次找不到 → 提早離園
-      if (benchBusy && g.restMisses < nr.restTries) {
-        g.restMisses++;
-        this.think_(g, 'need-rest', PROFILE_THOUGHTS.needRest, 'bad', 60);
-        this.setState(g, 'choosing');
-        g.duration = nr.restWait;
-        g.route = [];
-        g.routeIndex = 0;
-        g.choiceReason = '頭暈，原地休息';
-        return;
-      }
-      this.leaveEarly(g, 'nausea');
-      return;
-    }
-    const pressing = options.filter((o) => (o.need !== null && urgent.has(o.need)) || (o.rest && level === 'severe'));
-    const pool = pressing.length ? pressing : options;
-    if (pool.length === 0) {
-      this.leave(g);
-      return;
-    }
-    let r = this.rng() * pool.reduce((sum, o) => sum + o.w, 0);
-    let pick = pool[pool.length - 1];
-    for (const o of pool) {
-      r -= o.w;
-      if (r < 0) {
-        pick = o;
-        break;
-      }
-    }
-    g.targetId = pick.p.id;
-    g.targetTile = pick.tile;
-    g.faceDir = (pick.dir + 2) % 4;
-    if (!this.routeTo(g, this.pathfinder.index(pick.tile.x, pick.tile.z))) {
-      this.leave(g);
-      return;
-    }
-    g.choiceReason = pick.reason || null;
-    if (pick.rest) {
-      this.think_(g, 'need-rest', PROFILE_THOUGHTS.needRest, 'bad', 60);
-      if (!g.nauseaRested) {
-        g.nauseaRested = true;
-        this.stats.nauseaRest++;
-        this.emit({ type: 'nausea-rest', guest: g });
-      }
-    }
-    this.setState(g, 'walking');
+    if (s.tooIntense) this.think_(g, `too-intense:${s.tooIntense.id}`, PROFILE_THOUGHTS.tooIntense, 'info', 120);
   }
 
   private arrive(g: Guest): void {
@@ -983,6 +1227,8 @@ export class GuestManager {
       this.disposeAt(g, p);
       return;
     }
+    // M09-C：群組的共同目的地：不參加的成員在附近等待
+    if (g.groupId !== null && this.groupArrive(g, p)) return;
     if (this.rides.isRide(p)) {
       // M09-B：前往途中變成嚴重不適（或明顯不適而設施暈眩度 > 30）→ 不加入排隊，重新決策（休息／離園）
       const lv = nauseaLevel(g.nausea, this.nauseaRules);
@@ -1221,6 +1467,7 @@ export class GuestManager {
   private leaveEarly(g: Guest, reason: 'mood' | 'nausea' = 'mood'): void {
     if (!g.earlyLeave) {
       g.earlyLeave = true;
+      g.earlyReason = reason;
       this.stats.earlyLeft++;
       if (reason === 'nausea') {
         this.stats.nauseaLeft++;
@@ -1229,6 +1476,431 @@ export class GuestManager {
       this.emit({ type: 'early-leave', guest: g, reason });
     }
     this.leave(g);
+  }
+
+  // —— M09-C：群組遊客 ——
+
+  /** 啟用群組生成與群組行為（null＝全部單人，M09-B 以前的行為；單元測試的獨立場景預設不啟用） */
+  setGroupRules(rules: GroupRules | null): void {
+    this.groupRules = rules;
+    this.groupSize = rules ? expectedGroupSize(rules) : 1;
+  }
+
+  get groupRulesActive(): GroupRules | null {
+    return this.groupRules;
+  }
+
+  /** 目前園內的群組（2 人以上；單人不建立群組） */
+  get groupList(): IterableIterator<GuestGroup> {
+    return this.groups.values();
+  }
+
+  group(id: number | null): GuestGroup | undefined {
+    return id === null ? undefined : this.groups.get(id);
+  }
+
+  private groupOf(g: Guest): GuestGroup | undefined {
+    return g.groupId === null ? undefined : this.groups.get(g.groupId);
+  }
+
+  /** 成員在道路上等待同伴（所在道路已不存在時改為受困等待） */
+  private groupIdle(g: Guest, tile = -1): void {
+    const a = this.anchor(g);
+    if (a < 0) {
+      const grp = this.groupOf(g);
+      this.wait(g, 'stranded', grp?.departing || !this.spawningOn ? 'leave' : 'visit');
+      return;
+    }
+    g.targetId = null;
+    g.targetTile = null;
+    g.choiceReason = '等待同伴';
+    const routed = tile >= 0 && tile !== a && this.routeTo(g, tile);
+    if (!routed) {
+      g.route = [];
+      g.routeIndex = 0;
+      g.nextTile = -1;
+      const c = this.center(a);
+      // 不在道路格中央（例如剛離開設施）：走回所在道路格中央
+      if (Math.abs(g.x - c.x) > 1e-6 || Math.abs(g.z - c.z) > 1e-6) g.route.push({ x: c.x, z: c.z, tile: a });
+    }
+    this.setState(g, 'group-wait');
+    g.moving = false;
+  }
+
+  /** 遊樂設施出口外側的道路格（不可通行時 -1） */
+  private exitTileOf(p: Placement): number {
+    const a = accessTiles(p.def, p.x, p.z, p.rot).find((t) => t.kind === 'exit');
+    if (!a || !this.pathfinder.inBounds(a.tile.x, a.tile.z) || !this.pathfinder.isWalkable(a.tile.x, a.tile.z)) return -1;
+    return this.pathfinder.index(a.tile.x, a.tile.z);
+  }
+
+  /**
+   * 群組成員抵達共同目的地：決策時願意參加且目前仍適合的成員各自加入（各自排隊、各自付款）；
+   * 其他成員不參加：遊樂設施在出口附近等待，服務設施在入口道路等待（不占用排隊或座位）。
+   * 回傳 true＝已處理（等待）；false＝照個人流程加入。
+   */
+  private groupArrive(g: Guest, p: Placement): boolean {
+    const grp = this.groupOf(g);
+    if (!grp || grp.target !== p.id) return false;
+    let fit = grp.willing.includes(g.id) && !grp.departing && this.spawningOn;
+    if (fit && this.rides.isRide(p)) {
+      const r = this.rides.get(p.id);
+      fit = !!r && !g.visited.includes(p.id) && this.rides.ratings(r).intensity <= g.traits.maxIntensity && this.rides.unavailable(p.id, g) === null;
+    }
+    if (fit) return false;
+    if (this.rides.isRide(p)) {
+      this.think_(g, `wait-ride:${p.id}`, g.age === 'child' ? '在出口等家人' : '在出口等同伴', 'info', 120);
+      this.groupIdle(g, this.exitTileOf(p));
+    } else this.groupIdle(g);
+    return true;
+  }
+
+  /**
+   * 同行移動：回傳移動倍率（0＝本步停下）。
+   *  - 一起前往同一目的地（或一起離園）的成員以最慢成員的速度移動；
+   *  - 領隊在有成員落後超過 maxGap 時停下等待（每趟最多 leaderWaitMax 秒，不會永久停住）；
+   *  - 其他成員與領隊保持 k × spacing 的間距，不完全重疊。
+   */
+  private travelFactor(g: Guest, dt: number): number {
+    const grp = this.groupOf(g);
+    if (!grp || !grp.travel) return 1;
+    const gr = this.groupRules ?? GROUP_RULES;
+    const leader = this.guests.get(grp.leader);
+    if (!leader) return 1;
+    const together = (m: Guest) => m.state === g.state && m.targetId === g.targetId && m.routeIndex < m.route.length;
+    let minSpeed = g.speed;
+    let rank = 0;
+    let far = false;
+    for (const id of grp.members) {
+      const m = this.guests.get(id);
+      if (!m || !together(m)) continue;
+      minSpeed = Math.min(minSpeed, m.speed);
+      if (m === g) continue;
+      if (g === leader && Math.hypot(m.x - g.x, m.z - g.z) > gr.maxGap) far = true;
+      if (m !== leader && id < g.id) rank++;
+    }
+    if (g === leader) {
+      if (far && grp.leaderWait < gr.leaderWaitMax) {
+        grp.leaderWait += dt;
+        return 0;
+      }
+    } else if (together(leader) && Math.hypot(leader.x - g.x, leader.z - g.z) < gr.spacing * (rank + 1)) return 0;
+    return minSpeed / g.speed;
+  }
+
+  /** 每個模擬步：檢查各群組是否需要集合、決策或一起離園（只在條件成立時決策，不逐影格重新選擇） */
+  private stepGroups(dt: number): void {
+    for (const grp of [...this.groups.values()]) this.tickGroup(grp, dt);
+  }
+
+  private tickGroup(grp: GuestGroup, dt: number): void {
+    const gr = this.groupRules ?? GROUP_RULES;
+    const ms: Guest[] = [];
+    for (const id of grp.members) {
+      const m = this.guests.get(id);
+      if (m) ms.push(m);
+    }
+    if (ms.length === 0) {
+      this.groups.delete(grp.id);
+      return;
+    }
+    let free = 0;
+    let busyChild = false;
+    let inActivity = 0;
+    for (const m of ms) {
+      if (m.state === 'group-wait') {
+        free++;
+        m.groupWaitTime += dt;
+      } else {
+        if (m.age === 'child') busyChild = true;
+        if (RIDE_STATES.has(m.state) || SERVICE_STATES.has(m.state) || m.state === 'visiting') inActivity++;
+      }
+    }
+    if (!this.spawningOn && !grp.departing) {
+      grp.departing = true;
+      grp.leaveReason = 'closing';
+      grp.state = 'leaving';
+      grp.travel = false;
+      this.emit({ type: 'group-leave', group: grp, reason: 'closing' });
+    }
+    if (free === ms.length) grp.since = -1;
+    else if (free > 0 && grp.since < 0) grp.since = this.simTime;
+    if (grp.departing) {
+      grp.state = 'leaving';
+      if (free === 0) return;
+      const waited = grp.since >= 0 ? this.simTime - grp.since : 0;
+      if (free === ms.length) {
+        if (!this.gathered(grp, ms, gr) && this.regroup(grp, ms, gr)) return;
+        this.release(grp, ms);
+        return;
+      }
+      // 閉園（或離園）時等待仍在設施內的成員有上限：之後已空閒的成員先離園；兒童不會被留下
+      const cap = grp.leaveReason === 'closing' ? gr.closingGatherMax : gr.gatherMax;
+      if (waited > cap && !busyChild) {
+        const freeMs = ms.filter((m) => m.state === 'group-wait');
+        if (freeMs.some((m) => m.age !== 'child')) this.release(grp, freeMs);
+      }
+      return;
+    }
+    if (free < ms.length) {
+      grp.state = inActivity > 0 ? (free > 0 || inActivity < ms.length ? 'partial' : 'activity') : free > 0 ? 'waiting' : 'together';
+      if (inActivity > 0 && inActivity === ms.length) grp.state = 'activity';
+      // 等待上限：仍受困（道路不通）的非兒童成員改為單獨行動，避免整組永久卡住
+      if (grp.since >= 0 && this.simTime - grp.since > gr.gatherMax) {
+        for (const m of ms) if (m.state === 'waiting' && m.age !== 'child') this.splitMember(grp, m);
+        grp.since = this.simTime;
+      }
+      return;
+    }
+    // 全員空閒
+    if (this.simTime < grp.holdUntil) {
+      grp.state = 'waiting';
+      return;
+    }
+    if (!this.gathered(grp, ms, gr) && this.regroup(grp, ms, gr)) return;
+    this.decideGroup(grp, ms);
+  }
+
+  /** 所有成員都在領隊附近 */
+  private gathered(grp: GuestGroup, ms: readonly Guest[], gr: GroupRules): boolean {
+    const leader = this.guests.get(grp.leader) ?? ms[0];
+    return ms.every((m) => Math.hypot(m.x - leader.x, m.z - leader.z) <= gr.gatherRadius);
+  }
+
+  /** 集合：離領隊太遠的成員走回領隊所在道路格（共用尋路快取）；回傳 true＝仍在集合中 */
+  private regroup(grp: GuestGroup, ms: readonly Guest[], gr: GroupRules): boolean {
+    if (grp.regroupAt < 0) {
+      grp.regroupAt = this.simTime;
+      grp.state = grp.departing ? 'leaving' : 'regrouping';
+      this.stats.groupRegroups++;
+      const leader = this.guests.get(grp.leader) ?? ms[0];
+      const goal = this.anchor(leader);
+      for (const m of ms) {
+        if (m === leader || goal < 0) continue;
+        if (Math.hypot(m.x - leader.x, m.z - leader.z) > gr.gatherRadius) this.groupIdle(m, goal);
+      }
+      return true;
+    }
+    if (this.simTime - grp.regroupAt >= gr.regroupMax) return false;
+    return ms.some((m) => m.routeIndex < m.route.length);
+  }
+
+  /** 全員一起離園（每位成員各自規劃到入口的路線，同行移動保持間距） */
+  private release(grp: GuestGroup, ms: readonly Guest[]): void {
+    grp.travel = true;
+    grp.leaderWait = 0;
+    grp.regroupAt = -1;
+    for (const m of ms) if (m.state === 'group-wait') this.leave(m, true);
+  }
+
+  /** 群組決定一起離園（原因：玩夠了、成員不開心、成員嚴重暈眩） */
+  private departGroup(grp: GuestGroup, ms: readonly Guest[], reason: GroupLeaveReason): void {
+    grp.departing = true;
+    grp.leaveReason = reason;
+    grp.state = 'leaving';
+    grp.target = null;
+    grp.activity = null;
+    this.emit({ type: 'group-leave', group: grp, reason });
+    this.release(grp, ms);
+  }
+
+  /** 成員因不開心／嚴重暈眩提早離園的統計與想法（實際離園由群組一起進行） */
+  private markEarlyLeave(g: Guest, reason: EarlyLeaveReason): void {
+    if (g.earlyLeave) return;
+    g.earlyLeave = true;
+    g.earlyReason = reason;
+    this.stats.earlyLeft++;
+    if (reason === 'nausea') {
+      this.stats.nauseaLeft++;
+      this.think_(g, 'early-leave', PROFILE_THOUGHTS.tooDizzy, 'bad', 0);
+    } else this.think_(g, 'early-leave', '不太開心，先回家了', 'bad', 0);
+    this.emit({ type: 'early-leave', guest: g, reason });
+  }
+
+  /**
+   * 群組決策（全員空閒且已集合時一次）：
+   *  1. 成員滿意度過低／嚴重暈眩且無法休息 → 一起提早離園（只有該成員計入提早離園）。
+   *  2. 任一成員有迫切需求（飢餓、口渴、如廁、嚴重暈眩休息）→ 全組前往該成員需要的設施（需求優先順序與個人相同）。
+   *  3. 多數成員已完成參觀目標 → 一起離園。
+   *  4. 其餘：以每位成員的個人選擇權重（偏好、評分、價格、排隊、距離、未體驗）彙整，
+   *     依願意參加的比例與群組類型（家庭、情侶重視共同體驗；朋友可部分參加）計分後以固定種子抽選。
+   */
+  private decideGroup(grp: GuestGroup, ms: Guest[]): void {
+    const gr = this.groupRules ?? GROUP_RULES;
+    const nc = this.needs;
+    const nr = this.nauseaRules;
+    grp.regroupAt = -1;
+    grp.decisions++;
+    this.stats.groupDecisions++;
+    for (const m of ms) {
+      if (m.satisfaction < nc.earlyLeaveBelow) {
+        this.markEarlyLeave(m, 'mood');
+        this.departGroup(grp, ms, 'mood');
+        return;
+      }
+    }
+    const surveys = new Map<Guest, ChoiceSurvey>();
+    for (const m of ms) {
+      const s = this.survey(m);
+      if (!s) {
+        this.wait(m, 'stranded', 'visit');
+        return;
+      }
+      surveys.set(m, s);
+      this.feedback(m, s);
+    }
+    // 嚴重暈眩：長椅暫時全滿就全組原地等一下；沒有長椅或多次找不到 → 一起提早離園
+    for (const m of ms) {
+      const s = surveys.get(m)!;
+      if (s.level !== 'severe' || s.options.some((o) => o.rest)) continue;
+      if (s.benchBusy && m.restMisses < nr.restTries) {
+        m.restMisses++;
+        this.think_(m, 'need-rest', PROFILE_THOUGHTS.needRest, 'bad', 60);
+        m.choiceReason = '頭暈，原地休息';
+        grp.holdUntil = this.simTime + nr.restWait;
+        grp.state = 'waiting';
+        return;
+      }
+      this.markEarlyLeave(m, 'nausea');
+      this.departGroup(grp, ms, 'nausea');
+      return;
+    }
+    let needy: Guest | null = null;
+    let needyPool: ChoiceOption[] = [];
+    let needyScore = Infinity;
+    for (const m of ms) {
+      const s = surveys.get(m)!;
+      const pool = pressingOf(s);
+      if (!pool.length) continue;
+      // 最迫切的成員：嚴重暈眩優先，其次為最低的迫切需求
+      let score = s.level === 'severe' ? -1 : Infinity;
+      for (const k of s.urgent) score = Math.min(score, m.needs[k] / Math.max(1, urgentBelow(nc, k)));
+      if (score < needyScore) {
+        needyScore = score;
+        needy = m;
+        needyPool = pool;
+      }
+    }
+    let pickId: number;
+    let lead: Guest | null = null;
+    let leadPick: ChoiceOption | null = null;
+    if (needy) {
+      leadPick = this.pickWeighted(needyPool);
+      pickId = leadPick.p.id;
+      lead = needy;
+    } else {
+      const done = ms.filter((m) => surveys.get(m)!.goalDone).length;
+      if (done * 2 >= ms.length) {
+        this.departGroup(grp, ms, 'goal');
+        return;
+      }
+      const cands = new Map<number, { members: { member: number; weight: number }[]; service: boolean }>();
+      for (const m of ms) {
+        const s = surveys.get(m)!;
+        let top = 0;
+        for (const o of s.options) top = Math.max(top, o.w);
+        if (!(top > 0)) continue;
+        for (const o of s.options) {
+          let c = cands.get(o.p.id);
+          if (!c) {
+            c = { members: [], service: o.need !== null };
+            cands.set(o.p.id, c);
+          }
+          c.members.push({ member: m.id, weight: o.w / top });
+        }
+      }
+      const scored = scoreGroupCandidates(grp.type, ms.length, [...cands.entries()].map(([id, c]) => ({ id, ...c })), gr);
+      if (!scored.length) {
+        this.departGroup(grp, ms, 'goal');
+        return;
+      }
+      pickId = this.pickWeighted(scored.map((c) => ({ ...c, w: c.score }))).id;
+    }
+    // 願意參加的成員：該設施在自己的可行選項內（迫切需求的成員一定參加）
+    const willing: number[] = [];
+    const own = new Map<Guest, ChoiceOption>();
+    for (const m of ms) {
+      const o = m === lead ? leadPick! : surveys.get(m)!.options.find((x) => x.p.id === pickId);
+      if (o) {
+        willing.push(m.id);
+        own.set(m, o);
+      }
+    }
+    const p = this.buildings.get(pickId)!;
+    const t = this.targetOf(p);
+    if (!t) {
+      this.departGroup(grp, ms, 'goal');
+      return;
+    }
+    grp.target = pickId;
+    grp.activity = p.def.name;
+    grp.willing = willing;
+    grp.travel = true;
+    grp.leaderWait = 0;
+    grp.since = -1;
+    grp.state = 'together';
+    const fallback: ChoiceOption = { p, tile: t.tile, dir: t.dir, w: 0, need: null, clean: 100, rest: false, reason: '' };
+    const label = GROUP_TYPE_LABELS[grp.type];
+    // 領隊先規劃，成員從相同起點時直接取得快取路線
+    const order = [...ms].sort((a, b) => (a.id === grp.leader ? -1 : b.id === grp.leader ? 1 : a.id - b.id));
+    for (const m of order) {
+      const o = own.get(m);
+      const reason = o ? o.reason || null : `陪${label}同伴`;
+      if (!this.goTo(m, o ?? fallback, reason)) {
+        // 無法抵達（道路網分離）：非兒童成員改為單獨行動；兒童與全組一起離園
+        if (m.age === 'child' || m.id === grp.leader) {
+          this.departGroup(grp, ms, 'goal');
+          return;
+        }
+        this.splitMember(grp, m);
+        this.think(m);
+        continue;
+      }
+      if (o?.rest) this.noteRest(m);
+    }
+  }
+
+  /** 成員脫離群組（受困或無法抵達）：之後依個人邏輯行動 */
+  private splitMember(grp: GuestGroup, m: Guest): void {
+    this.stats.groupSplits++;
+    this.removeMember(grp, m);
+  }
+
+  /** 從群組移除成員（離園、被清除、脫離）：領隊離開時改由其他成員帶隊；只剩一人時解散 */
+  private removeMember(grp: GuestGroup, g: Guest): void {
+    const i = grp.members.indexOf(g.id);
+    if (i >= 0) grp.members.splice(i, 1);
+    const w = grp.willing.indexOf(g.id);
+    if (w >= 0) grp.willing.splice(w, 1);
+    g.groupId = null;
+    const rest = grp.members.map((id) => this.guests.get(id)).filter((m): m is Guest => !!m);
+    if (rest.length === 0) {
+      this.groups.delete(grp.id);
+      return;
+    }
+    if (grp.leader === g.id || !rest.some((m) => m.id === grp.leader)) {
+      // 新領隊：成人優先，其次青少年，最後兒童
+      const next = rest.find((m) => m.age === 'adult') ?? rest.find((m) => m.age === 'teen') ?? rest[0];
+      grp.leader = next.id;
+      if (!grp.departing) this.stats.groupLeaderChanges++;
+    }
+    // 只剩兒童：不會獨自留在園內，一起離園
+    if (!grp.departing && !rest.some((m) => m.age !== 'child')) {
+      grp.departing = true;
+      grp.leaveReason = 'goal';
+      grp.state = 'leaving';
+      this.emit({ type: 'group-leave', group: grp, reason: 'goal' });
+    }
+    if (rest.length === 1) {
+      // 解散：剩下的一位依個人邏輯（等待中的成員立即繼續；離園中的照常離園）
+      const m = rest[0];
+      this.groups.delete(grp.id);
+      m.groupId = null;
+      if (m.state === 'group-wait') {
+        if (grp.departing || !this.spawningOn) this.leave(m);
+        else this.think(m);
+      }
+    }
   }
 
   // —— 需求與滿意度 ——
@@ -1368,7 +2040,15 @@ export class GuestManager {
   }
 
   /** 返回入口：沿道路到入口內側，再穿過閘道離園 */
-  private leave(g: Guest): void {
+  private leave(g: Guest, force = false): void {
+    // M09-C：群組成員不單獨離園：先等待同伴，全員集合後一起離園（已開始一起離園的成員照常前進）
+    if (!force) {
+      const grp = this.groupOf(g);
+      if (grp && !(grp.departing && grp.travel)) {
+        this.groupIdle(g);
+        return;
+      }
+    }
     g.targetId = null;
     g.targetTile = null;
     g.choiceReason = g.earlyLeave ? '提早離園' : '返回入口';
@@ -1439,6 +2119,9 @@ export class GuestManager {
     this.rides.forget(g);
     this.services.forget(g);
     g.exitFrom = null;
+    // M09-C：群組成員離開（領隊改由其他成員擔任；群組參照不會阻擋離園）
+    const grp = this.groupOf(g);
+    if (grp) this.removeMember(grp, g);
     if (reason === 'left') this.stats.left++;
     else if (reason === 'timeout') this.stats.timedOut++;
     else if (reason === 'evacuated') this.stats.evacuated++;
@@ -1455,7 +2138,10 @@ export class GuestManager {
       if (this.targetStillValid(g) && this.routeTo(g, this.pathfinder.index(g.targetTile!.x, g.targetTile!.z))) return;
       this.choose(g);
     } else if (g.state === 'leaving' && !g.exiting) {
-      this.leave(g);
+      this.leave(g, true);
+    } else if (g.state === 'group-wait') {
+      // 等待位置的道路被拆除：停在原地（所在道路也不存在時受困等待）
+      this.groupIdle(g);
     } else if (g.state === 'waiting') {
       this.wait(g, this.anchor(g) < 0 ? 'stranded' : 'no-route', g.waitPurpose);
     }
@@ -1469,6 +2155,9 @@ export class GuestManager {
         break;
       case 'leaving':
         if (!g.exiting && !this.routeValid(g)) this.replan(g);
+        break;
+      case 'group-wait':
+        if (this.anchor(g) < 0 || !this.routeValid(g)) this.groupIdle(g);
         break;
       case 'visiting':
         if (!this.targetStillValid(g)) this.think(g);
@@ -1590,6 +2279,36 @@ export class GuestManager {
 }
 
 const clamp100 = (v: number) => Math.min(100, Math.max(0, v));
+
+/** 決策候選（遊樂設施、服務設施或參觀） */
+interface ChoiceOption {
+  p: Placement;
+  tile: TileCoord;
+  dir: number;
+  w: number;
+  need: NeedKey | null;
+  clean: number;
+  rest: boolean;
+  reason: string;
+}
+
+/** 決策時點的調查結果（個人與群組決策共用） */
+interface ChoiceSurvey {
+  options: ChoiceOption[];
+  low: Set<NeedKey>;
+  urgent: Set<NeedKey>;
+  level: NauseaLevel;
+  blocked: Map<NeedKey, 'price' | 'busy'>;
+  ridePrice: Placement | null;
+  tooIntense: Placement | null;
+  benchBusy: boolean;
+  goalDone: boolean;
+}
+
+/** 迫切選項：能恢復迫切需求的服務設施，或嚴重不適時的長椅 */
+function pressingOf(s: ChoiceSurvey): ChoiceOption[] {
+  return s.options.filter((o) => (o.need !== null && s.urgent.has(o.need)) || (o.rest && s.level === 'severe'));
+}
 
 
 

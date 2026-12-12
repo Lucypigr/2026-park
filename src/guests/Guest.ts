@@ -1,6 +1,7 @@
 import type { TileCoord } from '../map/GridMap';
 import type { GuestMood, NeedKey, Thought } from './needsConfig';
 import type { GuestTraits } from './guestProfiles';
+import type { AgeClass, GroupType } from './groups';
 
 /**
  * 遊客行為狀態（有限狀態機）：
@@ -22,7 +23,9 @@ export type GuestState =
   | 'service-queue'
   | 'service'
   | 'leaving'
-  | 'waiting';
+  | 'waiting'
+  /** M09-C：群組成員在道路上等待同伴（其他成員搭乘／購買中、等待領隊決定、重新集合） */
+  | 'group-wait';
 
 export const GUEST_STATE_LABELS: Record<GuestState, string> = {
   entering: '進入園區',
@@ -37,6 +40,7 @@ export const GUEST_STATE_LABELS: Record<GuestState, string> = {
   service: '使用服務設施',
   leaving: '返回入口離園',
   waiting: '等待道路',
+  'group-wait': '等待同伴',
 };
 
 /** 設施內的狀態（由 RideSystem 控制） */
@@ -160,6 +164,8 @@ export interface Guest {
   inside: boolean;
   /** 因滿意度過低提早離園 */
   earlyLeave: boolean;
+  /** M09-C：提早離園原因（統計；null＝沒有提早離園） */
+  earlyReason: 'mood' | 'nausea' | null;
   // —— M07：垃圾 ——
   /** 攜帶的垃圾（0 或 1 單位；成功購買漢堡或飲料後可能產生） */
   litter: number;
@@ -182,6 +188,15 @@ export interface Guest {
   restFrom: number;
   /** 本次服務使用秒數（長椅暈眩休息時延長；-1＝使用設施預設秒數） */
   svcDuration: number;
+  // —— M09-C：年齡層與群組（當日執行期資料，不存檔） ——
+  /** 年齡層（兒童／青少年／成人）：只影響個性抽樣與可接受刺激度 */
+  readonly age: AgeClass;
+  /** 入園時的群組類型（單人也記錄，統計用；之後不變） */
+  readonly groupType: GroupType;
+  /** 所屬群組（null＝單人或已脫離群組，依個人邏輯行動） */
+  groupId: number | null;
+  /** 在道路上等待同伴的累計秒數（統計） */
+  groupWaitTime: number;
 }
 
 export const tileIndex = (width: number, x: number, z: number) => z * width + x;
