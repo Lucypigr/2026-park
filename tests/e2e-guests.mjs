@@ -351,8 +351,14 @@ for (const [label, device, shot] of [
     await page.screenshot({ path: join(SHOTS, `${shot}.png`) });
     // 單指拖曳：只平移，不改變選取
     const c0 = await cam(page);
+    // 拖曳起點必須在地圖畫布上（HUD 面板會攔截觸控、不傳到場景）：自 45% 高度往上找第一個起點與終點都在畫布上的位置
     const cx = vp.width / 2;
-    const cy = vp.height * 0.45;
+    const cy = await G(page, ([cx, y0]) => {
+      const onCanvas = (x, y) => document.elementFromPoint(x, y)?.tagName === 'CANVAS';
+      for (let y = y0; y > 60; y -= 4) if (onCanvas(cx, y) && onCanvas(cx + 60, y - 50)) return y;
+      return null;
+    }, [cx, vp.height * 0.45]);
+    check(`[${L}] 地圖畫布上有可拖曳的位置（y＝${cy}）`, cy !== null);
     await touch(cdp, 'touchStart', [[cx, cy]]);
     await touchPath(cdp, [[cx, cy]], [[cx + 60, cy - 50]]);
     await touch(cdp, 'touchEnd', []);
