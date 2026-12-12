@@ -146,10 +146,10 @@ const spentGone = (events: GuestEvent[]) => events.reduce((s, e) => s + (e.type 
 
 // ═══════════ 設施營運 ═══════════
 
-test('營運資料：三種設施的容量、時間、排隊上限、價格、每輪營運成本集中設定', () => {
-  assert.deepEqual(RIDE_SPECS.carousel, { capacity: 12, duration: 15, queueMax: 24, price: 15, runCost: 12, wear: 2.5, maintCost: 25, repairCost: 80 });
-  assert.deepEqual(RIDE_SPECS['ferris-wheel'], { capacity: 16, duration: 25, queueMax: 32, price: 25, runCost: 20, wear: 3, maintCost: 40, repairCost: 120 });
-  assert.deepEqual(RIDE_SPECS['pirate-ship'], { capacity: 12, duration: 20, queueMax: 24, price: 20, runCost: 15, wear: 3, maintCost: 35, repairCost: 100 });
+test('營運資料：三種設施的容量、時間、排隊上限、價格、每輪營運成本集中設定（M09-A 起含體驗評分設計值）', () => {
+  assert.deepEqual(RIDE_SPECS.carousel, { capacity: 12, duration: 15, queueMax: 24, price: 15, runCost: 12, wear: 2.5, maintCost: 25, repairCost: 80, ratings: { excitement: 45, intensity: 15, nausea: 10 } });
+  assert.deepEqual(RIDE_SPECS['ferris-wheel'], { capacity: 16, duration: 25, queueMax: 32, price: 25, runCost: 20, wear: 3, maintCost: 40, repairCost: 120, ratings: { excitement: 55, intensity: 20, nausea: 8 } });
+  assert.deepEqual(RIDE_SPECS['pirate-ship'], { capacity: 12, duration: 20, queueMax: 24, price: 20, runCost: 15, wear: 3, maintCost: 35, repairCost: 100, ratings: { excitement: 70, intensity: 65, nausea: 50 } });
   const w = park(['carousel', 'ferris-wheel', 'pirate-ship']);
   assert.equal([...w.m.rides.all].length, 3, 'only rides get operation records');
   w.put('burger-shop', 12, 19, 2);
