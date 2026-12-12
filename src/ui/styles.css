@@ -3482,8 +3482,9 @@ body {
 .gp-exp.tone-bad {
   color: #9a3f2c;
 }
-/* 營運面板：遊客類型表 */
+/* 營運面板：遊客類型表（表頭為定位容器：讓 .sr-only 留在捲動區內，不撐大 HUD 的可捲動範圍） */
 .pf-table th[scope='col'] {
+  position: relative;
   font-weight: 600;
   white-space: nowrap;
 }
