@@ -1056,7 +1056,9 @@ export class Game implements SaveHost {
         let resting = 0;
         for (const g of this.guests.all) {
           inPark[g.traits.profile]++;
-          if (g.nausea >= this.guests.nauseaRules.strongAt) sick++;
+          if (g.nausea < this.guests.nauseaRules.strongAt) continue;
+          sick++;
+          // 明顯不適中、正坐在長椅上依暈眩值延長休息的人數（「目前明顯不適」的一部分）
           if (g.restFrom >= 0 && g.svcPhase === 'using') resting++;
         }
         return { keys: PROFILE_KEYS, labels: PROFILE_KEYS.map((k) => GUEST_PROFILES[k].label), inPark, sick, resting, today: ops().profilesToday };
