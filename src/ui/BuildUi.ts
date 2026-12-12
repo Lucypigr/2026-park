@@ -24,6 +24,8 @@ const ROTATE_ICON = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19 12
 
 const isCoarse = () => typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches;
 const isCompact = () => typeof matchMedia === 'function' && matchMedia('(max-width: 640px), (max-height: 500px)').matches;
+/** 手機直向（窄螢幕） */
+const isNarrow = () => typeof matchMedia === 'function' && matchMedia('(max-width: 640px)').matches;
 
 /** 選取遊客時顯示的資訊 */
 export interface GuestInfo {
@@ -723,11 +725,15 @@ export class BuildUi {
 
   private renderGuest(g: GuestInfo): void {
     this.context.dataset.mode = 'guest';
-    this.ctxTitle.textContent = `遊客 #${g.id}`;
-    this.meta([g.profile.label, g.state, `已參觀 ${g.visited}／${g.goal}`, `已搭乘 ${g.ridesTaken} 次`, `剩餘 ${fmtMoney(g.money)}`]);
-    const chip = this.ctxMeta.firstElementChild;
-    chip?.classList.add('profile-chip', `pf-${g.profile.key}`);
-    chip?.setAttribute('aria-label', `遊客類型：${g.profile.label}`);
+    // M09-B：遊客類型標籤放在標題列（資訊標籤列維持一行，手機情境列不增高）
+    const titleKey = `${g.id}|${g.profile.key}`;
+    if (this.ctxTitle.dataset.key !== titleKey || !this.ctxTitle.querySelector('.profile-chip')) {
+      this.ctxTitle.dataset.key = titleKey;
+      const chip = el('span', `ctx-chip profile-chip pf-${g.profile.key}`, g.profile.label);
+      chip.setAttribute('aria-label', `遊客類型：${g.profile.label}`);
+      this.ctxTitle.replaceChildren(document.createTextNode(`遊客 #${g.id}`), chip);
+    }
+    this.meta([g.state, `已參觀 ${g.visited}／${g.goal}`, `已搭乘 ${g.ridesTaken} 次`, `剩餘 ${fmtMoney(g.money)}`]);
     const tone = (v: number) => (v < 20 ? 'warn' : v < 40 ? 'low' : undefined);
     this.detail([
       ...g.needs.map((n): [string, string, string | undefined, number] => [n.label, String(Math.round(n.value)), tone(n.value), n.value]),
@@ -736,7 +742,8 @@ export class BuildUi {
       ['暈眩值', String(Math.round(g.nausea)), `naus nl-${g.nauseaKey}`, g.nausea],
     ]);
     this.guestPane(g);
-    this.thoughts(g.thoughts.slice(0, isCompact() ? 1 : 2));
+    // 手機直向：已顯示「最近體驗」時不再另列一行想法（體驗本身就是想法），避免情境列遮住地圖
+    this.thoughts(g.thoughts.slice(0, isNarrow() && g.experience ? 0 : isCompact() ? 1 : 2));
     const where = g.ride ?? `目標：${g.target}${g.reason ? `（${g.reason}）` : ''}`;
     this.status(`${where}${g.note ? `・${g.note}` : ''}`, g.note ? 'warn' : 'info');
     this.setActions([{ id: 'close-guest', label: '關閉', aria: '關閉遊客資訊', run: () => this.guestSrc?.clearSelection() }]);

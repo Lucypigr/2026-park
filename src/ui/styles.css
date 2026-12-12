@@ -3424,7 +3424,18 @@ body {
   color: #8c2f5f;
   font-weight: 700;
 }
+/* 類型標籤在標題列（遊客 #id 後方） */
+.ctx-title .profile-chip {
+  display: inline-block;
+  margin-left: 8px;
+  padding: 1px 8px;
+  font-size: 12px;
+  line-height: 1.5;
+  vertical-align: 2px;
+}
 .guest-pref {
+  /* 情境列分頁區為三欄格線：偏好摘要占滿整列，避免擠在第一欄而換成多行 */
+  grid-column: 1 / -1;
   display: flex;
   flex-wrap: wrap;
   align-items: baseline;
@@ -3483,6 +3494,21 @@ body {
 @media (max-width: 640px) {
   .context-bar[data-mode='guest'] .ctx-detail.meters {
     grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+  /* 手機直向：遊客卡片的「關閉」移到右上角（標題列右側空白），不另占一整列，避免卡片遮住地圖 */
+  .context-bar[data-mode='guest'] {
+    position: relative;
+  }
+  .context-bar[data-mode='guest'] .ctx-actions {
+    position: absolute;
+    top: 6px;
+    right: 10px;
+    width: auto;
+  }
+  .context-bar[data-mode='guest'] .ctx-btn {
+    flex: none;
+    height: 30px;
+    padding: 0 14px;
   }
   .guest-pref {
     font-size: 11.5px;

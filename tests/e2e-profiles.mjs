@@ -258,31 +258,45 @@ if (only('desktop')) {
   } else check(`[${L}] 找到搭乘過且有體驗想法的遊客`, false);
 
   // —— 測試注入暈眩值：明顯不適／嚴重不適 → 畫面更新、前往長椅或提早離園 ——
-  list = await guestList(page);
-  const sickG = list.find((g) => g.state === 'walking' || g.state === 'choosing') ?? list[0];
+  // 選一位正在前往遊樂設施的遊客（不是離園中的遊客），注入後應改去長椅或提早離園
+  const rideIds = [built.ids.carousel, built.ids.wheel, built.ids.ship];
+  let sickG = null;
+  for (let i = 0; i < 30 && !sickG; i++) {
+    list = await guestList(page);
+    sickG = list.find((g) => g.state === 'walking' && rideIds.includes(g.targetId) && g.visited.length < g.goal);
+    if (!sickG) await G(page, () => window.__TPT__.guests.simulate(1));
+  }
+  check(`[${L}] 找到前往遊樂設施的遊客（注入對象）`, !!sickG);
+  sickG ??= list[0];
+  // 注入與檢查畫面期間暫停（速度 0），避免遊客在 66（明顯不適，仍可搭溫和設施）時先完成參觀目標而正常離園
+  await G(page, () => window.__TPT__.ops.setSpeed(0));
   await G(page, (id) => window.__TPT__.guests.setNausea(id, 66), sickG.id);
   await selectGuest(page, sickG.id);
   await sleep(400);
   let gv = await readGuest(page);
   check(`[${L}] （注入）暈眩值 66：舒適狀態「明顯不適」、量條寬度 66%`, !!gv && /明顯不適/.test(gv.comfort ?? '') && gv.nauseaAttr === 66 && (gv.nausItem?.fillW === null || Math.abs(gv.nausItem.fillW - 66) < 1), JSON.stringify({ c: gv?.comfort, n: gv?.nauseaAttr, item: gv?.nausItem }));
   await G(page, (id) => window.__TPT__.guests.setNausea(id, 88), sickG.id);
-  await sleep(400);
+  // 暫停中情境列不定期刷新（暫停時模擬值不會改變；只有測試注入會改），重新選取以更新畫面
+  await G(page, () => window.__TPT__.guests.select(null));
+  await selectGuest(page, sickG.id);
   gv = await readGuest(page);
   check(`[${L}] （注入）暈眩值 88：舒適狀態「嚴重不適」`, !!gv && /嚴重不適/.test(gv.comfort ?? ''), gv?.comfort);
   await page.screenshot({ path: join(SHOTS, 'profiles-guest-sick-desktop.png') });
-  // 嚴重不適：不選新設施；有長椅時前往休息
+  // 嚴重不適：不選新設施；有長椅時前往休息（以固定步長推進，仍在暫停中）
   let after = null;
   for (let i = 0; i < 20; i++) {
     await G(page, () => window.__TPT__.guests.simulate(1));
     after = (await guestList(page)).find((g) => g.id === sickG.id);
     if (!after || after.svcPhase || (after.targetId !== null && [built.ids.bench1, built.ids.bench2].includes(after.targetId)) || after.earlyLeave) break;
   }
+  const benches = [built.ids.bench1, built.ids.bench2];
   check(
-    `[${L}] （注入）嚴重不適：前往長椅休息或提早離園，不前往遊樂設施`,
-    !after || after.earlyLeave || [built.ids.bench1, built.ids.bench2].includes(after.targetId) || [built.ids.bench1, built.ids.bench2].includes(after.svcId) || /頭暈/.test(after.choiceReason ?? ''),
+    `[${L}] （注入）嚴重不適：改去長椅休息或因暈眩提早離園，不再搭乘遊樂設施`,
+    !!after && (after.earlyLeave || benches.includes(after.targetId) || benches.includes(after.svcId) || /頭暈/.test(after.choiceReason ?? '')) && !rideIds.includes(after.rideId),
     JSON.stringify(after && { state: after.state, target: after.targetId, svc: after.svcId, reason: after.choiceReason, n: after.nausea }),
   );
   await G(page, () => window.__TPT__.guests.select(null));
+  await G(page, () => window.__TPT__.ops.setSpeed(1));
 
   // —— 營運面板：目前在園 vs 今日累計（先暫停，避免讀取期間模擬繼續推進） ——
   check(`[${L}] 暫停（速度 0）`, await G(page, () => window.__TPT__.ops.setSpeed(0)));
