@@ -251,7 +251,8 @@ if (only('desktop')) {
     ['ferris-wheel', 10, 16.5, 4, 0.6, 'rides-desktop-ferris'],
     ['pirate-ship', 22, 16, 4.5, 0.55, 'rides-desktop-pirate'],
   ]) {
-    const ok = await simUntil(page, model, (r) => r.status === 'running' && r.riders >= 3, 90);
+    // 海盜船之後還要推進 4 秒：等到本輪剩餘時間足夠（≥ 10 秒）才開始，避免剛好在本輪尾端進入下乘（M09-B 起搭乘人數分布改變，輪次時間點不同）
+    const ok = await simUntil(page, model, (r) => r.status === 'running' && r.riders >= 3 && (model !== 'pirate-ship' || (r.remaining ?? 0) >= 10), 90);
     if (model === 'pirate-ship') await simulate(page, 4);
     await focus(page, x, z, zoom, pitch);
     await sleep(500);
