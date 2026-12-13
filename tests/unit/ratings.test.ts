@@ -40,6 +40,15 @@ const EXPECT: Record<string, RideRatings> = {
   carousel: { excitement: 45, intensity: 15, nausea: 10 },
   'ferris-wheel': { excitement: 55, intensity: 20, nausea: 8 },
   'pirate-ship': { excitement: 70, intensity: 65, nausea: 50 },
+  // M10 新增設施（規格表設計值）
+  'coffee-cups': { excitement: 50, intensity: 25, nausea: 35 },
+  'bumper-cars': { excitement: 65, intensity: 35, nausea: 20 },
+  'swing-chairs': { excitement: 65, intensity: 45, nausea: 35 },
+  'observation-tower': { excitement: 60, intensity: 20, nausea: 10 },
+  'drop-tower': { excitement: 80, intensity: 85, nausea: 55 },
+  'magic-carpet': { excitement: 72, intensity: 60, nausea: 40 },
+  'extreme-flipper': { excitement: 85, intensity: 90, nausea: 80 },
+  octopus: { excitement: 70, intensity: 50, nausea: 65 },
 };
 
 function world(seed = 11) {

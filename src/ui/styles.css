@@ -3591,3 +3591,150 @@ body {
     display: none;
   }
 }
+
+/* —— M10：遊樂設施清單（分組篩選＋設施卡片） —— */
+.build-tray.tray-rides {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 5px;
+  overflow-x: hidden;
+  touch-action: auto;
+}
+.tray-groups,
+.tray-cards {
+  display: flex;
+  gap: 6px;
+  overflow-x: auto;
+  overscroll-behavior: contain;
+  touch-action: pan-x;
+  scrollbar-width: thin;
+}
+.tray-group {
+  flex: none;
+  font: inherit;
+  font-size: 12px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: rgba(255, 255, 255, 0.5);
+  color: var(--ink-soft);
+  cursor: pointer;
+  white-space: nowrap;
+}
+.tray-group.active {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #f3ead2;
+}
+.tray-item.ride-card {
+  width: 136px;
+  min-width: 136px;
+  justify-content: flex-start;
+  padding: 5px 6px 6px;
+  gap: 2px;
+}
+.card-thumb {
+  display: block;
+  width: 100%;
+  height: 62px;
+  border-radius: 6px;
+  overflow: hidden;
+  background: linear-gradient(180deg, #e8e2cf, #d8ceb3);
+}
+.card-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+.ride-card .item-name {
+  font-size: 13px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 100%;
+}
+.ride-card .item-meta {
+  gap: 6px;
+  font-size: 11px;
+  flex-wrap: wrap;
+}
+.card-ratings {
+  display: flex;
+  gap: 4px;
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+}
+.card-ratings span {
+  white-space: nowrap;
+  padding: 0 3px;
+  border-radius: 3px;
+  background: rgba(63, 103, 145, 0.14);
+  color: #2f5577;
+}
+.card-ratings span[data-rating='intensity'] {
+  background: rgba(196, 140, 40, 0.16);
+  color: #7b5410;
+}
+.card-ratings span[data-rating='nausea'] {
+  background: rgba(130, 78, 130, 0.15);
+  color: #6a3c6a;
+}
+.tray-item[aria-selected='true'] .card-ratings span {
+  background: rgba(255, 255, 255, 0.18);
+  color: #f3ead2;
+}
+.card-lock {
+  font-size: 10.5px;
+  color: #8a5a2a;
+}
+.card-lock.open {
+  color: var(--ink-soft);
+  opacity: 0.7;
+}
+.tray-item.ride-card.locked {
+  opacity: 0.78;
+  background: repeating-linear-gradient(135deg, rgba(0, 0, 0, 0.03) 0 6px, transparent 6px 12px);
+}
+.tray-item.ride-card.locked .card-thumb img {
+  filter: grayscale(0.6) brightness(0.95);
+}
+.build-tray.tray-rides.placing .tray-groups,
+.build-tray.tray-rides.placing .card-thumb,
+.build-tray.tray-rides.placing .card-ratings,
+.build-tray.tray-rides.placing .card-lock {
+  display: none;
+}
+.build-tray.tray-rides.placing .tray-item.ride-card {
+  padding: 4px 6px;
+}
+.tray-empty {
+  font-size: 12px;
+  color: var(--ink-soft);
+  padding: 8px;
+}
+@media (max-width: 640px), (max-height: 500px) {
+  .tray-item.ride-card {
+    width: 116px;
+    min-width: 116px;
+    padding: 4px 5px;
+  }
+  .card-thumb {
+    height: 44px;
+  }
+  .card-ratings {
+    gap: 2px;
+    font-size: 10px;
+  }
+  .card-ratings span {
+    padding: 0 2px;
+  }
+  .tray-group {
+    padding: 3px 8px;
+    font-size: 11.5px;
+  }
+}
+@media (max-height: 500px) and (orientation: landscape) {
+  .card-thumb {
+    height: 30px;
+  }
+}

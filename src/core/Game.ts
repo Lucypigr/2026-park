@@ -35,6 +35,7 @@ import { ECONOMY, type Speed } from '../economy/economyConfig';
 import { Finance } from '../economy/Finance';
 import { GameClock, ParkOps } from '../economy/ParkOps';
 import { levelDef } from '../economy/reputation';
+import { unlockLevel } from '../build/catalog';
 import { acceptShare } from '../economy/pricing';
 import { OpsPanel, type OpsSource } from '../ui/OpsPanel';
 import { applyPark } from '../save/parkSave';
@@ -179,6 +180,11 @@ export class Game implements SaveHost {
     this.thumbs.subscribe(() => this.buildUi.refreshContext());
     this.ops = new ParkOps(this.clock, this.state, this.finance, this.guests);
     this.ops.attachLand(this.park.land);
+    // M10：新建遊樂設施依歷史最高園區等級解鎖（聲望下降不收回；已建設施不受影響）
+    this.buildings.setUnlockGate((def) => {
+      const need = unlockLevel(def);
+      return this.ops.reputation.maxLevel >= need ? null : `需要園區 Lv.${need}「${levelDef(need).name}」才能建造`;
+    });
     this.opsPanel = new OpsPanel(this.hud.root, this.opsSource());
     this.staffPanel = new StaffPanel(this.hud.root, this.staffSource());
     this.ops.subscribe(() => this.onOpsChanged());

@@ -95,6 +95,14 @@ export const RIDE_EXPERIENCE_NOTES: Readonly<Record<string, string>> = {
   carousel: '低刺激、適合輕鬆搭乘',
   'ferris-wheel': '低刺激、觀景及休閒',
   'pirate-ship': '高刺激、較高暈眩感',
+  'coffee-cups': '溫和旋轉、親子同樂',
+  'bumper-cars': '輕鬆碰撞、適合全家',
+  'swing-chairs': '旋轉飛高、微風拂面',
+  'observation-tower': '緩緩升空、俯瞰全園',
+  'drop-tower': '高空停頓後急速墜落',
+  'magic-carpet': '大幅擺盪、短暫失重',
+  'extreme-flipper': '雙臂翻轉、多次倒立',
+  octopus: '起伏旋轉、暈眩感較高',
 };
 
 export interface RatingLine {

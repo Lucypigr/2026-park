@@ -78,6 +78,8 @@ export class ParkBuildings {
   readonly wallet: Wallet;
   private guard: ((p: Placement) => string | null) | null = null;
   private removeGuard: ((p: Placement) => string | null) | null = null;
+  /** M10：新建時的解鎖條件（回傳原因表示尚未解鎖）；移動既有設施不檢查 */
+  private unlockGate: ((def: FacilityDef) => string | null) | null = null;
   private readonly occupant: Int32Array;
   private readonly placements = new Map<number, Placement>();
   private readonly listeners = new Set<(e: BuildEvent) => void>();
@@ -149,6 +151,16 @@ export class ParkBuildings {
     this.removeGuard = fn;
   }
 
+  /** M10：設定解鎖條件（依歷史最高園區等級；聲望下降不收回，已建設施不受影響） */
+  setUnlockGate(fn: ((def: FacilityDef) => string | null) | null): void {
+    this.unlockGate = fn;
+  }
+
+  /** 新建此類設施的鎖定原因（null＝已解鎖） */
+  lockedReason(def: FacilityDef): string | null {
+    return this.unlockGate ? this.unlockGate(def) : null;
+  }
+
   /** 目前禁止移動（action＝move）或拆除（action＝remove）的原因（null＝允許） */
   lockReason(id: number, action: 'move' | 'remove' = 'move'): string | null {
     const p = this.placements.get(id);
@@ -190,6 +202,8 @@ export class ParkBuildings {
       if (!def.isPath && this.isApron(c.x, c.z)) apron.push(c);
     }
     const fail = (reason: string, blocked: TileCoord[]): PlaceCheck => ({ ok: false, reason, cells, blocked });
+    const locked = opts.ignoreId === undefined ? this.lockedReason(def) : null;
+    if (locked) return fail(locked, []);
     if (out.length) return fail('超出園區土地範圍', out);
     if (unowned.length) return fail('尚未擁有此土地（可在「土地管理」購買）', unowned);
     if (entrance.length) return fail('不可建造在園區入口上', entrance);

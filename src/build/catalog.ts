@@ -35,6 +35,16 @@ export interface AccessPoint {
   readonly dir: Dir;
 }
 
+/** M10：遊樂設施的建造選單分組（遊戲邏輯仍以 category 'ride' 判斷） */
+export type RideGroup = 'family' | 'gentle' | 'thrill' | 'coaster';
+export const RIDE_GROUP_ORDER: readonly RideGroup[] = ['family', 'gentle', 'thrill', 'coaster'];
+export const RIDE_GROUP_LABELS: Record<RideGroup, string> = {
+  family: '家庭遊樂設施',
+  gentle: '休閒觀景設施',
+  thrill: '刺激遊樂設施',
+  coaster: '雲霄飛車',
+};
+
 export interface FacilityDef {
   readonly id: string;
   readonly name: string;
@@ -48,6 +58,9 @@ export interface FacilityDef {
   readonly isPath?: boolean;
   /** M07：園區設備（遊客不會把它當成目的地參觀）：垃圾桶、員工休息室 */
   readonly role?: 'trash-bin' | 'staff-room';
+  /** M10：遊樂設施分組與解鎖所需的歷史最高園區等級（未設定為 Lv.1） */
+  readonly group?: RideGroup;
+  readonly minLevel?: number;
 }
 
 /** 拆除時退還原始建造費用的比例 */
@@ -56,17 +69,26 @@ export const DEMOLISH_REFUND_RATE = 0.5;
 export const FACILITIES: readonly FacilityDef[] = [
   { id: 'stone-path', name: '石板道路', category: 'path', cost: 50, size: { w: 1, d: 1 }, model: 'path', access: [], isPath: true },
   {
-    id: 'carousel', name: '旋轉木馬', category: 'ride', cost: 6000, size: { w: 4, d: 4 }, model: 'carousel',
+    id: 'carousel', name: '旋轉木馬', category: 'ride', group: 'family', minLevel: 1, cost: 6000, size: { w: 4, d: 4 }, model: 'carousel',
     access: [{ kind: 'entrance', x: 1, z: 3, dir: DIR_S }, { kind: 'exit', x: 2, z: 3, dir: DIR_S }],
   },
   {
-    id: 'ferris-wheel', name: '摩天輪', category: 'ride', cost: 12000, size: { w: 5, d: 3 }, model: 'ferris-wheel',
+    id: 'ferris-wheel', name: '摩天輪', category: 'ride', group: 'gentle', minLevel: 1, cost: 12000, size: { w: 5, d: 3 }, model: 'ferris-wheel',
     access: [{ kind: 'entrance', x: 1, z: 2, dir: DIR_S }, { kind: 'exit', x: 3, z: 2, dir: DIR_S }],
   },
   {
-    id: 'pirate-ship', name: '海盜船', category: 'ride', cost: 9000, size: { w: 5, d: 3 }, model: 'pirate-ship',
+    id: 'pirate-ship', name: '海盜船', category: 'ride', group: 'thrill', minLevel: 1, cost: 9000, size: { w: 5, d: 3 }, model: 'pirate-ship',
     access: [{ kind: 'entrance', x: 1, z: 2, dir: DIR_S }, { kind: 'exit', x: 3, z: 2, dir: DIR_S }],
   },
+  // —— M10 新增遊樂設施（數值見 rides/rideConfig.ts；解鎖等級依歷史最高園區等級） ——
+  { id: 'coffee-cups', name: '旋轉咖啡杯', category: 'ride', group: 'family', minLevel: 1, cost: 3500, size: { w: 3, d: 3 }, model: 'coffee-cups', access: [{ kind: 'entrance', x: 0, z: 2, dir: DIR_S }, { kind: 'exit', x: 2, z: 2, dir: DIR_S }] },
+  { id: 'bumper-cars', name: '碰碰車', category: 'ride', group: 'family', minLevel: 1, cost: 7000, size: { w: 4, d: 4 }, model: 'bumper-cars', access: [{ kind: 'entrance', x: 0, z: 3, dir: DIR_S }, { kind: 'exit', x: 3, z: 3, dir: DIR_S }] },
+  { id: 'swing-chairs', name: '旋轉飛椅', category: 'ride', group: 'family', minLevel: 2, cost: 8500, size: { w: 4, d: 4 }, model: 'swing-chairs', access: [{ kind: 'entrance', x: 0, z: 3, dir: DIR_S }, { kind: 'exit', x: 3, z: 3, dir: DIR_S }] },
+  { id: 'observation-tower', name: '高空觀景塔', category: 'ride', group: 'gentle', minLevel: 2, cost: 10000, size: { w: 3, d: 3 }, model: 'observation-tower', access: [{ kind: 'entrance', x: 0, z: 2, dir: DIR_S }, { kind: 'exit', x: 2, z: 2, dir: DIR_S }] },
+  { id: 'drop-tower', name: '自由落體塔', category: 'ride', group: 'thrill', minLevel: 3, cost: 16000, size: { w: 3, d: 3 }, model: 'drop-tower', access: [{ kind: 'entrance', x: 0, z: 2, dir: DIR_S }, { kind: 'exit', x: 2, z: 2, dir: DIR_S }] },
+  { id: 'magic-carpet', name: '魔毯飛船', category: 'ride', group: 'thrill', minLevel: 2, cost: 11000, size: { w: 4, d: 4 }, model: 'magic-carpet', access: [{ kind: 'entrance', x: 0, z: 3, dir: DIR_S }, { kind: 'exit', x: 3, z: 3, dir: DIR_S }] },
+  { id: 'extreme-flipper', name: '極限翻轉機', category: 'ride', group: 'thrill', minLevel: 3, cost: 18000, size: { w: 4, d: 4 }, model: 'extreme-flipper', access: [{ kind: 'entrance', x: 0, z: 3, dir: DIR_S }, { kind: 'exit', x: 3, z: 3, dir: DIR_S }] },
+  { id: 'octopus', name: '章魚旋轉機', category: 'ride', group: 'thrill', minLevel: 2, cost: 9500, size: { w: 4, d: 4 }, model: 'octopus', access: [{ kind: 'entrance', x: 0, z: 3, dir: DIR_S }, { kind: 'exit', x: 3, z: 3, dir: DIR_S }] },
   {
     id: 'burger-shop', name: '漢堡店', category: 'food', cost: 2500, size: { w: 2, d: 2 }, model: 'burger-shop',
     access: [{ kind: 'entrance', x: 0, z: 1, dir: DIR_S }],
@@ -104,6 +126,14 @@ export function getFacility(id: string): FacilityDef {
 
 export function facilitiesIn(category: FacilityCategory): FacilityDef[] {
   return FACILITIES.filter((f) => f.category === category);
+}
+
+/** M10：解鎖所需的歷史最高園區等級 */
+export const unlockLevel = (def: FacilityDef): number => def.minLevel ?? 1;
+
+/** 遊樂設施依建造選單分組 */
+export function ridesInGroup(group: RideGroup): FacilityDef[] {
+  return FACILITIES.filter((f) => f.category === 'ride' && f.group === group);
 }
 
 /** 遊客可參觀／使用的設施（有入口，且不是垃圾桶、員工休息室等園區設備） */

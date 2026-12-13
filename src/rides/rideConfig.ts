@@ -31,6 +31,15 @@ export const RIDE_SPECS: Readonly<Record<string, RideSpec>> = {
   carousel: { capacity: 12, duration: 15, queueMax: 24, price: 15, runCost: 12, wear: 2.5, maintCost: 25, repairCost: 80, ratings: { excitement: 45, intensity: 15, nausea: 10 } },
   'ferris-wheel': { capacity: 16, duration: 25, queueMax: 32, price: 25, runCost: 20, wear: 3, maintCost: 40, repairCost: 120, ratings: { excitement: 55, intensity: 20, nausea: 8 } },
   'pirate-ship': { capacity: 12, duration: 20, queueMax: 24, price: 20, runCost: 15, wear: 3, maintCost: 35, repairCost: 100, ratings: { excitement: 70, intensity: 65, nausea: 50 } },
+  // —— M10 機械式設施（容量／運轉秒數／票價／營運成本／評分依 M10 規格；磨損與保養／維修費依價格與強度比照原有設施） ——
+  'coffee-cups': { capacity: 12, duration: 12, queueMax: 24, price: 10, runCost: 8, wear: 2.5, maintCost: 20, repairCost: 70, ratings: { excitement: 50, intensity: 25, nausea: 35 } },
+  'bumper-cars': { capacity: 16, duration: 18, queueMax: 32, price: 15, runCost: 14, wear: 3, maintCost: 30, repairCost: 90, ratings: { excitement: 65, intensity: 35, nausea: 20 } },
+  'swing-chairs': { capacity: 16, duration: 18, queueMax: 32, price: 18, runCost: 16, wear: 3, maintCost: 35, repairCost: 100, ratings: { excitement: 65, intensity: 45, nausea: 35 } },
+  'observation-tower': { capacity: 16, duration: 25, queueMax: 24, price: 18, runCost: 12, wear: 2.5, maintCost: 35, repairCost: 110, ratings: { excitement: 60, intensity: 20, nausea: 10 } },
+  'drop-tower': { capacity: 12, duration: 16, queueMax: 24, price: 25, runCost: 25, wear: 3.5, maintCost: 50, repairCost: 160, ratings: { excitement: 80, intensity: 85, nausea: 55 } },
+  'magic-carpet': { capacity: 16, duration: 18, queueMax: 32, price: 22, runCost: 20, wear: 3, maintCost: 40, repairCost: 130, ratings: { excitement: 72, intensity: 60, nausea: 40 } },
+  'extreme-flipper': { capacity: 16, duration: 20, queueMax: 32, price: 28, runCost: 30, wear: 3.5, maintCost: 55, repairCost: 170, ratings: { excitement: 85, intensity: 90, nausea: 80 } },
+  octopus: { capacity: 16, duration: 18, queueMax: 32, price: 20, runCost: 18, wear: 3, maintCost: 40, repairCost: 120, ratings: { excitement: 70, intensity: 50, nausea: 65 } },
 };
 
 /**

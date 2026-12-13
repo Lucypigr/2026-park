@@ -1,3 +1,4 @@
+import { getFacility } from './build/catalog';
 import { rideExperience } from './rides/rideRatings';
 import './ui/styles.css';
 import { Game } from './core/Game';
@@ -52,6 +53,8 @@ function boot(): void {
     selected: () => game.selectedTile,
     hovered: () => game.hoveredTile,
     camera: () => ({ ...game.rig.state }),
+    /** M10：建造資料（測試用） */
+    catalog: (id: string) => getFacility(id),
     perf: () => ({ ...game.perfSnapshot }),
     quality: () => ({ quality: game.render.currentQuality, pixelRatio: game.render.pixelRatio, shadow: game.render.lighting.sun.shadow.mapSize.x }),
     inputMode: () => game.input.activeMode,

@@ -1,5 +1,6 @@
 import type { BuildController, Preview } from '../build/BuildController';
-import { CATEGORY_LABELS, CATEGORY_ORDER, facilitiesIn, needsPathAccess, type FacilityCategory } from '../build/catalog';
+import { CATEGORY_LABELS, CATEGORY_ORDER, facilitiesIn, needsPathAccess, RIDE_GROUP_LABELS, RIDE_GROUP_ORDER, unlockLevel, type FacilityCategory, type FacilityDef, type RideGroup } from '../build/catalog';
+import { RIDE_SPECS } from '../rides/rideConfig';
 import { accessTiles } from '../build/footprint';
 import { fmtMoney, type ParkBuildings, type Placement } from '../build/ParkBuildings';
 import type { RoadNetwork } from '../build/RoadNetwork';
@@ -298,6 +299,8 @@ export class BuildUi {
   private readonly toast: HTMLElement;
   private readonly tabs = new Map<FacilityCategory, HTMLButtonElement>();
   private openCategory: FacilityCategory | null = null;
+  /** M10：遊樂設施清單的分組篩選 */
+  private rideGroup: RideGroup | 'all' = 'all';
   private actionsKey = '';
   private toastKey = '';
   private trayKey = '';
@@ -449,6 +452,7 @@ export class BuildUi {
 
   /** 只更新情境列（例如選取中的遊客狀態變化），不重建清單 */
   refreshContext(): void {
+    if (this.openCategory === 'ride') this.renderTray();
     this.renderContext();
     this.renderToast();
   }
@@ -486,6 +490,11 @@ export class BuildUi {
     const t = this.ctl.state;
     const activeId = t.kind === 'place' || t.kind === 'path' ? t.def.id : null;
     const money = this.money();
+    if (cat === 'ride') {
+      this.renderRideTray(activeId, money);
+      return;
+    }
+    this.tray.classList.remove('tray-rides', 'placing');
     // 內容不變時不重建（建造狀態常因營運更新而通知；重建會讓正在點擊的按鈕被替換）
     const key = `${cat}|${activeId}|${facilitiesIn(cat).map((d) => (d.cost > money ? 0 : 1)).join('')}`;
     if (key === this.trayKey) return;
@@ -510,6 +519,91 @@ export class BuildUi {
         return b;
       }),
     );
+  }
+
+  /**
+   * M10：遊樂設施清單：分組篩選（全部／家庭／休閒觀景／刺激／雲霄飛車）與設施卡片
+   * （模型縮圖、價格、占地、容量、三項評分、解鎖條件）。未解鎖的設施也會顯示，但不能選取建造。
+   */
+  private renderRideTray(activeId: string | null, money: number): void {
+    const group = this.rideGroup;
+    const all = facilitiesIn('ride');
+    const list = group === 'all' ? all : all.filter((d) => d.group === group);
+    const thumbs = list.map((d) => this.rideSrc?.thumb(d.model, 'classic') ?? null);
+    const locks = list.map((d) => this.buildings.lockedReason(d));
+    const key = `ride|${group}|${activeId}|${list.map((d, k) => `${d.id}:${d.cost > money ? 0 : 1}${locks[k] ? 0 : 1}${thumbs[k] ? 1 : 0}`).join(',')}`;
+    if (key === this.trayKey) return;
+    this.trayKey = key;
+    this.tray.classList.add('tray-rides');
+    // 放置預覽中：清單縮成精簡列（只留名稱與價格），讓出畫面給預覽與情境列
+    this.tray.classList.toggle('placing', activeId !== null);
+    const tabs = el('div', 'tray-groups');
+    tabs.setAttribute('role', 'tablist');
+    tabs.setAttribute('aria-label', '遊樂設施分組');
+    for (const g of ['all', ...RIDE_GROUP_ORDER] as const) {
+      const label = g === 'all' ? '全部' : RIDE_GROUP_LABELS[g];
+      const b = el('button', `tray-group${g === group ? ' active' : ''}`, label) as HTMLButtonElement;
+      b.type = 'button';
+      b.dataset.group = g;
+      b.setAttribute('role', 'tab');
+      b.setAttribute('aria-selected', String(g === group));
+      b.setAttribute('aria-label', `顯示${label}`);
+      b.addEventListener('click', () => {
+        this.rideGroup = g;
+        this.trayKey = '';
+        this.renderTray();
+      });
+      tabs.append(b);
+    }
+    const cards = el('div', 'tray-cards');
+    if (!list.length) cards.append(el('p', 'tray-empty', '此分組尚無設施'));
+    list.forEach((def, k) => cards.append(this.rideCard(def, activeId, money, thumbs[k], locks[k])));
+    this.tray.replaceChildren(tabs, cards);
+  }
+
+  private rideCard(def: FacilityDef, activeId: string | null, money: number, thumb: string | null, locked: string | null): HTMLButtonElement {
+    const spec = RIDE_SPECS[def.id];
+    const exp = rideExperience(def.id);
+    const lv = unlockLevel(def);
+    const b = el('button', `tray-item ride-card${def.cost > money ? ' unaffordable' : ''}${locked ? ' locked' : ''}`) as HTMLButtonElement;
+    b.type = 'button';
+    b.dataset.facility = def.id;
+    b.setAttribute('role', 'option');
+    b.setAttribute('aria-selected', String(activeId === def.id));
+    if (locked) b.setAttribute('aria-disabled', 'true');
+    const pic = el('span', 'card-thumb');
+    if (thumb) {
+      const img = document.createElement('img');
+      img.src = thumb;
+      img.alt = '';
+      pic.append(img);
+    }
+    const r = exp?.ratings;
+    const cap = spec ? `${spec.capacity} 人` : '';
+    b.append(
+      pic,
+      el('span', 'item-name', def.name),
+      el('span', 'item-meta', `<span class="item-price">${fmtMoney(def.cost)}</span><span class="item-size">${def.size.w}×${def.size.d}</span><span class="item-cap">${cap}</span>`),
+      el(
+        'span',
+        'card-ratings',
+        r ? `<span data-rating="excitement" title="樂趣度">樂 ${r.excitement}</span><span data-rating="intensity" title="刺激度">刺 ${r.intensity}</span><span data-rating="nausea" title="暈眩度">暈 ${r.nausea}</span>` : '',
+      ),
+      el('span', `card-lock${locked ? '' : ' open'}`, locked ? `🔒 Lv.${lv} 解鎖` : `Lv.${lv}`),
+    );
+    b.setAttribute(
+      'aria-label',
+      `${def.name}，${fmtMoney(def.cost)}，占地 ${def.size.w}×${def.size.d}${cap ? `，容量 ${cap}` : ''}${r ? `，樂趣度 ${r.excitement}、刺激度 ${r.intensity}、暈眩度 ${r.nausea}` : ''}${locked ? `，${locked}` : ''}`,
+    );
+    b.addEventListener('click', () => {
+      if (locked) {
+        this.ctl.announce(`🔒 ${def.name}：${locked}`, 'error');
+        return;
+      }
+      this.ctl.selectFacility(def.id);
+      if (isCompact()) this.closeTray();
+    });
+    return b;
   }
 
   render(): void {
@@ -665,7 +759,9 @@ export class BuildUi {
       const facing = needsPathAccess(def) ? [`入口朝${['南', '西', '北', '東'][t.rot]}`] : [];
       // M09-A：遊樂設施的體驗評分（與已建設施面板同一來源）；建造預覽用精簡版，說明放在資訊標籤列
       const exp = rideExperience(def.id);
-      this.meta([t.kind === 'move' ? '移動不收費' : fmtMoney(def.cost), `${s.w}×${s.d}`, ...facing, ...(exp?.note ? [exp.note] : [])]);
+      // M10：容量併入占地標籤（不增加標籤數，手機情境列不變高）
+      const cap = RIDE_SPECS[def.id] ? `・${RIDE_SPECS[def.id].capacity} 人` : '';
+      this.meta([t.kind === 'move' ? '移動不收費' : fmtMoney(def.cost), `${s.w}×${s.d}${cap}`, ...facing, ...(exp?.note ? [exp.note] : [])]);
       if (exp?.note) this.ctxMeta.lastElementChild?.classList.add('exp-chip');
       this.facilityStatus(pv, coarse, t.kind === 'move');
       if (exp) this.experiencePane(def.id, exp, true);

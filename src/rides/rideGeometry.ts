@@ -6,12 +6,17 @@
  * 本地座標：設施占地中心為原點、地面 y = 0，旋轉 0 時 +X 向東、+Z 向南（設施正面），單位為地格。
  */
 
+import { isMechModel, MECH_KINDS, MECH_MODELS, mechBoardTail, mechExitHead, mechSeat, type MechModel } from './mechRides';
+import type { Q } from './xf';
+
 export interface Pt {
   readonly x: number;
   readonly z: number;
 }
 
-export type RideModel = 'carousel' | 'ferris-wheel' | 'pirate-ship';
+/** 原有三種設施＋M10 機械式設施（雲霄飛車另見 coaster/） */
+export type ClassicModel = 'carousel' | 'ferris-wheel' | 'pirate-ship';
+export type RideModel = ClassicModel | MechModel;
 
 /** 登乘方式：group＝整批同時上下（旋轉木馬、海盜船）；index＝逐廂轉到登乘口（摩天輪） */
 export type LoadMode = 'group' | 'index';
@@ -24,6 +29,8 @@ export interface SeatPose {
   yaw: number;
   roll: number;
   straddle: boolean;
+  /** M10：完整朝向（設施本地座標的四元數）；有值時取代 yaw／roll */
+  q?: Q | null;
 }
 
 // —— 旋轉木馬 ——
@@ -137,7 +144,7 @@ export interface RideLayout {
 
 const P = (x: number, z: number): Pt => ({ x, z });
 
-export const RIDE_LAYOUTS: Readonly<Record<RideModel, RideLayout>> = {
+const CLASSIC_LAYOUTS: Readonly<Record<ClassicModel, RideLayout>> = {
   carousel: {
     model: 'carousel',
     load: 'group',
@@ -165,6 +172,11 @@ export const RIDE_LAYOUTS: Readonly<Record<RideModel, RideLayout>> = {
     exit: [P(0.05, 0.36), P(0.95, 0.36), P(1.12, 0.45), P(1.0, 0.8), P(1.0, 1.48)],
     frontZ: 1.44,
   },
+};
+
+export const RIDE_LAYOUTS: Readonly<Record<RideModel, RideLayout>> = {
+  ...CLASSIC_LAYOUTS,
+  ...(Object.fromEntries(MECH_MODELS.map((m) => [m, { model: m, load: 'group', ...MECH_KINDS[m].layout }])) as Record<MechModel, RideLayout>),
 };
 
 export function layoutFor(defId: string): RideLayout | null {
@@ -212,6 +224,8 @@ export function polySlice(pts: readonly Pt[], s0: number, s1: number): Pt[] {
 
 /** 座位的本地姿勢（anim：旋轉木馬／摩天輪為累積角度，海盜船為擺角） */
 export function seatPose(model: RideModel, i: number, anim: number, out: SeatPose): SeatPose {
+  out.q = null;
+  if (isMechModel(model)) return mechSeat(model, i, anim, out);
   if (model === 'carousel') {
     const a = horseAngle(i);
     const px = Math.cos(a) * CAROUSEL.horseR;
@@ -255,6 +269,7 @@ export function seatPose(model: RideModel, i: number, anim: number, out: SeatPos
 }
 
 export function seatCount(model: RideModel): number {
+  if (isMechModel(model)) return MECH_KINDS[model].seats;
   return model === 'ferris-wheel' ? FERRIS.cabins : 12;
 }
 
@@ -281,6 +296,7 @@ function carouselArc(a0: number, a1: number): Pt[] {
 
 /** 登乘最後一段：登乘點之後走到座位（旋轉木馬：平台上的木馬旁；其他：登乘點即為上座位置） */
 export function boardTail(model: RideModel, seat: number, anim: number): Pt[] {
+  if (isMechModel(model)) return mechBoardTail(model, seat);
   if (model === 'carousel') {
     const c = carouselCenter();
     const b = RIDE_LAYOUTS.carousel.board[RIDE_LAYOUTS.carousel.board.length - 1];
@@ -293,6 +309,7 @@ export function boardTail(model: RideModel, seat: number, anim: number): Pt[] {
 
 /** 下乘起點之後到出口折線起點的路線（旋轉木馬：從座位沿走道到出口點） */
 export function exitHead(model: RideModel, seat: number, anim: number): Pt[] {
+  if (isMechModel(model)) return mechExitHead(model, seat);
   if (model === 'carousel') {
     const c = carouselCenter();
     const x = RIDE_LAYOUTS.carousel.exit[0];
@@ -310,6 +327,7 @@ export function pirateLanding(seat: number): Pt {
 
 /** 遊客在設施內步行時腳下的高度（平台、階梯） */
 export function heightAt(model: RideModel, x: number, z: number): number {
+  if (isMechModel(model)) return MECH_KINDS[model].height(x, z);
   if (model === 'carousel') {
     const r = Math.hypot(x, z - CAROUSEL.offsetZ);
     if (r <= CAROUSEL.deckR) return 0.13;

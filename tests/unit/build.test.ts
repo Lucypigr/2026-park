@@ -33,6 +33,15 @@ test('建造清單：數值與規格一致', () => {
     'trash-bin': [75, 1, 1],
     'staff-room': [1200, 2, 2],
     'park-tree': [150, 1, 1],
+    // M10 新增遊樂設施
+    'coffee-cups': [3500, 3, 3],
+    'bumper-cars': [7000, 4, 4],
+    'swing-chairs': [8500, 4, 4],
+    'observation-tower': [10000, 3, 3],
+    'drop-tower': [16000, 3, 3],
+    'magic-carpet': [11000, 4, 4],
+    'extreme-flipper': [18000, 4, 4],
+    octopus: [9500, 4, 4],
   };
   assert.equal(FACILITIES.length, Object.keys(expected).length);
   for (const f of FACILITIES) {
@@ -91,15 +100,25 @@ test('以指標為中心計算占地原點', () => {
 // —— 建造驗證與資金 ——
 test('建造成功才扣款，費用正確', () => {
   const { b, state } = setup();
-  let money = STARTING_MONEY;
+  // M10 起所有項目合計超過起始資金：先補足資金（只檢查每次建造扣除的金額）
+  const total = FACILITIES.reduce((s, f) => s + f.cost, 0);
+  if (total > STARTING_MONEY) state.credit(total - STARTING_MONEY);
+  let money = Math.max(STARTING_MONEY, total);
   let x = 0;
+  let z = 0;
+  let rowD = 0;
   for (const f of FACILITIES) {
-    const r = b.place(f, x, 0, 0);
+    if (x + f.size.w > 30) {
+      x = 0;
+      z += rowD;
+      rowD = 0;
+    }
+    const r = b.place(f, x, z, 0);
     assert.ok(r.ok, `${f.id}: ${!r.ok && r.reason}`);
     money -= f.cost;
     assert.equal(state.money, money, f.id);
     x += f.size.w;
-    if (x > 26) x = 0;
+    rowD = Math.max(rowD, f.size.d);
   }
 });
 

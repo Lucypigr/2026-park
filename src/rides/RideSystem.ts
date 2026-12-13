@@ -37,6 +37,7 @@ import {
   type RideModel,
   type SeatPose,
 } from './rideGeometry';
+import { isMechModel, mechSeatOrder } from './mechRides';
 import { rideRatings, type RideRatings } from './rideRatings';
 import { DEFAULT_SKIN, effectiveSpec, noUpgrades, SKIN_IDS, type RideSkin, type RideUpgrades } from './rideUpgrades';
 
@@ -655,6 +656,8 @@ export class RideSystem {
           if (riders > 0) {
             r.phase = 'running';
             r.timer = 0;
+            // M10 機械式設施：動畫值為本輪進度 u（0 與 1 為相同的停止姿勢）
+            if (isMechModel(r.model)) r.anim = r.prevAnim = 0;
             r.runBase = r.anim;
             // 實際開始運轉：扣除本輪營運成本一次（與人數無關）
             this.wallet.charge(r.spec.runCost, { kind: 'ride-cost', facilityId: r.id });
@@ -669,7 +672,8 @@ export class RideSystem {
         r.timer += dt;
         const d = r.spec.duration;
         const t = Math.min(r.timer, d);
-        if (r.model === 'carousel') r.anim += carouselOmega(t, d) * dt;
+        if (isMechModel(r.model)) r.anim = t / d;
+        else if (r.model === 'carousel') r.anim += carouselOmega(t, d) * dt;
         else if (r.model === 'ferris-wheel') r.anim = r.runBase + ferrisRunAngle(t / d);
         else r.anim = pirateSwing(t, d);
         if (r.timer >= d) {
@@ -677,6 +681,7 @@ export class RideSystem {
           this.wear(r);
           if (r.model === 'ferris-wheel') r.anim = r.runBase + Math.PI * 2;
           else if (r.model === 'pirate-ship') r.anim = 0;
+          else if (isMechModel(r.model)) r.anim = 1;
           r.phase = 'unloading';
           r.timer = 0;
           r.actionCooldown = 0;
@@ -744,6 +749,10 @@ export class RideSystem {
   }
 
   private freeSeat(r: Ride): number {
+    if (isMechModel(r.model)) {
+      for (const i of mechSeatOrder(r.model)) if (!r.seats[i]) return i;
+      return -1;
+    }
     if (r.model !== 'carousel') return r.seats.indexOf(null);
     // 旋轉木馬：選最靠近登乘點的空木馬
     const c = carouselCenter();

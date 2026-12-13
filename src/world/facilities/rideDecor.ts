@@ -259,3 +259,36 @@ function pirateSteam(t: RideThemeMats, d: DecorTargets): void {
     beam(d.base, t.accent, { x: -1.55, y: 0.35, z: z0 + sz * 1.1 }, { x: -0.25, y: PIRATE.pivotY - 0.15, z: z0 + sz * 1.1 }, 0.022);
   }
 }
+
+// —— M10 機械式設施：固定部分的主題裝飾（操作亭與高處吊點；不影響座位、排隊線與出入口） ——
+
+export interface MechDecorAnchors {
+  /** 操作亭位置與朝向（裝飾掛在亭子側面與屋頂） */
+  readonly booth: { readonly x: number; readonly z: number; readonly rot: number };
+  /** 三角旗串的高處吊點與兩個落點（占地內） */
+  readonly top: V3;
+  readonly ends: readonly [V3, V3];
+}
+
+export function mechDecor(t: RideThemeMats, b: StaticBatcher, a: MechDecorAnchors): void {
+  if (t.skin === 'classic') return;
+  const { x, z, rot } = a.booth;
+  const side = (dx: number, dy: number, dz: number): V3 => ({ x: x + dx * Math.cos(rot) + dz * Math.sin(rot), y: dy, z: z - dx * Math.sin(rot) + dz * Math.cos(rot) });
+  if (t.skin === 'seaside') {
+    for (const e of a.ends) bunting(b, t, a.top, e, 8, 0.08, 0.12);
+    const ring = side(0, 0.24, 0.16);
+    lifeRing(b, t, ring.x, ring.y, ring.z, rot, 0.07);
+    const p = side(0.12, 0.41, -0.08);
+    pennant(b, t.flag, t.iron, p.x, p.y, p.z, 0.28, rot);
+  } else {
+    const g = side(0.17, 0.22, 0);
+    gear(b, t.brass, 0.1, 12, 0.025, g.x, g.y, g.z, 0, rot + Math.PI / 2);
+    const g2 = side(0.17, 0.32, 0.1);
+    gear(b, t.iron, 0.06, 9, 0.02, g2.x, g2.y, g2.z, 0, rot + Math.PI / 2);
+    const p0 = side(-0.12, 0.42, -0.1);
+    const p1 = side(-0.12, 0.62, -0.1);
+    beam(b, t.brass, { x: p0.x, y: p0.y, z: p0.z }, p1, 0.025, 10);
+    put(b, new THREE.CylinderGeometry(0.035, 0.03, 0.05, 12), t.iron, p1.x, p1.y + 0.02, p1.z);
+    for (const e of a.ends) beam(b, t.accent, { x: e.x, y: 0.02, z: e.z }, { x: e.x, y: 0.3, z: e.z }, 0.02, 8);
+  }
+}

@@ -285,7 +285,7 @@ test('價格設定：門票預設 $10、設施預設 $15／$25／$20；範圍 $0
   assert.equal(w.ops.setRidePrice(w.ride('carousel').id, Number.NaN), 0);
   assert.equal(clampPrice(55.4), 55);
   assert.equal(w.ops.setRidePrice(9999, 10), null);
-  assert.deepEqual(Object.fromEntries(Object.entries(RIDE_SPECS).map(([k, v]) => [k, v.runCost])), { carousel: 12, 'ferris-wheel': 20, 'pirate-ship': 15 });
+  assert.deepEqual(Object.fromEntries(Object.entries(RIDE_SPECS).map(([k, v]) => [k, v.runCost])), { carousel: 12, 'ferris-wheel': 20, 'pirate-ship': 15, 'coffee-cups': 8, 'bumper-cars': 14, 'swing-chairs': 16, 'observation-tower': 12, 'drop-tower': 25, 'magic-carpet': 20, 'extreme-flipper': 30, octopus: 18 });
 });
 
 test('價格接受模型：價格越高願意比例越低；免費一律接受；每位遊客固定、固定種子可重現', () => {
