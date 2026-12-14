@@ -38,7 +38,7 @@ export interface CoasterInfo {
   readonly train: string;
   /** 本輪預估運轉秒數（含出發檢查） */
   readonly runSeconds: number;
-  /** 是否可以切換為搭乘視角（列車運轉或測試中） */
+  /** 是否可以切換為搭乘視角（雲霄飛車一律可以；列車停在車站時等待出發） */
   readonly canRideView: boolean;
 }
 
@@ -93,6 +93,6 @@ export function coasterInfo(r: Ride): CoasterInfo | null {
     stats: c.tested ? (c.result?.stats ?? null) : null,
     train: trainStatus(r),
     runSeconds: Math.round(c.lap.duration),
-    canRideView: r.phase === 'running' || r.phase === 'testing',
+    canRideView: true,
   };
 }

@@ -24,7 +24,14 @@ import { Settings } from '../state/Settings';
 import { fmtMoney } from '../build/ParkBuildings';
 import { CONDITION_LABELS, conditionOf, DURABILITY_RULES, RIDE_STATUS_LABELS } from '../rides/rideConfig';
 import { rideExperience } from '../rides/rideRatings';
-import { coasterInfo } from '../rides/coaster/coasterInfo';
+import { coasterInfo, trainStatus } from '../rides/coaster/coasterInfo';
+import { buildCoaster } from '../rides/coaster/coaster';
+import { M_PER_TILE, profileV } from '../rides/coaster/physics';
+import type { RideViewMode } from '../rides/coaster/rideViewPose';
+import { frameAt, newFrame } from '../rides/coaster/track';
+import { RideView } from '../camera/RideView';
+import { RideViewBar } from '../ui/RideViewBar';
+import type { CameraPose } from '../camera/CameraRig';
 import { BuildUi, type BinInfo, type GuestGroupInfo, type GuestInfo, type RideInfo, type ServiceInfo, type StaffInfo, type StaffRoomInfo } from '../ui/BuildUi';
 import { StaffPanel, type StaffPanelSource } from '../ui/StaffPanel';
 import { STAFF_KINDS, STAFF_RULES, STAFF_STATE_LABELS, TASK_LABELS } from '../staff/staffConfig';
@@ -95,6 +102,12 @@ export class Game implements SaveHost {
   private landHover = -1;
   /** 進入土地管理前的鏡頭（離開時恢復） */
   private landReturnPose: { targetX: number; targetZ: number; zoom: number } | null = null;
+  /** M10：搭乘視角鏡頭、操作列與進入前的俯視鏡頭姿態（離開時還原） */
+  readonly rideView = new RideView();
+  private rideViewBar!: RideViewBar;
+  private rideViewReturn: CameraPose | null = null;
+  private rideViewInfoTimer = 0;
+  private readonly rideViewFrame = newFrame();
   private selectedStaff: number | null = null;
   /** M06-B：存檔、主選單與自動存檔 */
   readonly saves: SaveFlow;
@@ -314,6 +327,11 @@ export class Game implements SaveHost {
       buy: (id, expect) => this.buyLand(id, expect),
       close: () => this.setLandMode(false),
     });
+    this.rideViewBar = new RideViewBar(this.hud.root, {
+      setMode: (m) => this.setRideViewMode(m),
+      setReduceMotion: (on) => this.settings.set('reduceMotion', on),
+      exit: () => this.exitRideView(),
+    });
     let lastMoney = -1;
     this.state.subscribe((s) => {
       this.hud.setStatus(s);
@@ -329,6 +347,10 @@ export class Game implements SaveHost {
     this.settings.subscribe((s, changed) => {
       if (changed === null || changed === 'quality') this.render.setQuality(s.quality);
       if (changed === null || changed === 'showGrid') this.world.grid.visible = s.showGrid;
+      if (changed === null || changed === 'reduceMotion') {
+        this.rideView.reduceMotion = s.reduceMotion;
+        this.rideViewBar?.setState(this.rideView.mode, s.reduceMotion);
+      }
       if (changed === 'showPerf' && s.showPerf) {
         this.perf.restart();
         this.hud.setPerf(this.perf.snapshot, s.quality);
@@ -394,6 +416,8 @@ export class Game implements SaveHost {
 
   /** 點擊地圖：建造模式交給 BuildController；一般模式選取遊客、設施或地格 */
   private onTap(ndc: THREE.Vector2, pointerType: 'mouse' | 'touch'): void {
+    // M10：搭乘視角中不選取場景物件（只能經操作列離開）
+    if (this.rideView.active) return;
     // 觸控沒有游標：清除先前滑鼠留下的游標位置，避免舊的 hover 覆蓋觸控選擇的位置（觸控螢幕筆電、平板＋觸控板）
     if (pointerType === 'touch') this.hoverNdc = null;
     const tile = this.pick(ndc);
@@ -530,11 +554,62 @@ export class Game implements SaveHost {
     return { ...coasterInfo(r)!, tested: r.coaster.tested, result: r.coaster.result, ratings: this.guests.rides.ratings(r), phase: r.phase, anim: r.anim, length: r.coaster.lap.s[r.coaster.lap.s.length - 1] ?? 0 };
   }
 
-  /** M10：搭乘視角（M10-3 實作；暫時聚焦到設施） */
+  /**
+   * M10：進入雲霄飛車搭乘視角（第一人稱／第三人稱）。只切換渲染用的鏡頭，不建立遊客、不產生交易；
+   * 記住原本的俯視鏡頭，離開時原樣還原。建造工具、土地模式與面板會先關閉。
+   */
   enterRideView(id: number): boolean {
-    const p = this.buildings.get(id);
-    if (!p) return false;
-    return false;
+    const r = this.guests.rides.get(id);
+    if (!r?.coaster) return false;
+    if (this.landModeOn) this.setLandMode(false);
+    if (!this.rideView.active) this.rideViewReturn = { ...this.rig.state };
+    if (this.build.state.kind !== 'none') this.build.cancel();
+    this.buildUi.closeTray();
+    this.opsPanel.close();
+    this.staffPanel.close();
+    this.saves.panel.close();
+    this.selectGuest(null);
+    this.selectStaff(null);
+    this.input.reset();
+    this.rideView.enter(id);
+    this.rideView.reduceMotion = this.settings.value.reduceMotion;
+    this.rideView.resize(this.container.clientWidth, this.container.clientHeight);
+    this.container.classList.add('ride-view');
+    this.rideViewBar.show(r.placement.def.name);
+    this.rideViewBar.setState(this.rideView.mode, this.rideView.reduceMotion);
+    this.rideViewInfoTimer = 1;
+    this.world.hover.set(null);
+    return true;
+  }
+
+  /** 離開搭乘視角並還原原本的鏡頭（reason：設施被移除等自動離開的說明） */
+  exitRideView(reason?: string): void {
+    if (!this.rideView.active) return;
+    this.rideView.exit();
+    this.container.classList.remove('ride-view');
+    this.rideViewBar.hide();
+    if (this.rideViewReturn) this.rig.setPose(this.rideViewReturn);
+    this.rideViewReturn = null;
+    this.input.reset();
+    this.hoverDirty = true;
+    if (reason) this.build.announce(reason, 'info');
+  }
+
+  setRideViewMode(mode: RideViewMode): void {
+    this.rideView.setMode(mode);
+    this.rideViewBar.setState(mode, this.rideView.reduceMotion);
+  }
+
+  /** 搭乘視角操作列的列車狀態、速度與高度（約每 0.2 秒更新） */
+  private updateRideViewInfo(): void {
+    const r = this.rideView.target !== null ? this.guests.rides.get(this.rideView.target) : undefined;
+    if (!r?.coaster) return;
+    const lap = r.phase === 'testing' ? buildCoaster(r.coaster.bp).lap : r.coaster.lap;
+    const moving = r.phase === 'running' || r.phase === 'testing';
+    const v = moving ? profileV(lap, r.timer) * M_PER_TILE * 3.6 : 0;
+    const path = buildCoaster(r.coaster.bp).path;
+    const h = Math.max(0, frameAt(path, r.anim, this.rideViewFrame).y) * M_PER_TILE;
+    this.rideViewBar.setInfo(`${trainStatus(r)}・時速 ${Math.round(v)} 公里・高度 ${h.toFixed(1)} 公尺`);
   }
 
   /** M10：開始雲霄飛車測試運轉（空車，不收費）；失敗時顯示第一個原因 */
@@ -731,6 +806,7 @@ export class Game implements SaveHost {
   /** 進入／離開土地管理模式：進入時取消建造與選取、顯示整個最大地圖；離開時恢復一般建造／園區操作 */
   setLandMode(on: boolean): void {
     if (on === this.landModeOn) return;
+    if (on) this.exitRideView();
     this.landModeOn = on;
     if (on) {
       if (this.build.state.kind !== 'none') this.build.cancel();
@@ -1188,6 +1264,10 @@ export class Game implements SaveHost {
         this.saves.panel.close();
         return;
       }
+      if (this.rideView.active) {
+        if (e.code === 'Escape') this.exitRideView();
+        return;
+      }
       if (this.landMode) {
         if (e.code === 'Escape') this.setLandMode(false);
         return;
@@ -1274,7 +1354,7 @@ export class Game implements SaveHost {
     }
     // 鏡頭移動後，游標下方的地格可能改變
     if (this.rig.consumeChanged()) this.hoverDirty = true;
-    if (this.hoverDirty) {
+    if (this.hoverDirty && !this.rideView.active) {
       this.hoverDirty = false;
       const tile = this.hoverNdc ? this.pick(this.hoverNdc) : null;
       if (this.landMode) {
@@ -1299,7 +1379,18 @@ export class Game implements SaveHost {
     this.world.update(this.elapsed);
     // M08-B：外觀縮圖在主畫面前渲染（主畫面隨即整張覆蓋）
     if (this.thumbs.pending) this.thumbs.flush(this.render.renderer);
-    this.render.render(this.rig.camera);
+    let cam: THREE.Camera = this.rig.camera;
+    if (this.rideView.active) {
+      if (this.rideView.update(this.guests.rides, this.park.map, alpha, simDt)) {
+        cam = this.rideView.camera;
+        this.rideViewInfoTimer += dt;
+        if (this.rideViewInfoTimer > 0.2) {
+          this.rideViewInfoTimer = 0;
+          this.updateRideViewInfo();
+        }
+      } else this.exitRideView('設施已移除，已離開搭乘視角');
+    }
+    this.render.render(cam);
     if (this.perf.sample(rawDt, this.render.renderer) && this.settings.value.showPerf) {
       this.hud.setPerf(this.perf.snapshot, this.settings.value.quality);
     }
@@ -1311,6 +1402,7 @@ export class Game implements SaveHost {
       const h = this.container.clientHeight;
       this.render.resize(w, h);
       this.rig.resize(w, h);
+      this.rideView.resize(w, h);
     };
     resize();
     const ro = new ResizeObserver(resize);
@@ -1345,6 +1437,7 @@ export class Game implements SaveHost {
 
   /** 以已驗證的存檔資料取代遊戲狀態（不扣款、不重複結算），並重設選取、建造模式與面板 */
   loadPark(park: ParkSave): void {
+    this.exitRideView();
     this.loadingSave = true;
     try {
       applyPark(this, park);

@@ -3738,3 +3738,111 @@ body {
     height: 30px;
   }
 }
+
+/* —— M10 搭乘視角 —— */
+.ride-view .hud-bottom,
+.ride-view .help-card,
+.ride-view .land-card,
+.ride-view .land-label {
+  display: none !important;
+}
+.ride-view-bar {
+  position: absolute;
+  left: 50%;
+  transform: translateX(-50%);
+  bottom: calc(var(--gap) + var(--safe-b));
+  width: min(720px, calc(100% - 2 * var(--gap) - var(--safe-l) - var(--safe-r)));
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 10px 8px 14px;
+  background: var(--paper);
+  font-size: 13.5px;
+  z-index: 3;
+}
+.ride-view-bar[hidden] {
+  display: none;
+}
+.rv-text {
+  min-width: 0;
+}
+.rv-title {
+  margin: 0;
+  font-size: 15px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.rv-info {
+  margin: 2px 0 0;
+  color: var(--ink-soft);
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+}
+.rv-ctl {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 0 auto;
+}
+.rv-btn {
+  font: inherit;
+  min-height: 36px;
+  padding: 0 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.7);
+  color: var(--ink);
+  cursor: pointer;
+  white-space: nowrap;
+}
+.rv-btn:hover {
+  background: #fff;
+}
+.rv-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.rv-reduce[aria-pressed='true'] {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
+}
+.rv-exit {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
+  font-weight: 600;
+}
+.rv-exit:hover {
+  background: var(--accent-soft);
+}
+@media (max-width: 640px) {
+  .ride-view-bar {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 6px;
+    padding: 8px 10px;
+  }
+  .rv-ctl {
+    flex-wrap: wrap;
+  }
+  .rv-mode {
+    flex: 1 1 auto;
+  }
+  .rv-mode .seg-btn {
+    flex: 1 1 0;
+  }
+  .rv-btn {
+    flex: 0 0 auto;
+  }
+}
+@media (max-height: 500px) and (orientation: landscape) {
+  .ride-view-bar {
+    padding: 5px 8px 5px 12px;
+  }
+  .rv-btn {
+    min-height: 32px;
+  }
+}

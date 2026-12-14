@@ -4,6 +4,8 @@ export interface SettingsData {
   quality: Quality;
   showGrid: boolean;
   showPerf: boolean;
+  /** M10：搭乘視角減少晃動（預設依系統「減少動態效果」） */
+  reduceMotion: boolean;
 }
 
 type Listener = (s: Readonly<SettingsData>, changed: keyof SettingsData | null) => void;
@@ -22,12 +24,14 @@ export class Settings {
   private readonly listeners = new Set<Listener>();
 
   constructor() {
-    this.data = { quality: defaultQuality(), showGrid: true, showPerf: false };
+    const prefersReduce = typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
+    this.data = { quality: defaultQuality(), showGrid: true, showPerf: false, reduceMotion: prefersReduce };
     try {
       const raw = localStorage.getItem(STORAGE_KEY);
       if (raw) {
         const saved = JSON.parse(raw) as Partial<SettingsData>;
         if (saved.quality === 'low' || saved.quality === 'high') this.data.quality = saved.quality;
+        if (typeof saved.reduceMotion === 'boolean') this.data.reduceMotion = saved.reduceMotion;
       }
     } catch {
       /* 私密瀏覽等情況下 localStorage 不可用，使用預設值 */
@@ -41,9 +45,9 @@ export class Settings {
   set<K extends keyof SettingsData>(key: K, v: SettingsData[K]): void {
     if (this.data[key] === v) return;
     this.data = { ...this.data, [key]: v };
-    if (key === 'quality') {
+    if (key === 'quality' || key === 'reduceMotion') {
       try {
-        localStorage.setItem(STORAGE_KEY, JSON.stringify({ quality: this.data.quality }));
+        localStorage.setItem(STORAGE_KEY, JSON.stringify({ quality: this.data.quality, reduceMotion: this.data.reduceMotion }));
       } catch {
         /* ignore */
       }

@@ -438,13 +438,7 @@ test('M10 存檔 v9：只保存藍圖 id 與測試狀態（不保存軌道、列
   bad2.park.rides.find((r: { id: number }) => r.id === p.id).coaster = null;
   assert.throws(() => parseSave(JSON.stringify(bad2), w2.env), SaveError);
   // 舊版真實存檔
-  const FIX = ['save-v0.1.0-day3.json', 'save-v0.1.0-browser-day1.json', 'save-m07a-day3.json', 'save-v0.2.0-day4.json', 'save-m08a-day4.json', 'save-m08b-day4.json', 'save-v0.3.0-day4.json'];
-  try {
-    readFileSync(new URL('../fixtures/save-v0.4.0-day4.json', import.meta.url));
-    FIX.push('save-v0.4.0-day4.json');
-  } catch {
-    /* v0.4.0 存檔由 M10-4 加入 */
-  }
+  const FIX = ['save-v0.1.0-day3.json', 'save-v0.1.0-browser-day1.json', 'save-m07a-day3.json', 'save-v0.2.0-day4.json', 'save-m08a-day4.json', 'save-m08b-day4.json', 'save-v0.3.0-day4.json', 'save-v0.4.0-day4.json'];
   for (const name of FIX) {
     const text = readFileSync(new URL(`../fixtures/${name}`, import.meta.url), 'utf8');
     const v8 = migrate(JSON.parse(text), undefined, 8) as { park: { rides: Record<string, unknown>[] } };
@@ -461,4 +455,31 @@ test('M10 存檔 v9：只保存藍圖 id 與測試狀態（不保存軌道、列
     applyPark(w3 as never, park);
     assert.equal([...w3.guests.rides.all].length, park.rides.length, name);
   }
+});
+
+test('M10 存檔：v0.4.0 真實存檔（v8、群組報表）遷移到 v9 只補 coaster: null，讀取後再存檔不遺失資料', () => {
+  const text = readFileSync(new URL('../fixtures/save-v0.4.0-day4.json', import.meta.url), 'utf8');
+  const orig = JSON.parse(text) as { version: number; gameVersion: string; park: Record<string, unknown> & { rides: Record<string, unknown>[] } };
+  assert.equal(orig.version, 8);
+  assert.equal(orig.gameVersion, '0.4.0');
+  const v9 = migrate(JSON.parse(text)) as typeof orig;
+  assert.equal(v9.version, SAVE_VERSION);
+  // 設施以外的資料完全不變；設施只多 coaster: null
+  const { rides: r8, ...rest8 } = orig.park;
+  const { rides: r9, ...rest9 } = v9.park;
+  assert.deepEqual(rest9, rest8);
+  assert.deepEqual(r9.map(({ coaster, ...r }) => (assert.equal(coaster, null), r)), r8);
+  // 讀取 → 擷取：資金、報表（含群組統計）、聲望、土地、員工、設施升級與外觀保留
+  const w = world();
+  const park = parseSave(text, w.env).park;
+  applyPark(w as never, park);
+  const again = capturePark(w as never);
+  assert.equal(again.money, park.money);
+  assert.deepEqual(again.ops.reports, park.ops.reports);
+  assert.ok(park.ops.reports.every((r) => r.groups !== null), 'v0.4.0 報表有群組統計');
+  assert.deepEqual(again.ops.reputation, park.ops.reputation);
+  assert.deepEqual(again.land, park.land);
+  assert.deepEqual(again.staff, park.staff);
+  assert.deepEqual(again.rides, park.rides);
+  assert.deepEqual(again.finance, park.finance);
 });

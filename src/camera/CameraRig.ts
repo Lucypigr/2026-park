@@ -157,6 +157,13 @@ export class CameraRig {
     this.anim = { from: { ...this.pose }, to, t: 0, duration };
   }
 
+  /** M10：立即套用姿態（離開搭乘視角時還原原本鏡頭，不播放動畫） */
+  setPose(p: Readonly<CameraPose>): void {
+    this.anim = null;
+    this.pose = { ...p };
+    this.apply();
+  }
+
   /** 平滑回到預設視角 */
   reset(animate = true): void {
     const to = { ...this.defaultPose };

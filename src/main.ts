@@ -271,6 +271,27 @@ function boot(): void {
       /** M10：雲霄飛車測試運轉（與介面相同路徑）與軌道／列車資訊 */
       test: (id: number) => game.testCoaster(id),
       coaster: (id: number) => game.coasterInfo(id),
+      /** M10：搭乘視角（與「搭乘視角」按鈕相同路徑）、狀態、離開、切換視角與減少晃動 */
+      view: (id: number) => game.enterRideView(id),
+      exitView: () => game.exitRideView(),
+      viewMode: (m: 'first' | 'third') => game.setRideViewMode(m),
+      reduceMotion: (on: boolean) => game.settings.set('reduceMotion', on),
+      viewState: () => {
+        const v = game.rideView;
+        const c = v.camera;
+        const rig = game.rig.state;
+        const bar = document.querySelector('.ride-view-bar') as HTMLElement | null;
+        return {
+          active: v.active,
+          rideId: v.target,
+          mode: v.mode,
+          reduce: v.reduceMotion,
+          cam: { x: c.position.x, y: c.position.y, z: c.position.z, fov: c.fov, q: c.quaternion.toArray() },
+          rig: { ...rig },
+          containerClass: document.querySelector('.ride-view') !== null,
+          bar: bar && !bar.hidden ? { title: bar.querySelector('.rv-title')?.textContent ?? '', info: bar.querySelector('.rv-info')?.textContent ?? '' } : null,
+        };
+      },
       setPrice: (id: number, price: number) => game.ops.setRidePrice(id, price),
       today: (id: number) => game.ops.rideToday(id),
       lockReason: (id: number) => game.guests.lockReason(id),

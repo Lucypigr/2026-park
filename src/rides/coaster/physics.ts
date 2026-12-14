@@ -90,7 +90,7 @@ export interface LapProfile {
 
 export const LAP_STEP = 1 / 60;
 const MAX_TIME = 300;
-const M_PER_TILE = 3;
+export const M_PER_TILE = 3;
 const KMH = M_PER_TILE * 3.6;
 /** 停住判定：非動力段速度低於此值持續 STALL_TIME 秒 */
 const STALL_V = 0.04;

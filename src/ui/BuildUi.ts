@@ -1195,7 +1195,7 @@ export class BuildUi {
     out.push({
       id: 'ride-view',
       label: '搭乘視角',
-      aria: cs.canRideView ? '切換為搭乘視角（跟隨列車）' : '搭乘視角（列車運轉或測試時可用）',
+      aria: cs.canRideView ? '切換為搭乘視角（跟隨列車）' : '搭乘視角（目前無法使用）',
       disabled: !cs.canRideView,
       run: () => this.rideSrc?.rideView(p.id),
     });
