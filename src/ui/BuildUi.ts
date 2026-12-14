@@ -1,3 +1,4 @@
+import type { CoasterInfo } from '../rides/coaster/coasterInfo';
 import type { BuildController, Preview } from '../build/BuildController';
 import { CATEGORY_LABELS, CATEGORY_ORDER, facilitiesIn, needsPathAccess, RIDE_GROUP_LABELS, RIDE_GROUP_ORDER, unlockLevel, type FacilityCategory, type FacilityDef, type RideGroup } from '../build/catalog';
 import { RIDE_SPECS } from '../rides/rideConfig';
@@ -219,6 +220,8 @@ export interface RideInfo {
   readonly skinSpent: number;
   // —— M09-A：體驗評分與說明 ——
   readonly experience: RideExperience;
+  /** M10：雲霄飛車（其他設施為 null） */
+  readonly coaster: CoasterInfo | null;
 }
 
 /** 遊樂設施營運資料來源（由 Game 實作） */
@@ -236,12 +239,16 @@ export interface RideUiSource {
   skinInfo(id: number): SkinInfo[] | null;
   applySkin(id: number, skin: RideSkin): void;
   thumb(model: string, skin: RideSkin): string | null;
+  /** M10：雲霄飛車測試運轉與搭乘視角 */
+  testCoaster(id: number): void;
+  rideView(id: number): void;
 }
 
 /** M08-B：設施面板分頁 */
-type RideTab = 'ops' | 'exp' | 'upgrade' | 'skin';
+type RideTab = 'ops' | 'track' | 'exp' | 'upgrade' | 'skin';
 const RIDE_TABS: { id: RideTab; label: string }[] = [
   { id: 'ops', label: '營運' },
+  { id: 'track', label: '軌道' },
   { id: 'exp', label: '體驗' },
   { id: 'upgrade', label: '升級' },
   { id: 'skin', label: '外觀' },
@@ -1024,6 +1031,9 @@ export class BuildUi {
   /** 遊樂設施面板：狀態與票價，以及營運／升級／外觀三個分頁 */
   private renderRide(p: Placement, r: RideInfo, refund: number): void {
     this.context.dataset.mode = 'ride';
+    // M10：「軌道」分頁只有雲霄飛車
+    if (this.rideTab === 'track' && !r.coaster) this.rideTab = 'ops';
+    this.tabBtns.get('track')!.hidden = !r.coaster;
     this.context.dataset.tab = this.rideTab;
     this.context.classList.add('has-tabs');
     this.tabsUsed = true;
@@ -1040,6 +1050,7 @@ export class BuildUi {
     this.ridePrice.set(r.price);
     this.ridePrice.root.title = `參考價 ${fmtMoney(r.reference)}；每輪營運成本 ${fmtMoney(r.runCost)}；調價只影響之後排隊的遊客`;
     if (this.rideTab === 'exp') return this.renderExperience(p, r);
+    if (this.rideTab === 'track' && r.coaster) return this.renderTrack(p, r, r.coaster);
     if (this.rideTab === 'upgrade') return this.renderUpgrades(p, r);
     if (this.rideTab === 'skin') return this.renderSkins(p, r);
     const t = r.today;
@@ -1060,7 +1071,15 @@ export class BuildUi {
     const num = (v: number) => String(Math.round(v * 100) / 100);
     const faster = r.duration < r.baseDuration;
     const tougher = r.wear < r.baseWear;
+    const cs = r.coaster;
+    const coasterRows: [string, string, (string | undefined)?, number?][] = cs
+      ? [
+          ['測試', cs.testState === 'testing' ? `${cs.testLabel} ${Math.round((cs.testProgress ?? 0) * 100)}%` : cs.testLabel, cs.testState === 'passed' ? 'ok' : cs.testState === 'testing' ? undefined : 'warn'],
+          ['列車', cs.train],
+        ]
+      : [];
     this.detail([
+      ...coasterRows,
       ['耐久度', `${d}%・${r.condition}`, durTone, r.durability],
       ['維修', svcText, r.service ? 'ok' : r.broken ? 'warn' : undefined],
       ['排隊', `${r.queue}／${r.queueMax}`, r.queue >= r.queueMax ? 'warn' : undefined],
@@ -1087,7 +1106,10 @@ export class BuildUi {
           : `⚠ 設施故障：不接受遊客，不會自行恢復；請在「員工」面板聘僱維修技師`,
         'warn',
       );
+    else if (cs?.testState === 'testing') this.status(`空車測試運轉中（${Math.round((cs.testProgress ?? 0) * 100)}%）：不收費、不載客，通過後才接待遊客`, 'info');
     else if (r.lock) this.status('⚠ 設施內有遊客，暫不可移動或拆除（請先停止營運，等待遊客離開）', 'warn');
+    else if (cs && cs.testState === 'failed') this.status(`✗ 測試未通過：${cs.issues[0] ?? '未知原因'}`, 'error');
+    else if (cs && cs.testState === 'untested') this.status('⚠ 尚未通過測試：按「測試運轉」讓空車跑一圈，通過後才接待遊客', 'warn');
     else if (!r.connected) this.status('⚠ 未連接道路：遊客無法前往，請在藍色箭頭處鋪設道路並連通園區入口', 'warn');
     else if (r.conditionKey === 'need')
       this.status(`⚠ 需要保養：耐久度 ${d}%，每輪 −${r.wear}%，降到 ${r.brokenAt}% 以下會故障${r.mechanics ? '' : '（需要聘僱維修技師）'}`, 'warn');
@@ -1114,6 +1136,7 @@ export class BuildUi {
         ? { id: 'ride-close', label: '停止營運', aria: '停止營運此設施', run: () => this.rideSrc?.setOpen(p.id, false) }
         : { id: 'ride-open', label: '開放營運', aria: '開放營運此設施', tone: 'primary', run: () => this.rideSrc?.setOpen(p.id, true) },
       ...maint,
+      ...this.coasterActions(p, cs),
       { id: 'move', label: '移動', aria: r.lock ? `移動設施（${r.lock}）` : '移動設施', run: () => this.ctl.startMove() },
       { id: 'demolish', label: `拆除 +${fmtMoney(refund)}`, aria: r.lock ? `拆除（${r.lock}）` : '拆除', tone: 'danger', run: () => this.ctl.requestDemolish() },
       { id: 'close', label: '關閉', aria: '關閉設施資訊', run: () => this.ctl.cancel() },
@@ -1163,10 +1186,64 @@ export class BuildUi {
     });
   }
 
+  /** M10：雲霄飛車的「測試運轉」與「搭乘視角」按鈕 */
+  private coasterActions(p: Placement, cs: CoasterInfo | null): Action[] {
+    if (!cs) return [];
+    const out: Action[] = [];
+    if (cs.testState !== 'testing' && cs.testState !== 'passed')
+      out.push({ id: 'coaster-test', label: '測試運轉', aria: '雲霄飛車空車測試運轉（不收費、不載客）', tone: 'primary', run: () => this.rideSrc?.testCoaster(p.id) });
+    out.push({
+      id: 'ride-view',
+      label: '搭乘視角',
+      aria: cs.canRideView ? '切換為搭乘視角（跟隨列車）' : '搭乘視角（列車運轉或測試時可用）',
+      disabled: !cs.canRideView,
+      run: () => this.rideSrc?.rideView(p.id),
+    });
+    return out;
+  }
+
+  /** M10：軌道分頁：藍圖、主要元素、列車、測試結果與實測統計 */
+  private renderTrack(p: Placement, r: RideInfo, cs: CoasterInfo): void {
+    const st = cs.stats;
+    const n1 = (v: number) => (Math.round(v * 10) / 10).toFixed(1);
+    const rows: [string, string, (string | undefined)?, number?][] = [
+      ['藍圖', cs.blueprint],
+      ['元素', cs.elements.join('、') || '—'],
+      ['列車', `${cs.cars} 節・每節 ${cs.seatsPerCar} 座・共 ${cs.seats} 座`],
+      ['測試', cs.testLabel, cs.testState === 'passed' ? 'ok' : cs.testState === 'testing' ? undefined : 'warn'],
+    ];
+    if (st) {
+      rows.push(
+        ['長度', `${Math.round(st.length)} 公尺`],
+        ['最高', `${n1(st.maxHeight)} 公尺`],
+        ['最大落差', `${n1(st.maxDrop)} 公尺`],
+        ['最高速', `${Math.round(st.maxSpeed)} 公里／時`],
+        ['平均速', `${Math.round(st.avgSpeed)} 公里／時`],
+        ['一圈', `${Math.round(st.lapTime)} 秒（每輪 ${cs.runSeconds} 秒）`],
+        ['急彎', `${st.sharpTurns} 處`],
+        ['翻轉', `${st.inversions} 次`],
+        ['騰空', `${n1(st.airtime)} 秒`],
+        ['垂直 G', `${n1(st.minVertG)} ～ ${n1(st.maxVertG)} G`],
+        ['側向 G', `${n1(st.maxLatG)} G`],
+      );
+    } else rows.push(['實測數據', cs.testState === 'testing' ? '測試中…' : '通過測試後顯示']);
+    this.detail(rows);
+    if (cs.testState === 'failed') this.status(`✗ 測試未通過：${cs.issues.join('；')}`, 'error');
+    else if (cs.testState === 'passed') this.status(`${cs.summary}。評分已依實測數據修正（每項最多 ±12）`, 'ok');
+    else this.status(`${cs.summary}。測試運轉：空車跑一圈，檢查軌道並測量數據；通過後才接待遊客`, cs.testState === 'testing' ? 'info' : 'warn');
+    void r;
+    this.setActions([...this.coasterActions(p, cs), { id: 'close', label: '關閉', aria: '關閉設施資訊', run: () => this.ctl.cancel() }]);
+  }
+
   /** M09-A：體驗分頁（只顯示評分；升級與外觀不改變評分） */
   private renderExperience(p: Placement, r: RideInfo): void {
     this.experiencePane(p.def.id, r.experience);
-    this.status('評分為設施類型的設計值，升級與外觀不改變；刺激度不是越高越好，暈眩度不是品質分數', 'info');
+    this.status(
+      r.coaster
+        ? `雲霄飛車評分＝設計值依測試實測數據修正（每項最多 ±12${r.coaster.testState === 'passed' ? '' : '；尚未通過測試，目前為設計值'}）；升級與外觀不改變`
+        : '評分為設施類型的設計值，升級與外觀不改變；刺激度不是越高越好，暈眩度不是品質分數',
+      'info',
+    );
     this.setActions([{ id: 'close', label: '關閉', aria: '關閉設施資訊', run: () => this.ctl.cancel() }]);
   }
 

@@ -50,8 +50,13 @@ export class RidePoses implements RidePoseSource {
     const t = localToTile(r.center, r.rot, p);
     pos.set(this.map.originX + t.x * this.map.tileSize, p.y, this.map.originZ + t.z * this.map.tileSize);
     quat.setFromAxisAngle(Y, (-r.rot * Math.PI) / 2);
-    if (p.roll) quat.multiply(this.qa.setFromAxisAngle(Z, p.roll));
-    quat.multiply(this.qb.setFromAxisAngle(Y, p.yaw));
+    if (p.q) {
+      // M10：完整朝向（翻轉、擺盪、雲霄飛車車廂）
+      quat.multiply(this.qa.set(p.q[0], p.q[1], p.q[2], p.q[3]));
+    } else {
+      if (p.roll) quat.multiply(this.qa.setFromAxisAngle(Z, p.roll));
+      quat.multiply(this.qb.setFromAxisAngle(Y, p.yaw));
+    }
     this.result.straddle = p.straddle;
     return this.result;
   }

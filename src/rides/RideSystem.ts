@@ -38,8 +38,14 @@ import {
   type SeatPose,
 } from './rideGeometry';
 import { isMechModel, mechSeatOrder } from './mechRides';
+import { BLUEPRINTS, isCoasterModel, type CoasterBlueprint } from './coaster/blueprints';
+import { buildCoaster, coasterLap } from './coaster/coaster';
+import { coasterSeatOrder } from './coaster/coasterRides';
+import { profileS, type CoasterStats, type LapProfile } from './coaster/physics';
+import { trackRatings } from './coaster/trackRatings';
+import { validateTrack } from './coaster/validate';
 import { rideRatings, type RideRatings } from './rideRatings';
-import { DEFAULT_SKIN, effectiveSpec, noUpgrades, SKIN_IDS, type RideSkin, type RideUpgrades } from './rideUpgrades';
+import { DEFAULT_SKIN, effectiveSpec, noUpgrades, SKIN_IDS, trackValue, type RideSkin, type RideUpgrades } from './rideUpgrades';
 
 /** 遊客離開設施的原因 */
 export type ReleaseReason = 'done' | 'timeout' | 'full' | 'no-money' | 'closed' | 'disconnected' | 'leave' | 'removed' | 'resume' | 'broken' | 'maintenance';
@@ -64,6 +70,8 @@ export interface RideHost {
   brokeDown?(ride: Ride): void;
   /** M07-B：保養／維修完成（已扣除費用一次） */
   serviced?(ride: Ride, work: ServiceWork, cost: number, staffId: number): void;
+  /** M10：雲霄飛車測試運轉結束（通過或未通過） */
+  coasterTested?(ride: Ride, ok: boolean): void;
 }
 
 /** M07-B：技師對設施的工作（抵達後才建立；只在記憶體中，不存檔） */
@@ -85,6 +93,26 @@ interface ExitInfo {
   reason: ReleaseReason;
   delay: number;
   switched: boolean;
+}
+
+/** M10：雲霄飛車測試運轉結果（存檔保存；評分＝設計值依實測統計修正） */
+export interface CoasterTest {
+  readonly ok: boolean;
+  readonly stats: CoasterStats | null;
+  readonly ratings: RideRatings | null;
+  /** 失敗原因（繁體中文；成功為空） */
+  readonly issues: readonly string[];
+}
+
+/** M10：雲霄飛車執行期資料（藍圖固定；運轉表依營運效率升級；測試狀態移動後重設） */
+export interface CoasterRun {
+  readonly bp: CoasterBlueprint;
+  /** 目前營運使用的運轉表（出發檢查＋一圈） */
+  lap: LapProfile;
+  /** 是否已通過測試（未通過不接待遊客） */
+  tested: boolean;
+  /** 最近一次測試結果（未測試為 null） */
+  result: CoasterTest | null;
 }
 
 /** 單一遊樂設施的營運資料（每座設施獨立） */
@@ -161,6 +189,8 @@ export interface Ride {
   rot: number;
   geoKey: string;
   queueLength: number;
+  /** M10：雲霄飛車資料（其他設施為 null） */
+  coaster: CoasterRun | null;
 }
 
 const smooth = (t: number) => t * t * (3 - 2 * t);
@@ -180,6 +210,8 @@ export class RideSystem {
   private readonly rides = new Map<number, Ride>();
   private readonly exitInfo = new Map<Guest, ExitInfo>();
   private readonly pose: SeatPose = { x: 0, y: 0, z: 0, yaw: 0, roll: 0, straddle: false };
+  /** M10：測試運轉檢查軌道是否經過其他建築（最近一次 sync 的建造資料） */
+  private buildings: ParkBuildings | null = null;
 
   constructor(host: RideHost, wallet: Wallet, rules: RideRules = DEFAULT_RIDE_RULES, durability: DurabilityRules = DURABILITY_RULES) {
     this.host = host;
@@ -207,12 +239,13 @@ export class RideSystem {
     if (r.service && (r.service.stage === 'work' || r.phase === 'idle')) return r.service.work === 'repair' || r.broken ? 'repairing' : 'maintaining';
     if (r.phase !== 'idle') return r.phase;
     if (r.broken) return 'broken';
+    if (r.coaster && !r.coaster.tested) return 'untested';
     return r.open ? 'idle' : 'closed';
   }
 
   /** 是否接受新遊客排隊與登乘：玩家開放、道路連通、沒有故障、沒有技師正在處理 */
   accepting(r: Ride): boolean {
-    return r.open && r.connected && !r.broken && !r.service;
+    return r.open && r.connected && !r.broken && !r.service && (!r.coaster || (r.coaster.tested && r.phase !== 'testing'));
   }
 
   /** 不接受遊客時，讓排隊者離開的原因 */
@@ -239,11 +272,18 @@ export class RideSystem {
    * 未來自訂軌道設施在此提供實際測得的 measured。
    */
   ratings(r: Ride): RideRatings {
-    return rideRatings({ defId: r.placement.def.id }) ?? { excitement: 0, intensity: 0, nausea: 0 };
+    // M10：雲霄飛車通過測試後使用依軌道統計修正的評分（未測試時為設計值）
+    const measured = r.coaster?.tested ? (r.coaster.result?.ratings ?? null) : null;
+    return rideRatings({ defId: r.placement.def.id, measured }) ?? { excitement: 0, intensity: 0, nausea: 0 };
+  }
+
+  /** 本輪運轉秒數（雲霄飛車為物理運轉表的實際秒數） */
+  runDuration(r: Ride): number {
+    return r.coaster ? r.coaster.lap.duration : r.spec.duration;
   }
 
   remaining(r: Ride): number | null {
-    if (r.phase === 'running') return Math.max(0, r.spec.duration - r.timer);
+    if (r.phase === 'running' || r.phase === 'testing') return Math.max(0, this.runDuration(r) - r.timer);
     if (r.phase === 'boarding' && !r.admissionClosed) return Math.max(0, this.rules.boardWindow - r.timer);
     return null;
   }
@@ -264,6 +304,7 @@ export class RideSystem {
     if (r.broken) return 'broken';
     if (r.service) return 'maintenance';
     if (!r.open) return 'closed';
+    if (r.coaster && (!r.coaster.tested || r.phase === 'testing')) return 'closed';
     if (!r.connected) return 'disconnected';
     if (r.queue.length >= r.spec.queueMax) return 'full';
     if (g.money < r.price) return 'no-money';
@@ -281,6 +322,7 @@ export class RideSystem {
 
   /** 建造資料變更：新增／移除設施紀錄、更新位置，並重新判斷道路連通 */
   sync(buildings: ParkBuildings): void {
+    this.buildings = buildings;
     const seen = new Set<number>();
     for (const p of buildings.all) {
       if (!isRideDef(p.def.id)) continue;
@@ -312,12 +354,13 @@ export class RideSystem {
   private create(p: Placement): Ride {
     const model = p.def.id as RideModel;
     const layout = layoutFor(model)!;
+    const coaster: CoasterRun | null = isCoasterModel(model) ? { bp: BLUEPRINTS[model], lap: coasterLap(BLUEPRINTS[model], 0), tested: false, result: null } : null;
     return {
       id: p.id,
       placement: p,
       model,
       base: RIDE_SPECS[p.def.id],
-      spec: RIDE_SPECS[p.def.id],
+      spec: coaster ? { ...RIDE_SPECS[p.def.id], duration: Math.round(coaster.lap.duration * 10) / 10 } : RIDE_SPECS[p.def.id],
       layout,
       open: true,
       price: RIDE_SPECS[p.def.id].price,
@@ -360,6 +403,7 @@ export class RideSystem {
       rot: 0,
       geoKey: '',
       queueLength: polyLength(layout.queue),
+      coaster,
     };
   }
 
@@ -367,6 +411,11 @@ export class RideSystem {
     const p = r.placement;
     const key = `${p.x},${p.z},${p.rot}`;
     if (key === r.geoKey) return;
+    // M10：雲霄飛車移動後需要重新測試（新位置的道路連接與占地重新檢查）
+    if (r.geoKey && r.coaster) {
+      r.coaster.tested = false;
+      r.coaster.result = null;
+    }
     r.geoKey = key;
     const s = rotatedSize(p.def, p.rot);
     r.center = { x: p.x + s.w / 2, z: p.z + s.d / 2 };
@@ -461,6 +510,77 @@ export class RideSystem {
     r.exiting.add(g);
     this.exitInfo.set(g, { side: other, reason: 'resume', delay: 0, switched: true });
     return -2;
+  }
+
+  // —— M10：雲霄飛車測試運轉 ——
+
+  /**
+   * 開始測試運轉（空車跑一圈，不收費、不接待遊客、不扣營運成本）。
+   * 先檢查軌道（封閉、車站、取樣、範圍、淨空、與其他建築重疊）與車站道路連接；失敗時保存原因並回傳。
+   */
+  startTest(id: number): { ok: boolean; reason?: string; issues?: string[] } {
+    const r = this.rides.get(id);
+    const c = r?.coaster;
+    if (!r || !c) return { ok: false, reason: '不是雲霄飛車' };
+    if (r.phase === 'testing') return { ok: false, reason: '測試運轉進行中' };
+    if (r.phase !== 'idle' || this.occupancy(id) > 0) return { ok: false, reason: '設施內仍有遊客，請先停止營運並等待乘客離開' };
+    if (r.broken) return { ok: false, reason: '設施故障中，需要維修技師修復' };
+    if (r.service) return { ok: false, reason: '維修技師作業中' };
+    const p = r.placement;
+    const b = this.buildings;
+    const occupied = b
+      ? (x: number, z: number) => {
+          const t = localToTile(r.center, r.rot, { x, z });
+          return b.occupantAt(Math.floor(t.x), Math.floor(t.z))?.id === p.id;
+        }
+      : undefined;
+    const v = validateTrack(buildCoaster(c.bp), occupied);
+    const issues = v.issues.map((i) => i.message);
+    if (!r.connected) issues.push('車站入口尚未連接道路（測試需要能進出車站）');
+    if (issues.length) {
+      c.tested = false;
+      c.result = { ok: false, stats: null, ratings: null, issues };
+      this.host.coasterTested?.(r, false);
+      return { ok: false, reason: issues[0], issues };
+    }
+    this.kickQueue(r, 'closed');
+    r.phase = 'testing';
+    r.timer = 0;
+    r.anim = r.prevAnim = 0;
+    return { ok: true };
+  }
+
+  /** 測試完成：保存軌道統計與修正後評分，通過後才接待遊客 */
+  private finishTest(r: Ride): void {
+    const c = r.coaster!;
+    const b = buildCoaster(c.bp);
+    const lap = b.lap;
+    if (!lap.ok || !lap.stats) {
+      c.tested = false;
+      c.result = { ok: false, stats: null, ratings: null, issues: [lap.reason || '列車無法完成一圈'] };
+    } else {
+      const design = RIDE_SPECS[r.placement.def.id].ratings;
+      c.tested = true;
+      c.result = { ok: true, stats: lap.stats, ratings: trackRatings(design, lap.stats), issues: [] };
+    }
+    r.phase = 'idle';
+    r.timer = 0;
+    r.anim = r.prevAnim = 0;
+    this.host.coasterTested?.(r, c.tested);
+  }
+
+  /** 讀檔：還原測試狀態（評分由藍圖重新計算，不信任存檔中的統計） */
+  restoreCoaster(id: number, s: { tested: boolean }): void {
+    const r = this.rides.get(id);
+    const c = r?.coaster;
+    if (!r || !c) return;
+    c.tested = false;
+    c.result = null;
+    if (!s.tested) return;
+    const lap = buildCoaster(c.bp).lap;
+    if (!lap.ok || !lap.stats) return;
+    c.tested = true;
+    c.result = { ok: true, stats: lap.stats, ratings: trackRatings(RIDE_SPECS[r.placement.def.id].ratings, lap.stats), issues: [] };
   }
 
   // —— M07-B：耐久度、故障與保養 ——
@@ -593,6 +713,11 @@ export class RideSystem {
     if (!r) return false;
     r.upgrades = { speed: u.speed, structure: u.structure, comfort: u.comfort };
     r.spec = effectiveSpec(r.base, r.upgrades);
+    if (r.coaster) {
+      // M10：營運效率縮短出發檢查、加快車站輪胎與鏈條；運轉時間以新的物理運轉表為準
+      r.coaster.lap = coasterLap(r.coaster.bp, trackValue('speed', r.upgrades.speed));
+      r.spec = { ...r.spec, duration: Math.round(r.coaster.lap.duration * 10) / 10 };
+    }
     return true;
   }
 
@@ -657,7 +782,7 @@ export class RideSystem {
             r.phase = 'running';
             r.timer = 0;
             // M10 機械式設施：動畫值為本輪進度 u（0 與 1 為相同的停止姿勢）
-            if (isMechModel(r.model)) r.anim = r.prevAnim = 0;
+            if (isMechModel(r.model) || r.coaster) r.anim = r.prevAnim = 0;
             r.runBase = r.anim;
             // 實際開始運轉：扣除本輪營運成本一次（與人數無關）
             this.wallet.charge(r.spec.runCost, { kind: 'ride-cost', facilityId: r.id });
@@ -668,11 +793,20 @@ export class RideSystem {
         }
         break;
       }
+      case 'testing': {
+        // M10：空車測試運轉（不收費、不扣營運成本、不磨損）
+        const lap = buildCoaster(r.coaster!.bp).lap;
+        r.timer += dt;
+        r.anim = profileS(lap, Math.min(r.timer, lap.duration));
+        if (r.timer >= lap.duration) this.finishTest(r);
+        break;
+      }
       case 'running': {
         r.timer += dt;
-        const d = r.spec.duration;
+        const d = this.runDuration(r);
         const t = Math.min(r.timer, d);
-        if (isMechModel(r.model)) r.anim = t / d;
+        if (r.coaster) r.anim = profileS(r.coaster.lap, t);
+        else if (isMechModel(r.model)) r.anim = t / d;
         else if (r.model === 'carousel') r.anim += carouselOmega(t, d) * dt;
         else if (r.model === 'ferris-wheel') r.anim = r.runBase + ferrisRunAngle(t / d);
         else r.anim = pirateSwing(t, d);
@@ -681,6 +815,7 @@ export class RideSystem {
           this.wear(r);
           if (r.model === 'ferris-wheel') r.anim = r.runBase + Math.PI * 2;
           else if (r.model === 'pirate-ship') r.anim = 0;
+          else if (r.coaster) r.anim = profileS(r.coaster.lap, d);
           else if (isMechModel(r.model)) r.anim = 1;
           r.phase = 'unloading';
           r.timer = 0;
@@ -749,6 +884,10 @@ export class RideSystem {
   }
 
   private freeSeat(r: Ride): number {
+    if (r.coaster) {
+      for (const i of coasterSeatOrder(r.coaster.bp.model)) if (!r.seats[i]) return i;
+      return -1;
+    }
     if (isMechModel(r.model)) {
       for (const i of mechSeatOrder(r.model)) if (!r.seats[i]) return i;
       return -1;

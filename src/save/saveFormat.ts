@@ -12,6 +12,7 @@ import { GridMap } from '../map/GridMap';
 import { LAND_RULES, LandOwnership, type LandPurchase, type LandRules } from '../map/land';
 import type { EntranceArea } from '../map/parkLayout';
 import { DURABILITY_RULES, isRideDef } from '../rides/rideConfig';
+import { BLUEPRINTS, isCoasterModel } from '../rides/coaster/blueprints';
 import { DEFAULT_SKIN, isSkin, MAX_TIER, SKIN_IDS, UPGRADE_TRACKS, type RideSkin, type RideUpgrades } from '../rides/rideUpgrades';
 import { isServiceDef, SERVICE_SPECS } from '../services/serviceConfig';
 import { STARTING_MONEY } from '../state/GameState';
@@ -28,9 +29,11 @@ import { GAME_VERSION } from '../version';
  *    v4：M08-A 園區聲望、歷史最高解鎖等級、最後更新聲望的營業日、聲望歷史；報表加上聲望與客源。
  *    v5：M08-B 遊樂設施三條升級路線的階級、已擁有與使用中的外觀、升級／外觀投資；財務新增設施升級支出與外觀購買支出。
  *    v6：M08-C 地圖設定版本與最大範圍、已擁有地塊、土地購買紀錄；財務新增土地購買支出；報表加上土地購買支出。
+ *    v7：M09-B 報表遊客類型統計。v8：M09-C 報表群組統計。
+ *    v9：M10 遊樂設施的雲霄飛車資料（藍圖 id 與是否已通過測試；其他設施為 null）。不保存軌道網格、列車位置或測試數據（由藍圖重新計算）。
  */
 export const SAVE_FORMAT = 'tiny-park-tycoon-save';
-export const SAVE_VERSION = 8;
+export const SAVE_VERSION = 9;
 
 /** M08-C：地圖設定版本（最大範圍／地塊大小改變時遞增） */
 export const LAND_MAP_VERSION = 1;
@@ -71,6 +74,13 @@ export interface RideSave {
   readonly skins: RideSkin[];
   readonly upgradeSpent: number;
   readonly skinSpent: number;
+  /** v9：雲霄飛車（藍圖 id、是否已通過測試運轉）；其他遊樂設施為 null */
+  readonly coaster: CoasterSave | null;
+}
+
+export interface CoasterSave {
+  readonly blueprint: string;
+  readonly tested: boolean;
 }
 
 export interface ServiceSave {
@@ -226,7 +236,16 @@ export const MIGRATIONS: Readonly<Record<number, Migration>> = {
   6: migrateV6toV7,
   // v7（M09-B）→ v8（M09-C）：舊報表沒有群組遊客統計（groups＝null，介面顯示「無資料」）。群組為當日執行期資料，不新增存檔。其餘資料完全保留
   7: migrateV7toV8,
+  // v8（M09-C／v0.4.0）→ v9（M10）：舊版沒有雲霄飛車，每座遊樂設施補上 coaster＝null。其餘資料完全保留
+  8: migrateV8toV9,
 };
+
+function migrateV8toV9(raw: Record<string, unknown>): Record<string, unknown> {
+  if (!isObj(raw.park)) return raw;
+  const park: Record<string, unknown> = { ...raw.park };
+  if (Array.isArray(park.rides)) park.rides = park.rides.map((r) => (isObj(r) ? { coaster: null, ...r } : r));
+  return { ...raw, park };
+}
 
 function migrateV7toV8(raw: Record<string, unknown>): Record<string, unknown> {
   if (!isObj(raw.park)) return raw;
@@ -654,6 +673,7 @@ function validatePark(v: V, raw: unknown, env: SaveEnv): ParkSave {
       cost: e.at('cost').num(o.cost, { min: 0 }),
       ...rideCondition(e, o),
       ...rideUpgradeSave(e, o),
+      coaster: rideCoasterSave(e, o, pl?.type ?? ''),
     };
   });
   const sv = v.at('services');
@@ -799,6 +819,19 @@ function rideUpgradeSave(e: V, o: Record<string, unknown>) {
     upgradeSpent: e.at('upgradeSpent').num(o.upgradeSpent, { min: 0 }),
     skinSpent: e.at('skinSpent').num(o.skinSpent, { min: 0 }),
   };
+}
+
+/** v9：雲霄飛車只能使用該類型的固定藍圖；其他遊樂設施必須為 null */
+function rideCoasterSave(e: V, o: Record<string, unknown>, type: string): CoasterSave | null {
+  const cv = e.at('coaster');
+  if (!isCoasterModel(type)) {
+    if (o.coaster !== null) cv.fail('不是雲霄飛車，必須為 null');
+    return null;
+  }
+  const co = cv.obj(o.coaster);
+  const blueprint = cv.at('blueprint').str(co.blueprint, 64);
+  if (blueprint !== BLUEPRINTS[type].id) cv.at('blueprint').fail(`不是 ${type} 可用的軌道藍圖`);
+  return { blueprint, tested: cv.at('tested').bool(co.tested) };
 }
 
 /** v3：耐久度與故障（故障只在完成一輪後降到門檻以下時發生，因此兩者必須一致） */

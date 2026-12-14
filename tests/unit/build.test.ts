@@ -42,6 +42,11 @@ test('建造清單：數值與規格一致', () => {
     'magic-carpet': [11000, 4, 4],
     'extreme-flipper': [18000, 4, 4],
     octopus: [9500, 4, 4],
+    // M10 雲霄飛車
+    'family-coaster': [12000, 7, 6],
+    'wooden-coaster': [26000, 10, 8],
+    'steel-coaster': [38000, 12, 10],
+    'launch-coaster': [55000, 14, 10],
   };
   assert.equal(FACILITIES.length, Object.keys(expected).length);
   for (const f of FACILITIES) {

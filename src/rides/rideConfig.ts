@@ -40,6 +40,12 @@ export const RIDE_SPECS: Readonly<Record<string, RideSpec>> = {
   'magic-carpet': { capacity: 16, duration: 18, queueMax: 32, price: 22, runCost: 20, wear: 3, maintCost: 40, repairCost: 130, ratings: { excitement: 72, intensity: 60, nausea: 40 } },
   'extreme-flipper': { capacity: 16, duration: 20, queueMax: 32, price: 28, runCost: 30, wear: 3.5, maintCost: 55, repairCost: 170, ratings: { excitement: 85, intensity: 90, nausea: 80 } },
   octopus: { capacity: 16, duration: 18, queueMax: 32, price: 20, runCost: 18, wear: 3, maintCost: 40, repairCost: 120, ratings: { excitement: 70, intensity: 50, nausea: 65 } },
+  // —— M10 雲霄飛車：容量＝列車座位數；duration 為一趟運轉（出發檢查＋一圈）的實測秒數（未升級），
+  //    實際營運以測試運轉的物理運轉表為準；加上登乘與下乘約等於規格的整輪週期（25／35／40／35 秒） ——
+  'family-coaster': { capacity: 12, duration: 20, queueMax: 24, price: 20, runCost: 20, wear: 2.5, maintCost: 45, repairCost: 140, ratings: { excitement: 70, intensity: 35, nausea: 20 } },
+  'wooden-coaster': { capacity: 20, duration: 31, queueMax: 40, price: 35, runCost: 40, wear: 3.5, maintCost: 80, repairCost: 260, ratings: { excitement: 85, intensity: 65, nausea: 45 } },
+  'steel-coaster': { capacity: 24, duration: 33, queueMax: 48, price: 45, runCost: 60, wear: 4, maintCost: 110, repairCost: 340, ratings: { excitement: 92, intensity: 85, nausea: 65 } },
+  'launch-coaster': { capacity: 24, duration: 29, queueMax: 48, price: 55, runCost: 80, wear: 4.5, maintCost: 150, repairCost: 450, ratings: { excitement: 95, intensity: 95, nausea: 75 } },
 };
 
 /**
@@ -127,14 +133,15 @@ export const DEFAULT_RIDE_RULES: RideRules = {
 export const isRideDef = (defId: string): boolean => defId in RIDE_SPECS;
 
 /** 營運循環階段 */
-export type RidePhase = 'idle' | 'boarding' | 'running' | 'unloading';
+export type RidePhase = 'idle' | 'boarding' | 'running' | 'unloading' | 'testing';
 
 /**
  * 營運狀態：
  *  closed 停止營運、idle 等待遊客、boarding 遊客登乘、running 運轉中、unloading 遊客下乘；
+ *  M10：testing 雲霄飛車空車測試運轉、untested 雲霄飛車尚未通過測試（不接待遊客）；
  *  M07-B：broken 故障（停止接待）、maintaining 保養中、repairing 維修中（技師抵達後，乘客下乘完畢才開始工作）。
  */
-export type RideStatus = 'closed' | RidePhase | 'broken' | 'maintaining' | 'repairing';
+export type RideStatus = 'closed' | RidePhase | 'broken' | 'maintaining' | 'repairing' | 'untested';
 
 export const RIDE_STATUS_LABELS: Record<RideStatus, string> = {
   closed: '停止營運',
@@ -145,4 +152,6 @@ export const RIDE_STATUS_LABELS: Record<RideStatus, string> = {
   broken: '故障',
   maintaining: '保養中',
   repairing: '維修中',
+  testing: '測試運轉中',
+  untested: '尚未通過測試',
 };

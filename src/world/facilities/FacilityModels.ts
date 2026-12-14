@@ -6,6 +6,8 @@ import { broadleafCanopy } from '../Scenery';
 import { StaticBatcher } from '../StaticBatcher';
 import { isMechModel, MECH_MODELS } from '../../rides/mechRides';
 import { applyMechPose, findMechParts, MECH_BUILDERS } from './mechModels';
+import { applyCoasterPose, COASTER_BUILDERS, findCoasterParts } from './coasterModels';
+import { COASTER_MODELS, isCoasterModel } from '../../rides/coaster/blueprints';
 import { beam, box, cyl, UP, movingGroup, plinth, queueRails, sphere, type Ctx } from './modelKit';
 import type { FacilityMaterials } from './facilityMaterials';
 import { RideThemeLibrary } from './rideThemes';
@@ -433,6 +435,7 @@ function staffRoom(c: Ctx): void {
 
 const BUILDERS: Record<string, (c: Ctx) => void> = {
   ...MECH_BUILDERS,
+  ...COASTER_BUILDERS,
   carousel,
   'ferris-wheel': ferrisWheel,
   'pirate-ship': pirateShip,
@@ -452,7 +455,7 @@ export interface FacilityPrototype {
 }
 
 /** 有外觀主題的模型（遊樂設施）；其他模型一律使用經典原版 */
-const THEMED = new Set<string>(['carousel', 'ferris-wheel', 'pirate-ship', ...MECH_MODELS]);
+const THEMED = new Set<string>(['carousel', 'ferris-wheel', 'pirate-ship', ...MECH_MODELS, ...COASTER_MODELS]);
 
 /**
  * 模型登錄表：模型鍵值＋外觀 → 原型（延遲建立，實例以 clone 共用幾何與材質）。
@@ -493,6 +496,7 @@ export class FacilityModelLibrary {
     for (const child of [...merged.children]) group.add(child);
     // M10：可動部件先套用停止姿勢（縮圖與尚未營運的設施）
     if (isMechModel(model)) applyMechPose(findMechParts(group, model), 0);
+    if (isCoasterModel(model)) applyCoasterPose(findCoasterParts(group, model), 0);
     group.name = `facility-${model}`;
     group.traverse((o) => {
       if (o instanceof THREE.Mesh) {

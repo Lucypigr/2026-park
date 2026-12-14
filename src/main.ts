@@ -268,6 +268,9 @@ function boot(): void {
       alerts: () => game.world.alerts.kinds(),
       upkeep: () => game.ops.upkeepToday,
       setOpen: (id: number, open: boolean) => game.guests.setRideOpen(id, open),
+      /** M10：雲霄飛車測試運轉（與介面相同路徑）與軌道／列車資訊 */
+      test: (id: number) => game.testCoaster(id),
+      coaster: (id: number) => game.coasterInfo(id),
       setPrice: (id: number, price: number) => game.ops.setRidePrice(id, price),
       today: (id: number) => game.ops.rideToday(id),
       lockReason: (id: number) => game.guests.lockReason(id),

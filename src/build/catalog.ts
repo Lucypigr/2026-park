@@ -89,6 +89,11 @@ export const FACILITIES: readonly FacilityDef[] = [
   { id: 'magic-carpet', name: '魔毯飛船', category: 'ride', group: 'thrill', minLevel: 2, cost: 11000, size: { w: 4, d: 4 }, model: 'magic-carpet', access: [{ kind: 'entrance', x: 0, z: 3, dir: DIR_S }, { kind: 'exit', x: 3, z: 3, dir: DIR_S }] },
   { id: 'extreme-flipper', name: '極限翻轉機', category: 'ride', group: 'thrill', minLevel: 3, cost: 18000, size: { w: 4, d: 4 }, model: 'extreme-flipper', access: [{ kind: 'entrance', x: 0, z: 3, dir: DIR_S }, { kind: 'exit', x: 3, z: 3, dir: DIR_S }] },
   { id: 'octopus', name: '章魚旋轉機', category: 'ride', group: 'thrill', minLevel: 2, cost: 9500, size: { w: 4, d: 4 }, model: 'octopus', access: [{ kind: 'entrance', x: 0, z: 3, dir: DIR_S }, { kind: 'exit', x: 3, z: 3, dir: DIR_S }] },
+  // —— M10 雲霄飛車（共用軌道架構；固定原創藍圖見 rides/coaster/blueprints） ——
+  { id: 'family-coaster', name: '家庭迷你雲霄飛車', category: 'ride', group: 'coaster', minLevel: 1, cost: 12000, size: { w: 7, d: 6 }, model: 'family-coaster', access: [{ kind: 'entrance', x: 0, z: 5, dir: DIR_S }, { kind: 'exit', x: 6, z: 5, dir: DIR_S }] },
+  { id: 'wooden-coaster', name: '木製雲霄飛車', category: 'ride', group: 'coaster', minLevel: 2, cost: 26000, size: { w: 10, d: 8 }, model: 'wooden-coaster', access: [{ kind: 'entrance', x: 0, z: 7, dir: DIR_S }, { kind: 'exit', x: 9, z: 7, dir: DIR_S }] },
+  { id: 'steel-coaster', name: '鋼製環形雲霄飛車', category: 'ride', group: 'coaster', minLevel: 3, cost: 38000, size: { w: 12, d: 10 }, model: 'steel-coaster', access: [{ kind: 'entrance', x: 0, z: 9, dir: DIR_S }, { kind: 'exit', x: 11, z: 9, dir: DIR_S }] },
+  { id: 'launch-coaster', name: '高速彈射雲霄飛車', category: 'ride', group: 'coaster', minLevel: 4, cost: 55000, size: { w: 14, d: 10 }, model: 'launch-coaster', access: [{ kind: 'entrance', x: 0, z: 9, dir: DIR_S }, { kind: 'exit', x: 13, z: 9, dir: DIR_S }] },
   {
     id: 'burger-shop', name: '漢堡店', category: 'food', cost: 2500, size: { w: 2, d: 2 }, model: 'burger-shop',
     access: [{ kind: 'entrance', x: 0, z: 1, dir: DIR_S }],

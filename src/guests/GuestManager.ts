@@ -99,6 +99,8 @@ export type GuestEvent =
   /** M07：員工完成一項清潔工作 */
   | { type: 'staff-job'; staffId: number; task: TaskKind }
   | { type: 'ride-breakdown'; placement: Placement }
+  /** M10：雲霄飛車測試運轉結束 */
+  | { type: 'coaster-tested'; placement: Placement; ok: boolean }
   | { type: 'ride-service'; placement: Placement; work: ServiceWork; cost: number; staffId: number }
   /** M08-A：生成嘗試未進行入園檢查即中止：園內已達人數上限、入口道路未連接任何可參觀設施 */
   | { type: 'turned-away'; reason: TurnAwayReason }
@@ -218,6 +220,7 @@ export class GuestManager {
         runStarted: (r, riders, cost) => this.emit({ type: 'ride-run', placement: r.placement, riders, capacity: r.spec.capacity, cost }),
         brokeDown: (r) => this.emit({ type: 'ride-breakdown', placement: r.placement }),
         serviced: (r, work, cost, staffId) => this.emit({ type: 'ride-service', placement: r.placement, work, cost, staffId }),
+        coasterTested: (r, ok) => this.emit({ type: 'coaster-tested', placement: r.placement, ok }),
       },
       buildings.wallet,
       rideRules,
@@ -287,6 +290,7 @@ export class GuestManager {
     // M07-B：技師正在保養／維修（含等待乘客下乘）的設施不得移動或拆除
     const ride = this.rides.get(id);
     if (ride?.service) return `${p.def.name}正在${ride.service.work === 'repair' || ride.broken ? '維修' : '保養'}，完成前不能移動或拆除`;
+    if (ride?.phase === 'testing') return `${p.def.name}正在測試運轉，完成前不能移動或拆除`;
     let n = this.rides.occupancy(id) + this.services.occupancy(id);
     for (const g of this.guests.values()) if (g.exitFrom === id && g.rideId === null && g.svcId === null) n++;
     if (n === 0) return null;
@@ -306,6 +310,13 @@ export class GuestManager {
     if (!this.rides.setOpen(id, open)) return false;
     this.worldChanged();
     return true;
+  }
+
+  /** M10：雲霄飛車測試運轉（空車、不收費）；排隊者離開後前往其他設施 */
+  testCoaster(id: number): { ok: boolean; reason?: string; issues?: string[] } {
+    const res = this.rides.startTest(id);
+    if (res.ok) this.worldChanged();
+    return res;
   }
 
   /** 設施入口道路是否與園區入口連通 */

@@ -103,6 +103,10 @@ export const RIDE_EXPERIENCE_NOTES: Readonly<Record<string, string>> = {
   'magic-carpet': '大幅擺盪、短暫失重',
   'extreme-flipper': '雙臂翻轉、多次倒立',
   octopus: '起伏旋轉、暈眩感較高',
+  'family-coaster': '低矮平緩、親子入門',
+  'wooden-coaster': '大落差與空中時間山丘',
+  'steel-coaster': '垂直迴環與傾斜轉彎',
+  'launch-coaster': '瞬間彈射、高速山丘',
 };
 
 export interface RatingLine {

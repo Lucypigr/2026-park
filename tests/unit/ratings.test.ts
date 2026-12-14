@@ -49,6 +49,11 @@ const EXPECT: Record<string, RideRatings> = {
   'magic-carpet': { excitement: 72, intensity: 60, nausea: 40 },
   'extreme-flipper': { excitement: 85, intensity: 90, nausea: 80 },
   octopus: { excitement: 70, intensity: 50, nausea: 65 },
+  // M10 雲霄飛車（設計值；通過測試後依實測統計修正，見 coaster.test.ts）
+  'family-coaster': { excitement: 70, intensity: 35, nausea: 20 },
+  'wooden-coaster': { excitement: 85, intensity: 65, nausea: 45 },
+  'steel-coaster': { excitement: 92, intensity: 85, nausea: 65 },
+  'launch-coaster': { excitement: 95, intensity: 95, nausea: 75 },
 };
 
 function world(seed = 11) {
@@ -244,7 +249,7 @@ test('M09-B：評分只透過遊客偏好影響營運（刺激度超過上限拒
 });
 
 test('存檔：M09-B 起為 v7（新增每日遊客類型統計），仍不保存評分；讀檔與 M08-B 真實存檔遷移後評分正確，升級／外觀／土地／聲望保留', () => {
-  assert.equal(SAVE_VERSION, 8); // M09-C 起為 v8
+  assert.equal(SAVE_VERSION, 9); // M10 起為 v9
   const w = world();
   assert.ok(w.guests.rides.setUpgrades(w.ids.pirate, { speed: 1, structure: 0, comfort: 1 }));
   fullDay(w);

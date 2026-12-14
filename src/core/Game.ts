@@ -24,6 +24,7 @@ import { Settings } from '../state/Settings';
 import { fmtMoney } from '../build/ParkBuildings';
 import { CONDITION_LABELS, conditionOf, DURABILITY_RULES, RIDE_STATUS_LABELS } from '../rides/rideConfig';
 import { rideExperience } from '../rides/rideRatings';
+import { coasterInfo } from '../rides/coaster/coasterInfo';
 import { BuildUi, type BinInfo, type GuestGroupInfo, type GuestInfo, type RideInfo, type ServiceInfo, type StaffInfo, type StaffRoomInfo } from '../ui/BuildUi';
 import { StaffPanel, type StaffPanelSource } from '../ui/StaffPanel';
 import { STAFF_KINDS, STAFF_RULES, STAFF_STATE_LABELS, TASK_LABELS } from '../staff/staffConfig';
@@ -191,6 +192,11 @@ export class Game implements SaveHost {
     this.guests.onCountChange((n) => this.state.setGuests(n));
     this.guests.subscribe((e) => {
       if (e.type === 'despawn' && e.guest.id === this.selectedGuest) this.selectGuest(null);
+      // M10：測試結果保存於存檔（通過後才接待遊客）
+      if (e.type === 'coaster-tested') {
+        this.saves.changed();
+        this.buildUi.refreshContext();
+      }
     });
     this.buildUi.setGuestSource({
       parkHint: () => this.parkHint(),
@@ -283,6 +289,8 @@ export class Game implements SaveHost {
         this.buildUi.refreshContext();
       },
       thumb: (model, skin) => this.thumbs.get(model, skin),
+      testCoaster: (id) => void this.testCoaster(id),
+      rideView: (id) => this.enterRideView(id),
     });
 
     this.buildings.subscribe((e) => {
@@ -510,7 +518,34 @@ export class Game implements SaveHost {
       skinSpent: r.skinSpent,
       // M09-A
       experience: rideExperience({ defId: r.placement.def.id, measured: rs.ratings(r) })!,
+      // M10
+      coaster: coasterInfo(r),
     };
+  }
+
+  /** M10：雲霄飛車資訊（設施面板與除錯介面共用） */
+  coasterInfo(id: number) {
+    const r = this.guests.rides.get(id);
+    if (!r?.coaster) return null;
+    return { ...coasterInfo(r)!, tested: r.coaster.tested, result: r.coaster.result, ratings: this.guests.rides.ratings(r), phase: r.phase, anim: r.anim, length: r.coaster.lap.s[r.coaster.lap.s.length - 1] ?? 0 };
+  }
+
+  /** M10：搭乘視角（M10-3 實作；暫時聚焦到設施） */
+  enterRideView(id: number): boolean {
+    const p = this.buildings.get(id);
+    if (!p) return false;
+    return false;
+  }
+
+  /** M10：開始雲霄飛車測試運轉（空車，不收費）；失敗時顯示第一個原因 */
+  testCoaster(id: number): { ok: boolean; reason?: string; issues?: string[] } {
+    const res = this.guests.testCoaster(id);
+    const name = this.buildings.get(id)?.def.name ?? '雲霄飛車';
+    if (res.ok) this.build.announce(`${name}開始空車測試運轉（不收費、不載客）`, 'ok');
+    else this.build.announce(`✗ ${name}無法通過測試：${res.reason ?? '未知原因'}`, 'error');
+    this.saves.changed();
+    this.buildUi.refreshContext();
+    return res;
   }
 
   /** M09-C：遊客面板的群組資訊 */
