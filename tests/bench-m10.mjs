@@ -64,9 +64,9 @@ const built = await T(page, () => {
   put('drink-shop', 29, 23, 2);
   put('bench', 16, 28, 0);
   put('bench', 18, 28, 0);
-  put('trash-bin', 14, 20, 0);
-  put('trash-bin', 25, 21, 0);
-  put('trash-bin', 31, 21, 0);
+  put('trash-bin', 19, 23, 0);
+  put('trash-bin', 25, 23, 0);
+  put('trash-bin', 31, 23, 0);
   put('staff-room', 16, 25, 2);
   X.staff.hire(undefined, 'janitor');
   X.staff.hire(undefined, 'janitor');
@@ -124,11 +124,12 @@ const simCost = (n) =>
   }, n);
 
 const rows = [];
-for (const quality of ['high', 'low']) {
-  await T(page, (q) => window.__TPT__.game.settings.set('quality', q), quality);
-  for (const n of [50, 100, 150, 200]) {
-    const got = await fill(n);
-    const sim = await simCost(n);
+// 遊客數由少到多；每個人數先量高畫質再量低畫質（遊客只能補滿、不能減少，所以不先跑完一種畫質）
+for (const n of [50, 100, 150, 200]) {
+  const got = await fill(n);
+  const sim = await simCost(n);
+  for (const quality of ['high', 'low']) {
+    await T(page, (q) => window.__TPT__.game.settings.set('quality', q), quality);
     await fill(n);
     await sleep(3000);
     const perf = await T(page, () => window.__TPT__.perf());
@@ -138,9 +139,9 @@ for (const quality of ['high', 'low']) {
     });
     rows.push({ quality, n, got, ...info, sim, perf });
     results.push(
-      `ℹ ${quality === 'high' ? '高' : '低'}畫質 ${n} 名遊客（補滿 ${got}、模擬期間 ${sim.min}–${sim.max}、渲染時 ${info.count}）：模擬 ${sim.perSec.toFixed(2)} ms／模擬秒（${(sim.perSec / 30).toFixed(3)} ms／步），FPS ${perf.fps.toFixed(1)}，Frame ${perf.frameMs.toFixed(0)} ms，Draw Calls ${perf.drawCalls}，Triangles ${perf.triangles.toLocaleString('en-US')}`,
+      `ℹ ${quality === 'high' ? '高' : '低'}畫質 ${n} 名遊客（補滿 ${got}、模擬期間 ${sim.min}–${sim.max}、渲染時 ${info.count}、搭乘中 ${info.riding}）：模擬 ${sim.perSec.toFixed(2)} ms／模擬秒（${(sim.perSec / 30).toFixed(3)} ms／步），FPS ${perf.fps.toFixed(1)}，Frame ${perf.frameMs.toFixed(0)} ms，Draw Calls ${perf.drawCalls}，Triangles ${perf.triangles.toLocaleString('en-US')}`,
     );
-    check(`[${L}] ${quality} ${n} 名遊客補滿`, got >= n * 0.95, String(got));
+    check(`[${L}] ${quality} ${n} 名遊客補滿`, got >= n * 0.95 && info.count <= n * 1.05 + 2, `${got} / ${info.count}`);
     if (n === 200 || n === 50) await page.screenshot({ path: join(SHOTS, `bench-m10-${quality}-${n}.png`) });
   }
 }
