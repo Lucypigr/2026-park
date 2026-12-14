@@ -10,6 +10,9 @@ import { el, fmtSigned, type Hud } from './Hud';
 import { PriceStepper } from './PriceStepper';
 import type { SkinInfo, UpgradeInfo } from '../economy/ParkOps';
 import { UPGRADE_TRACKS, type RideSkin, type UpgradeTrack } from '../rides/rideUpgrades';
+import { BLUEPRINTS, isCoasterModel } from '../rides/coaster/blueprints';
+import { buildCoaster } from '../rides/coaster/coaster';
+import { M_PER_TILE } from '../rides/coaster/physics';
 import { RATING_META, rideExperience, type RatingKey, type RideExperience } from '../rides/rideRatings';
 
 const TILE_KIND_LABEL: Record<Tile['kind'], string> = { grass: '草地', entrance: '園區入口' };
@@ -587,6 +590,10 @@ export class BuildUi {
     }
     const r = exp?.ratings;
     const cap = spec ? `${spec.capacity} 人` : '';
+    // M10 雲霄飛車：固定藍圖名稱與軌道長度（由同一條軌道取樣計算）
+    const bp = isCoasterModel(def.model) ? BLUEPRINTS[def.model] : null;
+    const trackLen = bp ? Math.round(buildCoaster(bp).path.length * M_PER_TILE) : 0;
+    const track = bp ? `軌道「${bp.name}」${trackLen} 公尺` : '';
     b.append(
       pic,
       el('span', 'item-name', def.name),
@@ -596,12 +603,14 @@ export class BuildUi {
         'card-ratings',
         r ? `<span data-rating="excitement" title="樂趣度">樂 ${r.excitement}</span><span data-rating="intensity" title="刺激度">刺 ${r.intensity}</span><span data-rating="nausea" title="暈眩度">暈 ${r.nausea}</span>` : '',
       ),
+      ...(bp ? [el('span', 'card-track', `${bp.name}・${trackLen} m`)] : []),
       el('span', `card-lock${locked ? '' : ' open'}`, locked ? `🔒 Lv.${lv} 解鎖` : `Lv.${lv}`),
     );
     b.setAttribute(
       'aria-label',
-      `${def.name}，${fmtMoney(def.cost)}，占地 ${def.size.w}×${def.size.d}${cap ? `，容量 ${cap}` : ''}${r ? `，樂趣度 ${r.excitement}、刺激度 ${r.intensity}、暈眩度 ${r.nausea}` : ''}${locked ? `，${locked}` : ''}`,
+      `${def.name}，${fmtMoney(def.cost)}，占地 ${def.size.w}×${def.size.d}${cap ? `，容量 ${cap}` : ''}${track ? `，${track}` : ''}${r ? `，樂趣度 ${r.excitement}、刺激度 ${r.intensity}、暈眩度 ${r.nausea}` : ''}${locked ? `，${locked}` : ''}`,
     );
+    if (bp) b.title = `${track}：${bp.summary}`;
     b.addEventListener('click', () => {
       if (locked) {
         this.ctl.announce(`🔒 ${def.name}：${locked}`, 'error');

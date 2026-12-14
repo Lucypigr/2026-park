@@ -3683,6 +3683,17 @@ body {
   background: rgba(255, 255, 255, 0.18);
   color: #f3ead2;
 }
+.card-track {
+  font-size: 10.5px;
+  color: #4b5b3a;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 100%;
+}
+.tray-item[aria-selected='true'] .card-track {
+  color: #f3ead2;
+}
 .card-lock {
   font-size: 10.5px;
   color: #8a5a2a;
@@ -3701,6 +3712,7 @@ body {
 .build-tray.tray-rides.placing .tray-groups,
 .build-tray.tray-rides.placing .card-thumb,
 .build-tray.tray-rides.placing .card-ratings,
+.build-tray.tray-rides.placing .card-track,
 .build-tray.tray-rides.placing .card-lock {
   display: none;
 }

@@ -11,7 +11,7 @@ import { join } from 'node:path';
 import { setupE2E } from './e2e-lib.mjs';
 
 const skip = process.argv.includes('--skip-build');
-const E = await setupE2E({ build: !skip, port: 4342 });
+const E = await setupE2E({ build: !skip, port: Number(process.env.E2E_PORT ?? 4342), outDir: process.env.E2E_OUT ?? 'dist-e2e' });
 const { check, sleep, T } = E;
 
 const SPOTS = [
@@ -55,10 +55,76 @@ const ledger = (page) =>
 
 const viewState = (page) => T(page, () => window.__TPT__.rides.viewState());
 
+/**
+ * 建造選單「遊樂設施」（新遊戲 Lv.1）：四個分組＋全部、15 張卡片（縮圖、價格、占地、容量、三項評分、解鎖等級）、
+ * Lv.1 已解鎖 6 種、其餘 9 種顯示鎖定但可預覽卡片；點鎖定卡片不進入建造；雲霄飛車卡片顯示藍圖名稱與軌道長度
+ */
+async function checkRideMenu(page, L, coarse) {
+  // 鎖定卡片帶 aria-disabled（輔助技術語意），實際仍可點擊並顯示鎖定提示：以 force 模擬真實點擊
+  const tap = (sel, force = false) => (coarse ? page.tap(sel, { force }) : page.click(sel, { force }));
+  await tap('.dock-btn[data-category="ride"]');
+  await sleep(300);
+  const all = await T(page, () => {
+    const tabs = [...document.querySelectorAll('.build-tray .tray-group')].map((b) => [b.dataset.group, b.textContent.trim(), !!b.getAttribute('aria-label')]);
+    const cards = [...document.querySelectorAll('.build-tray .ride-card')].map((c) => ({
+      id: c.dataset.facility,
+      thumb: !!c.querySelector('.card-thumb'),
+      img: !!c.querySelector('.card-thumb img'),
+      price: c.querySelector('.item-price')?.textContent ?? '',
+      size: c.querySelector('.item-size')?.textContent ?? '',
+      cap: c.querySelector('.item-cap')?.textContent ?? '',
+      ratings: c.querySelectorAll('.card-ratings span').length,
+      lock: c.querySelector('.card-lock')?.textContent ?? '',
+      locked: c.classList.contains('locked'),
+      aria: c.getAttribute('aria-label') ?? '',
+    }));
+    return { tabs, cards, level: window.__TPT__.ops.reputation().maxLevel ?? null };
+  });
+  const tabText = all.tabs.map((t) => t[1]).join('／');
+  check(`[${L}] 遊樂設施分組：全部／家庭遊樂設施／休閒觀景設施／刺激遊樂設施／雲霄飛車（含 aria-label）`, tabText === '全部／家庭遊樂設施／休閒觀景設施／刺激遊樂設施／雲霄飛車' && all.tabs.every((t) => t[2]), tabText);
+  check(`[${L}] 「全部」顯示 15 張設施卡片，每張有縮圖、價格、占地、容量、三項評分與解鎖等級`, all.cards.length === 15 && all.cards.every((c) => c.thumb && /\$/.test(c.price) && /\d+×\d+/.test(c.size) && /\d+ 人/.test(c.cap) && c.ratings === 3 && /Lv\.\d/.test(c.lock) && c.aria.length > 10), JSON.stringify(all.cards.filter((c) => !(c.thumb && c.ratings === 3 && /Lv\.\d/.test(c.lock))).map((c) => c.id)));
+  const open = all.cards.filter((c) => !c.locked).map((c) => c.id).sort();
+  const LV1 = ['bumper-cars', 'carousel', 'coffee-cups', 'family-coaster', 'ferris-wheel', 'pirate-ship'];
+  check(`[${L}] Lv.1 已解鎖 6 種（原有 3 種＋咖啡杯、碰碰車、家庭雲霄飛車），其餘 9 種鎖定並標示解鎖等級`, JSON.stringify(open) === JSON.stringify(LV1) && all.cards.filter((c) => c.locked).every((c) => /🔒 Lv\.[234] 解鎖/.test(c.lock) && /需要園區 Lv\.[234]/.test(c.aria)), open.join(','));
+  // 縮圖在主畫面渲染前逐張產生：稍候再檢查已有圖片（鎖定設施也能預覽外觀）
+  let imgs = 0;
+  for (let i = 0; i < 40 && imgs < 15; i++) {
+    await sleep(500);
+    imgs = await T(page, () => [...document.querySelectorAll('.build-tray .ride-card')].filter((c) => c.querySelector('.card-thumb img')).length);
+  }
+  check(`[${L}] 15 張卡片都有模型縮圖（含鎖定設施）`, imgs === 15, String(imgs));
+  // 點鎖定卡片：不進入建造，顯示鎖定提示
+  await tap('.build-tray .ride-card[data-facility="steel-coaster"]', true);
+  await sleep(250);
+  const lockRes = await T(page, () => ({ state: window.__TPT__.build.state(), toast: document.querySelector('.build-toast')?.textContent ?? '' }));
+  check(`[${L}] 點鎖定的鋼製雲霄飛車不進入建造並提示解鎖條件`, lockRes.state.kind !== 'facility' && /🔒/.test(lockRes.toast) && /Lv\.3|等級 3|3 級/.test(lockRes.toast), JSON.stringify(lockRes));
+  // 雲霄飛車分組
+  if (coarse && !(await page.locator('.build-tray .tray-group[data-group="coaster"]').isVisible())) {
+    await tap('.dock-btn[data-category="ride"]');
+    await sleep(300);
+  }
+  await tap('.build-tray .tray-group[data-group="coaster"]');
+  await sleep(300);
+  const co = await T(page, () =>
+    [...document.querySelectorAll('.build-tray .ride-card')].map((c) => {
+      const t = c.querySelector('.card-track');
+      return { id: c.dataset.facility, track: t?.textContent ?? '', fits: t ? t.scrollWidth <= t.clientWidth + 1 : false, inCard: t ? t.getBoundingClientRect().right <= c.getBoundingClientRect().right + 0.5 : false, aria: c.getAttribute('aria-label') ?? '', title: c.title };
+    }),
+  );
+  check(`[${L}] 雲霄飛車分組 4 張卡片，各顯示藍圖名稱與軌道長度（不截斷、不超出卡片，aria-label／提示含路線特色）`, co.length === 4 && co.every((c) => /^.+・\d+ m$/.test(c.track) && c.fits && c.inCard && /軌道「.+」\d+ 公尺/.test(c.aria) && c.title.length > 10), JSON.stringify(co.map((c) => [c.id, c.track, c.fits, c.inCard])));
+  await page.screenshot({ path: join(E.SHOTS, `m10-ride-menu-${L}.png`) });
+  await E.layoutCheck(page, `${L} 遊樂設施選單`);
+  await tap('.build-tray .tray-group[data-group="all"]');
+  await sleep(150);
+  await page.keyboard.press('Escape');
+  await sleep(200);
+}
+
 // —— 桌面 ——
 {
   const ctx = await E.openPage({ viewport: { width: 1280, height: 860 }, deviceScaleFactor: 1 }, 'desktop');
   const { page } = ctx;
+  await checkRideMenu(page, 'desktop', false);
   const placed = await buildPark(page, SPOTS);
   check('四座雲霄飛車都能建造', placed.every((p) => p.ok), JSON.stringify(placed.filter((p) => !p.ok)));
   const ids = Object.fromEntries(placed.map((p) => [p.id, p.pid]));
@@ -231,6 +297,7 @@ for (const [label, vp] of [
 ]) {
   const ctx = await E.openPage({ viewport: vp, deviceScaleFactor: 2, isMobile: true, hasTouch: true }, label);
   const { page } = ctx;
+  await checkRideMenu(page, label, true);
   const placed = await buildPark(page, [SPOTS[0]]);
   const pid = placed[0].pid;
   await T(page, (id) => window.__TPT__.game.build.inspect(id), pid);
