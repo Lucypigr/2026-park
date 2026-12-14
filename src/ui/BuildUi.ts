@@ -1042,7 +1042,10 @@ export class BuildUi {
     this.context.dataset.mode = 'ride';
     // M10：「軌道」分頁只有雲霄飛車
     if (this.rideTab === 'track' && !r.coaster) this.rideTab = 'ops';
-    this.tabBtns.get('track')!.hidden = !r.coaster;
+    // 非雲霄飛車不放入「軌道」分頁按鈕（不只隱藏），分頁列只含實際可用的分頁
+    const trackBtn = this.tabBtns.get('track')!;
+    if (!r.coaster) trackBtn.remove();
+    else if (!trackBtn.isConnected) this.tabBtns.get('ops')!.after(trackBtn);
     this.context.dataset.tab = this.rideTab;
     this.context.classList.add('has-tabs');
     this.tabsUsed = true;
