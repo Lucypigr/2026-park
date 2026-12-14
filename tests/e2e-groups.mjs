@@ -424,7 +424,7 @@ if (only('desktop')) {
   const cp = await G(page, () => window.__TPT__.save.checkpoint());
   const raw = await G(page, () => window.__TPT__.save.raw('main'));
   const file = JSON.parse(raw);
-  check(`[${L}] 存檔為 v8，報表含群組統計，不保存群組或個別遊客`, cp?.ok && file.version === 8 && file.park.ops.reports.at(-1).groups !== null && !/"leader"|"groupId"|"willing"|"groupWaitTime"|"groupType"/.test(raw), JSON.stringify({ cp, v: file.version }));
+  check(`[${L}] 存檔為 v9（M10），報表含群組統計，不保存群組或個別遊客`, cp?.ok && file.version === 9 && file.park.ops.reports.at(-1).groups !== null && !/"leader"|"groupId"|"willing"|"groupWaitTime"|"groupType"/.test(raw), JSON.stringify({ cp, v: file.version }));
   await page.reload();
   await page.waitForFunction(() => window.__TPT__?.ready === true, null, { timeout: 30000 });
   await sleep(1200);
