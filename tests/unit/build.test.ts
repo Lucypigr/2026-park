@@ -136,12 +136,15 @@ test('重疊、越界、入口與入口通道不可建造，且不扣款', () =>
   assert.equal(overlap.ok, false);
   assert.match(overlap.reason!, /重疊/);
   assert.equal(b.place(carousel, 6, 6, 0).ok, false);
-  // M08-C：原有土地外但在最大地圖內＝尚未擁有；最大地圖外＝超出範圍
+  // M08-C：原有土地外但在最大地圖內＝尚未擁有；最大地圖外＝超出範圍（M11 起最大地圖 96×96：x −32..63、z −64..31）
   assert.match(b.check(carousel, 30, 5, 0).reason!, /尚未擁有/);
   assert.match(b.check(carousel, -1, 5, 0).reason!, /尚未擁有/);
-  assert.match(b.check(carousel, 46, 5, 0).reason!, /超出/);
-  assert.match(b.check(carousel, -17, 5, 0).reason!, /超出/);
-  assert.match(b.check(carousel, 5, -33, 0).reason!, /超出/);
+  assert.match(b.check(carousel, 46, 5, 0).reason!, /尚未擁有/);
+  assert.match(b.check(carousel, -17, 5, 0).reason!, /尚未擁有/);
+  assert.match(b.check(carousel, 5, -33, 0).reason!, /尚未擁有/);
+  assert.match(b.check(carousel, 62, 5, 0).reason!, /超出/);
+  assert.match(b.check(carousel, -33, 5, 0).reason!, /超出/);
+  assert.match(b.check(carousel, 5, -65, 0).reason!, /超出/);
   assert.match(b.check(getFacility('stone-path'), 5, 32, 0).reason!, /超出/);
   const e = park.entrance;
   assert.match(b.check(getFacility('park-tree'), e.x0, e.z0, 0).reason!, /入口/);

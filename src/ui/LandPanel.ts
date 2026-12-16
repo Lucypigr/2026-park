@@ -111,15 +111,23 @@ export class LandPanel {
       this.body.innerHTML = '<p class="land-hint">土地系統未啟用</p>';
       return;
     }
+    const lvWarn = (lv: number | null) => (s.level < (lv ?? 0) ? '<span class="land-warn">（未達）</span>' : '');
     const next =
       s.nextPrice === null
-        ? '<b>已達最大地圖範圍</b>'
-        : `<b>${money(s.nextPrice)}</b> · 需要 Lv.${s.nextLevel}${s.level < (s.nextLevel ?? 0) ? '<span class="land-warn">（未達）</span>' : ''}`;
+        ? s.zones.length
+          ? '原有 64×64 範圍已買完'
+          : '<b>已達最大地圖範圍</b>'
+        : `<b>${money(s.nextPrice)}</b> · 需要 Lv.${s.nextLevel}${lvWarn(s.nextLevel)}`;
+    const zones = s.zones
+      .map((z) => `<div><dt>${esc(z.name)}</dt><dd><b>${money(z.price)}</b>／塊 · Lv.${z.minLevel}${lvWarn(z.minLevel)} · ${z.owned}/${z.total} 塊</dd></div>`)
+      .join('');
+    const side = Math.round(Math.sqrt(s.maxArea));
     let html = `
       <dl class="land-stats">
-        <div><dt>已擁有面積</dt><dd><b>${s.ownedArea.toLocaleString('en-US')}</b> / ${s.maxArea.toLocaleString('en-US')} 格</dd></div>
-        <div><dt>已購買地塊</dt><dd><b>${s.purchased}</b> / ${s.purchasable} 塊</dd></div>
-        <div><dt>下一塊</dt><dd>${next}</dd></div>
+        <div><dt>已擁有面積</dt><dd><b>${s.ownedArea.toLocaleString('en-US')}</b> / ${s.maxArea.toLocaleString('en-US')} 格（最大 ${side}×${side}）</dd></div>
+        <div><dt>已購買地塊</dt><dd><b>${s.purchased}</b> / ${s.purchasable} 塊・剩餘 ${s.remaining} 塊</dd></div>
+        <div><dt>${s.zones.length ? '原有範圍下一塊' : '下一塊'}</dt><dd>${next}</dd></div>
+        ${zones}
         <div><dt>園區等級</dt><dd>Lv.${s.level}</dd></div>
         <div><dt>累計土地支出</dt><dd>${money(s.spent)}</dd></div>
       </dl>
@@ -135,9 +143,10 @@ export class LandPanel {
         ['位置', `x ${info.x0}～${info.x1}、z ${info.z0}～${info.z1}`],
         ['面積', `${info.area} 格（16×16）`],
       ];
+      if (info.zone) rows.push(['區域', esc(info.zone)]);
       if (info.status !== 'owned') {
         rows.push(['費用', info.price ? money(info.price) : '—']);
-        rows.push(['需要等級', info.minLevel ? `Lv.${info.minLevel}（目前 Lv.${info.level}）` : '—']);
+        rows.push(['解鎖條件', info.minLevel ? `園區 Lv.${info.minLevel}（目前 Lv.${info.level}）・與園區共用一條邊` : '—']);
         rows.push(['購買後資金', info.price ? `${money(info.money)} → <b class="${info.moneyAfter < 0 ? 'land-warn' : ''}">${money(info.moneyAfter)}</b>` : '—']);
       }
       html += `<div class="land-sel">${head}<dl class="land-rows">${rows.map(([k, v]) => `<div><dt>${k}</dt><dd>${v}</dd></div>`).join('')}</dl>`;

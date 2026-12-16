@@ -10,7 +10,7 @@ import { AGE_CLASSES, GROUP_TYPES, type AgeClass, type GroupLeaveReason, type Gr
 import { PROFILE_KEYS, type ProfileKey } from '../guests/guestProfiles';
 import { levelFor, MAX_LEVEL, REPUTATION_RULES, type ReputationDay, type ReputationSnapshot } from '../economy/reputation';
 import { GridMap } from '../map/GridMap';
-import { LAND_RULES, LandOwnership, type LandPurchase, type LandRules } from '../map/land';
+import { LAND_RULES, LAND_RULES_M08C, LandOwnership, type LandPurchase, type LandRules } from '../map/land';
 import type { EntranceArea } from '../map/parkLayout';
 import { DURABILITY_RULES, isRideDef } from '../rides/rideConfig';
 import { BLUEPRINTS, isCoasterModel } from '../rides/coaster/blueprints';
@@ -32,13 +32,13 @@ import { GAME_VERSION } from '../version';
  *    v6：M08-C 地圖設定版本與最大範圍、已擁有地塊、土地購買紀錄；財務新增土地購買支出；報表加上土地購買支出。
  *    v7：M09-B 報表遊客類型統計。v8：M09-C 報表群組統計。
  *    v9：M10 遊樂設施的雲霄飛車資料（藍圖 id 與是否已通過測試；其他設施為 null）。不保存軌道網格、列車位置或測試數據（由藍圖重新計算）。
- *    v10：M11 園區模擬容量（舊存檔維持 50）。不保存網格、熱度圖或其他可推導資料。
+ *    v10：M11 園區模擬容量（舊存檔維持 50）；地圖設定版本 2（最大 96×96，原地塊編號與座標不變）。不保存網格、熱度圖或其他可推導資料。
  */
 export const SAVE_FORMAT = 'tiny-park-tycoon-save';
 export const SAVE_VERSION = 10;
 
 /** M08-C：地圖設定版本（最大範圍／地塊大小改變時遞增） */
-export const LAND_MAP_VERSION = 1;
+export const LAND_MAP_VERSION = LAND_RULES.mapVersion;
 /** 匯入檔案大小上限（位元組） */
 export const MAX_SAVE_BYTES = 2 * 1024 * 1024;
 
@@ -242,7 +242,8 @@ export const MIGRATIONS: Readonly<Record<number, Migration>> = {
   7: migrateV7toV8,
   // v8（M09-C／v0.4.0）→ v9（M10）：舊版沒有雲霄飛車，每座遊樂設施補上 coaster＝null。其餘資料完全保留
   8: migrateV8toV9,
-  // v9（M10／v0.5.0）→ v10（M11）：園區模擬容量維持舊版的 50 人（不自動提高，介面提示可調整）。其餘資料完全保留
+  // v9（M10／v0.5.0）→ v10（M11）：園區模擬容量維持舊版的 50 人（不自動提高，介面提示可調整）；
+  // 地圖設定 1 → 2（最大範圍 64×64 → 96×96，原有 16 個地塊編號、地格座標、購買紀錄不變）。其餘資料完全保留
   9: migrateV9toV10,
 };
 
@@ -250,6 +251,7 @@ function migrateV9toV10(raw: Record<string, unknown>): Record<string, unknown> {
   if (!isObj(raw.park)) return raw;
   const park: Record<string, unknown> = { ...raw.park };
   if (isObj(park.ops)) park.ops = { capacity: CAPACITY_RULES.legacy, ...park.ops };
+  if (isObj(park.land)) park.land = migrateLandV1toV2(park.land);
   return { ...raw, park };
 }
 
@@ -287,25 +289,37 @@ function migrateV6toV7(raw: Record<string, unknown>): Record<string, unknown> {
   return { ...raw, park };
 }
 
-/** v5 以前的存檔只有原有 32×32 土地：擁有初始地塊 */
+/** 只擁有初始地塊（原有 32×32）的土地資料：新遊戲與 v5 以前的存檔（遷移時以當時的 M08-C 地圖規則） */
 export function legacyLand(rules: LandRules = LAND_RULES): LandSave {
+  const l = new LandOwnership(null, rules);
   return {
-    mapVersion: LAND_MAP_VERSION,
+    mapVersion: rules.mapVersion,
     x0: rules.x0,
     z0: rules.z0,
     width: rules.cols * rules.chunkSize,
     depth: rules.rows * rules.chunkSize,
     chunkSize: rules.chunkSize,
-    owned: rules.initial.map(([cx, cz]) => cz * rules.cols + cx).sort((a, b) => a - b),
+    owned: l.ownedIds(),
     purchases: [],
   };
+}
+
+/**
+ * M11：地圖設定版本 1（64×64）→ 2（96×96）。原 16 個地塊的編號、所有地格座標與購買紀錄完全不變，
+ * 只改寫最大範圍；建築、道路、垃圾都在原有土地上，位置不需搬移。
+ */
+function migrateLandV1toV2(land: Record<string, unknown>): Record<string, unknown> {
+  const v1 = LAND_RULES_M08C;
+  if (land.mapVersion !== 1 || land.x0 !== v1.x0 || land.z0 !== v1.z0 || land.width !== v1.cols * v1.chunkSize || land.depth !== v1.rows * v1.chunkSize) return land;
+  const r = LAND_RULES;
+  return { ...land, mapVersion: r.mapVersion, x0: r.x0, z0: r.z0, width: r.cols * r.chunkSize, depth: r.rows * r.chunkSize };
 }
 
 function migrateV5toV6(raw: Record<string, unknown>): Record<string, unknown> {
   if (!isObj(raw.park)) return raw;
   const park: Record<string, unknown> = { ...raw.park };
   // 舊土地必須是原有的 32×32；其他大小保留原值，由驗證拒絕
-  if (isObj(park.land) && park.land.width === 32 && park.land.depth === 32 && park.land.owned === undefined) park.land = legacyLand();
+  if (isObj(park.land) && park.land.width === 32 && park.land.depth === 32 && park.land.owned === undefined) park.land = legacyLand(LAND_RULES_M08C);
   const addKinds = (t: unknown) => (isObj(t) ? { ...t, land: t.land ?? 0 } : t);
   if (isObj(park.finance)) {
     const f = park.finance;
@@ -611,7 +625,7 @@ function validatePark(v: V, raw: unknown, env: SaveEnv): ParkSave {
   const lo0 = lv.obj(p.land);
   const rules = env.landRules ?? LAND_RULES;
   const mapVersion = lv.at('mapVersion').num(lo0.mapVersion, { int: true, min: 1 });
-  if (mapVersion !== LAND_MAP_VERSION) lv.at('mapVersion').fail(`不支援的地圖設定版本 ${mapVersion}`);
+  if (mapVersion !== rules.mapVersion) lv.at('mapVersion').fail(`不支援的地圖設定版本 ${mapVersion}`);
   const lx0 = lv.at('x0').num(lo0.x0, { int: true });
   const lz0 = lv.at('z0').num(lo0.z0, { int: true });
   const width = lv.at('width').num(lo0.width, { int: true });

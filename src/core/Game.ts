@@ -919,7 +919,7 @@ export class Game implements SaveHost {
         const levelShort = info.minLevel !== null && info.level < info.minLevel;
         st = info.reason && (levelShort || info.money < info.price) ? 'blocked' : 'buyable';
         detail = `${fmtMoney(info.price)} · Lv.${info.minLevel}${levelShort ? ' 未達' : info.money < info.price ? ' 資金不足' : ''}`;
-      } else if (land.nextTier() === null) detail = '已達上限';
+      } else if (land.tierFor(i) === null) detail = '已達上限';
       states.push(st);
       labels.push({ status: st, title: land.label(i), detail, selected: i === this.landSel });
     }

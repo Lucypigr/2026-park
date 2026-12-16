@@ -789,8 +789,16 @@ export class ParkOps {
       totalChunks: l.count,
       purchased: l.purchased,
       purchasable: l.purchasable,
+      remaining: l.remaining,
       nextPrice: next?.price ?? null,
       nextLevel: next?.minLevel ?? null,
+      zones: (l.rules.zones ?? []).map((z) => ({
+        name: z.name,
+        minLevel: z.minLevel,
+        price: z.price,
+        total: z.cells.length,
+        owned: z.cells.filter(([cx, cz]) => l.isOwnedAt(cx, cz)).length,
+      })),
       level: this.reputation.maxLevel,
       spent: l.spent,
       phaseOk: this.phase === 'preparing' || this.phase === 'settlement',
@@ -804,7 +812,7 @@ export class ParkOps {
     const r = l.rect(id);
     const area = l.rules.chunkSize ** 2;
     const status = l.status(id);
-    const next = l.nextTier();
+    const next = l.tierFor(id);
     const price = status === 'owned' || !next ? 0 : next.price;
     const minLevel = status === 'owned' || !next ? null : next.minLevel;
     const level = this.reputation.maxLevel;
@@ -816,6 +824,7 @@ export class ParkOps {
       id,
       label: l.label(id),
       direction: l.direction(id),
+      zone: l.zoneName(id),
       status,
       x0: r.x0,
       z0: r.z0,
@@ -1393,9 +1402,13 @@ export interface LandSummary {
   /** 已額外購買／可額外購買的地塊數 */
   readonly purchased: number;
   readonly purchasable: number;
-  /** 下一塊的價格與需要等級（已買完為 null） */
+  /** M11：尚未擁有的地塊數 */
+  readonly remaining: number;
+  /** 依購買順序級距的下一塊價格與需要等級（原 64×64 範圍已買完為 null） */
   readonly nextPrice: number | null;
   readonly nextLevel: number | null;
+  /** M11：位置固定級距的外圍地塊（等級、每塊價格、已擁有／總數） */
+  readonly zones: readonly { name: string; minLevel: number; price: number; total: number; owned: number }[];
   /** 歷史最高解鎖等級 */
   readonly level: number;
   /** 累計土地購買支出 */
@@ -1409,6 +1422,8 @@ export interface LandChunkInfo {
   readonly id: number;
   readonly label: string;
   readonly direction: string;
+  /** M11：外圍地塊的位置級距名稱（原 64×64 範圍為 null） */
+  readonly zone: string | null;
   readonly status: ChunkStatus;
   /** 地格範圍（含端點） */
   readonly x0: number;

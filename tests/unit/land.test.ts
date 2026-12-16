@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createInitialPark } from '../../src/map/parkLayout.ts';
-import { LAND_RULES, LandOwnership } from '../../src/map/land.ts';
+import { LAND_RULES, LAND_RULES_M08C, LandOwnership, type LandRules } from '../../src/map/land.ts';
 import { GridMap } from '../../src/map/GridMap.ts';
 import { GameState } from '../../src/state/GameState.ts';
 import { getFacility } from '../../src/build/catalog.ts';
@@ -33,10 +33,12 @@ interface Opts {
   level?: number;
   janitors?: number;
   mechanics?: number;
+  /** M11：本檔驗證 M08-C 規則（64×64），預設 LAND_RULES_M08C；96×96 的規則見 land96.test.ts */
+  rules?: LandRules;
 }
 
 function world(o: Opts = {}) {
-  const layout = createInitialPark();
+  const layout = createInitialPark(o.rules ?? LAND_RULES_M08C);
   const state = new GameState();
   const clock = new GameClock();
   const finance = new Finance(state, clock);
@@ -70,7 +72,7 @@ function world(o: Opts = {}) {
   for (let i = 0; i < (o.janitors ?? 0); i++) assert.ok(guests.staff.hire('janitor').ok);
   for (let i = 0; i < (o.mechanics ?? 0); i++) assert.ok(guests.staff.hire('mechanic').ok);
   setLevel(ops, o.level ?? 1);
-  const env = { map: layout.map, entrance: layout.entrance };
+  const env = { map: layout.map, entrance: layout.entrance, landRules: layout.land.rules };
   const land = layout.land;
   return { layout, env, state, clock, finance, buildings, network, guests, ops, ids, put, road, land, map: layout.map };
 }
@@ -492,9 +494,11 @@ test('舊存檔遷移到 v6（v0.1.0 ×2、M07-A、v0.2.0、M08-A、M08-B 真實
     const raw = readFileSync(new URL(`../fixtures/${f}`, import.meta.url), 'utf8');
     const old = JSON.parse(raw);
     assert.equal(old.version, ver, f);
-    const w = world();
+    // 讀檔一律遷移到目前版本（M11：地圖設定 2，96×96；原 4 個初始地塊編號不變）
+    const w = world({ rules: LAND_RULES });
     const p = parseSave(raw, w.env).park;
-    assert.deepEqual(p.land, legacyLand(), f);
+    assert.deepEqual(p.land, legacyLand(LAND_RULES), f);
+    assert.deepEqual(p.land.owned, [9, 10, 13, 14], f);
     assert.equal(p.money, old.park.money, f);
     assert.deepEqual(p.placements, old.park.placements, f);
     assert.equal(p.finance.lifetime.land, 0);
@@ -548,7 +552,7 @@ test('M08-B 升級／外觀與 M08-A 聲望在擴建與讀檔後保留', () => {
 
 test('圍籬外框：矩形 4 段、L 形 6 段（含凹角）、不規則形狀、全部 16 塊回到 4 段；內部地塊之間沒有圍籬', () => {
   const map = new GridMap(64, 64, 1, { x0: -16, z0: -32, originX: -16, originZ: -16 });
-  const land = new LandOwnership(map, LAND_RULES);
+  const land = new LandOwnership(map, LAND_RULES_M08C);
   const seg = () => landOutline(land, map.originX, map.originZ);
   let s = seg();
   assert.equal(s.length, 4);

@@ -98,12 +98,17 @@ export function createSceneryLayout(mapRect: WorldRect, initial: WorldRect, seed
     }
   };
   // 最大地圖外的外圍樹林（較密）與未購買土地上的零星樹叢（購買後移除）
-  addTrees(150, false);
-  addTrees(120, true);
+  // 數量依面積調整（M08-C 64×64 為外圍 150／內部 120；M11 96×96 維持相同密度）
+  const mapArea = (mapRect.x1 - mapRect.x0) * (mapRect.z1 - mapRect.z0);
+  const initArea = (initial.x1 - initial.x0) * (initial.z1 - initial.z0);
+  const perim = (mapRect.x1 - mapRect.x0 + mapRect.z1 - mapRect.z0) * 2;
+  addTrees(Math.round((150 * perim) / 256), false);
+  addTrees(Math.round((120 * (mapArea - initArea)) / 3072), true);
 
   const bushes: BushPlacement[] = [];
   // 道路南側綠帶灌木
-  for (let i = 0; i < 40; i++) {
+  const nBush = Math.round((40 * (diorama.x1 - diorama.x0)) / 80);
+  for (let i = 0; i < nBush; i++) {
     const x = diorama.x0 + edge + rnd() * (diorama.x1 - diorama.x0 - edge * 2);
     const z = road.z1 + 0.6 + rnd() * (diorama.z1 - road.z1 - 1.1);
     bushes.push({ x, z, scale: 0.3 + rnd() * 0.3, rot: rnd() * 6.28, tint: 0.8 + rnd() * 0.25 });
