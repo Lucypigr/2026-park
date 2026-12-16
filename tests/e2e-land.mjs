@@ -80,7 +80,7 @@ if (only('desktop')) {
   check(`[${L}] 建造測試園區`, built.ok);
   await sleep(800);
   let s = await land(page);
-  check(`[${L}] 初始：擁有 4 塊（32×32＝1,024 格）、最大 4,096 格、可購買 12 塊、外框 4 段`, s.owned.join() === '9,10,13,14' && s.summary.ownedArea === 1024 && s.summary.maxArea === 4096 && s.summary.purchasable === 12 && s.view.fenceSegments === 4, JSON.stringify(s.summary));
+  check(`[${L}] 初始：擁有 4 塊（32×32＝1,024 格）、最大 9,216 格（M11 96×96）、可購買 32 塊、外框 4 段`, s.owned.join() === '9,10,13,14' && s.summary.ownedArea === 1024 && s.summary.maxArea === 9216 && s.summary.purchasable === 32 && s.view.fenceSegments === 4, JSON.stringify(s.summary));
   check(`[${L}] 初始鏡頭範圍限制在擁有土地附近（±20）`, s.view.bounds.panMinX >= -21 && s.view.bounds.panMaxX <= 21, JSON.stringify(s.view.bounds));
   await page.screenshot({ path: join(SHOTS, 'land-01-initial.png') });
 
@@ -117,9 +117,9 @@ if (only('desktop')) {
   check(`[${L}] 土地按鈕 aria-pressed=true`, (await page.getAttribute('[data-action="open-land"]', 'aria-pressed')) === 'true');
   check(`[${L}] 土地模式鏡頭顯示整張最大地圖`, s.view.bounds.panMinX <= -32 && s.view.bounds.panMaxX >= 32 && s.view.bounds.panMinZ <= -48, JSON.stringify(s.view.bounds));
   let t = await panelText(page);
-  check(`[${L}] 面板：擁有／最大面積、已購買塊數、下一塊費用與等級`, t.includes('1,024') && t.includes('4,096') && t.includes('0 / 12') && t.includes('$8,000') && t.includes('Lv.2'), t.slice(0, 200));
+  check(`[${L}] 面板：擁有／最大面積、已購買塊數、下一塊費用與等級`, t.includes('1,024') && t.includes('9,216') && t.includes('0 / 32') && t.includes('$8,000') && t.includes('Lv.2'), t.slice(0, 200));
   const labels = await page.locator('.land-labels .land-label').count();
-  check(`[${L}] 地圖上顯示 16 個地塊標籤（費用與條件）`, labels === 16, String(labels));
+  check(`[${L}] 地圖上顯示 36 個地塊標籤（費用與條件，M11 96×96）`, labels === 36, String(labels));
   await page.screenshot({ path: join(SHOTS, 'land-02-mode.png') });
 
   // —— 等級不足 ——
@@ -262,15 +262,15 @@ if (only('desktop')) {
   await page.waitForFunction(() => window.__TPT__.land.view().fenceSegments === 4, null, { timeout: 5000 }).catch(() => {});
   s = await land(page);
   check(`[${L}] 依級距購買：第 6–8 塊 $12,000、第 9–12 塊 $18,000`, all.map((r) => r.cost).join() === '12000,12000,12000,18000,18000,18000,18000', JSON.stringify(all));
-  check(`[${L}] 全部擴建：64×64＝4,096 格、外框 4 段、累計土地支出 $152,000`, s.summary.ownedArea === 4096 && s.summary.purchased === 12 && s.view.fenceSegments === 4 && s.summary.spent === 152000 && s.summary.nextPrice === null, JSON.stringify(s.summary));
-  const over = await G(page, () => [window.__TPT__.land.buy(0), window.__TPT__.land.buy(16)]);
-  check(`[${L}] 已達最大地圖：拒絕再購買與超出範圍`, !over[0].ok && !over[1].ok, JSON.stringify(over));
+  check(`[${L}] 原 64×64 全部擴建：4,096 格、外框 4 段、累計土地支出 $152,000；下一塊為外圍 $25,000（Lv.4）`, s.summary.ownedArea === 4096 && s.summary.purchased === 12 && s.view.fenceSegments === 4 && s.summary.spent === 152000 && s.summary.nextPrice === 25000, JSON.stringify(s.summary));
+  const over = await G(page, () => [window.__TPT__.land.buy(0), window.__TPT__.land.buy(36), window.__TPT__.land.buy(16)]);
+  check(`[${L}] 拒絕：已擁有、超出範圍、不相鄰／等級不足的外圍地塊`, !over[0].ok && !over[1].ok && !over[2].ok, JSON.stringify(over));
   await sleep(800);
   await page.screenshot({ path: join(SHOTS, 'land-05-full.png') });
   await page.click('[data-action="open-land"]');
   await sleep(1200);
   t = await panelText(page);
-  check(`[${L}] 面板：已達最大地圖範圍`, t.includes('已達最大地圖範圍') && t.includes('12 / 12'), t.slice(0, 200));
+  check(`[${L}] 面板：原 64×64 已買滿，顯示外圍地塊費用 $25,000 與 12 / 32`, t.includes('12 / 32') && t.includes('$25,000'), t.slice(0, 200));
   await page.screenshot({ path: join(SHOTS, 'land-05-full-mode.png') });
   await layoutCheck(page, `${L} 土地模式`);
   await page.keyboard.press('Escape');
@@ -294,7 +294,7 @@ if (only('desktop')) {
   await sleep(500);
   const saved = await G(page, () => window.__TPT__.save.read('main'));
   const sl = saved?.file?.park?.land;
-  check(`[${L}] 自動存檔 v9（M10）：地圖版本、16 塊擁有、12 筆購買`, saved?.file?.version === 9 && sl?.mapVersion === 1 && sl.owned.length === 16 && sl.purchases.length === 12, JSON.stringify(sl).slice(0, 200));
+  check(`[${L}] 自動存檔 v10（M11）：地圖版本、16 塊擁有、12 筆購買`, saved?.file?.version === 10 && sl?.mapVersion === 2 && sl.owned.length === 16 && sl.purchases.length === 12, JSON.stringify(sl).slice(0, 200));
   const before = { money: await money(page), n: await facilityCount(page), land: (await land(page)).purchases };
   await page.reload();
   await page.waitForFunction(() => window.__TPT__?.ready === true);
@@ -349,7 +349,7 @@ for (const [tag, fixture] of [
     check(`[${L}] 聲望與歷史最高等級保留`, Math.abs(rep.value - old.park.ops.reputation.value) < 1e-9 && rep.maxLevel === old.park.ops.reputation.maxLevel);
   }
   const saved = await G(page, () => window.__TPT__.save.read('main'));
-  check(`[${L}] 匯入後主存檔為 v9（M10）`, saved.file.version === 9 && saved.file.park.land.owned.length === 4);
+  check(`[${L}] 匯入後主存檔為 v10（M11）`, saved.file.version === 10 && saved.file.park.land.owned.length === 4);
   await G(page, () => window.__TPT__.ops.setReputation(window.__TPT__.ops.reputation().value, 2));
   const b = await G(page, () => window.__TPT__.land.buy(5));
   check(`[${L}] 遷移後可購買土地`, b.ok && b.cost === 8000, JSON.stringify(b));

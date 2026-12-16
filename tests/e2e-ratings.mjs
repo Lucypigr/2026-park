@@ -3,7 +3,7 @@
  *
  * 桌面：建造選單選擇三種遊樂設施 → 建造預覽顯示樂趣度／刺激度／暈眩度（數值、量條、程度、說明）；
  *   已建設施面板「體驗」分頁與建造選單數值一致；三項評分色系不同；新建、移動、升級、更換外觀後評分不變；
- *   營運一天（收費＝人次×票價、運轉時間仍依升級）；存檔不新增評分欄位（M10 起為 v9，仍不含評分）→ 重新整理 → 繼續遊戲評分一致。
+ *   營運一天（收費＝人次×票價、運轉時間仍依升級）；存檔不新增評分欄位（M11 起為 v10，仍不含評分）→ 重新整理 → 繼續遊戲評分一致。
  * 舊存檔：匯入 M08-B（v5）真實存檔 → 評分正確、升級／外觀保留。
  * 手機（觸控模擬，直向＋橫向）：建造預覽與「體驗」分頁排版、無裁切／重疊。
  *
@@ -258,7 +258,7 @@ if (only('desktop')) {
   const file = JSON.parse(raw);
   // M09-B：存檔 v7 的拒絕原因新增 intensity（刺激度不合的人數），不是設施評分；設施資料仍不得含評分欄位
   const rideKeys = JSON.stringify([file.park.rides, file.park.placements]);
-  check(`[${L}] 存檔為 v9（M10），沒有評分欄位（由設施類型推導）`, cp?.ok && file.version === 9 && !/"excitement"|"ratings"/.test(raw) && !/excitement|intensity|nausea|ratings/.test(rideKeys), JSON.stringify({ cp, v: file.version }));
+  check(`[${L}] 存檔為 v10（M11），沒有評分欄位（由設施類型推導）`, cp?.ok && file.version === 10 && !/"excitement"|"ratings"/.test(raw) && !/excitement|intensity|nausea|ratings/.test(rideKeys), JSON.stringify({ cp, v: file.version }));
   const snap = await G(page, () => ({ rides: window.__TPT__.rides.list().map((r) => [r.id, r.ratings, r.upgrades, r.skin, r.durability, r.price]), owned: window.__TPT__.land.owned(), rep: window.__TPT__.ops.reputation().maxLevel, money: window.__TPT__.game.state.money }));
   await page.reload();
   await page.waitForFunction(() => window.__TPT__?.ready === true, null, { timeout: 30000 });

@@ -4021,7 +4021,7 @@ body {
   .heat-card {
     left: calc(var(--gap) + var(--safe-l));
     right: calc(var(--gap) + var(--safe-r));
-    top: calc(var(--safe-t) + 92px);
+    top: calc(var(--safe-t) + 112px);
     width: auto;
   }
   .heat-mode {
@@ -4087,4 +4087,42 @@ body {
 .ctx-detail.meters .d-meter .d-v {
   white-space: normal;
   text-align: right;
+}
+/* M11：手機上設施營運資訊較多，資訊格限制高度並可捲動，避免面板超出畫面或蓋住狀態列 */
+@media (max-width: 640px) {
+  .context-bar[data-mode='ride'] .ctx-detail.meters {
+    max-height: 26vh;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+}
+@media (max-height: 500px) and (orientation: landscape) {
+  .context-bar[data-mode='ride'] .ctx-detail {
+    max-height: 60px;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+  .dispatch {
+    display: flex;
+    flex-wrap: nowrap;
+    gap: 2px 12px;
+    margin-top: 3px;
+  }
+  .dispatch-row {
+    flex-wrap: nowrap;
+  }
+  .dispatch-k {
+    min-width: 0;
+  }
+  .dispatch-seg .cap-opt {
+    min-height: 28px;
+    padding: 0 6px;
+  }
+  .dispatch-hint {
+    display: none;
+  }
+}
+/* 出發條件區塊跨越分頁內容的所有欄（手機橫向分頁為三欄） */
+.ctx-pane > .dispatch {
+  grid-column: 1 / -1;
 }
