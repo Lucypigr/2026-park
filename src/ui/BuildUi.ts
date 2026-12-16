@@ -162,6 +162,22 @@ export interface ServiceUiSource {
   setPrice(id: number, price: number): number | null;
 }
 
+/** M11：專用排隊道路狀態與容量組成 */
+export interface QueuePathInfo {
+  /** 有效路線格數／隸屬此設施的格數 */
+  readonly tiles: number;
+  readonly owned: number;
+  readonly ok: boolean;
+  readonly reason: string | null;
+  /** 容量＝min(格數 × 每格人數, 設施專用排隊上限, 園區模擬容量) */
+  readonly capacity: number;
+  readonly byLength: number;
+  readonly perTile: number;
+  readonly rideMax: number;
+  readonly parkMax: number;
+  readonly limit: 'length' | 'ride' | 'park';
+}
+
 /** 選取遊樂設施時顯示的營運資料 */
 export interface RideInfo {
   readonly open: boolean;
@@ -178,6 +194,8 @@ export interface RideInfo {
   readonly today: { riders: number; runs: number; revenue: number; cost: number; net: number; load: number | null };
   readonly queue: number;
   readonly queueMax: number;
+  /** M11：專用排隊道路（null＝簡易排隊：排隊線在設施占地內） */
+  readonly queuePath: QueuePathInfo | null;
   readonly riders: number;
   readonly capacity: number;
   /** 本輪剩餘秒數（未運轉時 null） */
@@ -515,13 +533,13 @@ export class BuildUi {
         const b = el(
           'button',
           `tray-item${def.cost > money ? ' unaffordable' : ''}`,
-          `<span class="item-name">${def.name}</span><span class="item-meta"><span class="item-price">${fmtMoney(def.cost)}${def.isPath ? '／格' : ''}</span><span class="item-size">${def.size.w}×${def.size.d}</span></span>`,
+          `<span class="item-name">${def.name}</span><span class="item-meta"><span class="item-price">${fmtMoney(def.cost)}${def.isPath || def.queue ? '／格' : ''}</span><span class="item-size">${def.size.w}×${def.size.d}</span></span>`,
         ) as HTMLButtonElement;
         b.type = 'button';
         b.dataset.facility = def.id;
         b.setAttribute('role', 'option');
         b.setAttribute('aria-selected', String(activeId === def.id));
-        b.setAttribute('aria-label', `${def.name}，${fmtMoney(def.cost)}${def.isPath ? '每格' : ''}，占地 ${def.size.w}×${def.size.d}`);
+        b.setAttribute('aria-label', `${def.name}，${fmtMoney(def.cost)}${def.isPath || def.queue ? '每格' : ''}，占地 ${def.size.w}×${def.size.d}`);
         b.addEventListener('click', () => {
           this.ctl.selectFacility(def.id);
           if (isCompact()) this.closeTray();
@@ -797,10 +815,14 @@ export class BuildUi {
         const parts = [`新增 ${pv.plan.newCount} 格・${fmtMoney(pv.plan.cost)}`];
         if (blocked) parts.push(`${blocked} 格無法鋪設`);
         if (!pv.plan.affordable) this.status(`✗ 資金不足（需要 ${fmtMoney(pv.plan.cost)}）`, 'error');
-        else if (pv.plan.newCount === 0) this.status(blocked ? '✗ 此處無法鋪設道路' : '此處已有道路', blocked ? 'error' : 'info');
+        else if (pv.plan.newCount === 0) this.status(blocked ? `✗ ${pv.plan.reason ?? (t.def.queue ? '此處無法鋪設排隊道路' : '此處無法鋪設道路')}` : t.def.queue ? '此處已有排隊道路' : '此處已有道路', blocked ? 'error' : 'info');
         else this.status(`✓ ${parts.join('，')}${coarse ? '' : '・按住左鍵拖曳可連續鋪設'}`, blocked ? 'warn' : 'ok');
       } else {
-        this.status(coarse ? '點選起點，再點選終點後按「確認」' : '按住左鍵拖曳連續鋪設（Esc 取消）');
+        this.status(
+          t.def.queue
+            ? `從遊樂設施入口外側開始${coarse ? '點選起點與終點' : '拖曳'}鋪設；尾端需接公共道路。每格可排 2 人，不能分岔或循環`
+            : coarse ? '點選起點，再點選終點後按「確認」' : '按住左鍵拖曳連續鋪設（Esc 取消）',
+        );
       }
       const loose = this.network.disconnectedRoadCount;
       if (loose && pv?.kind !== 'path') this.status(`⚠ ${loose} 格道路尚未連通園區入口`, 'warn');
@@ -1095,6 +1117,7 @@ export class BuildUi {
       ['耐久度', `${d}%・${r.condition}`, durTone, r.durability],
       ['維修', svcText, r.service ? 'ok' : r.broken ? 'warn' : undefined],
       ['排隊', `${r.queue}／${r.queueMax}`, r.queue >= r.queueMax ? 'warn' : undefined],
+      ...queueRows(r.queuePath),
       ['搭乘', `${r.riders}／${r.capacity} 人`],
       ['剩餘', r.remaining === null ? '—' : `${Math.ceil(r.remaining)} 秒`],
       ['運轉', faster ? `${num(r.duration)} 秒（原 ${num(r.baseDuration)}）` : `${num(r.duration)} 秒／輪`, faster ? 'ok' : undefined],
@@ -1122,6 +1145,8 @@ export class BuildUi {
     else if (r.lock) this.status('⚠ 設施內有遊客，暫不可移動或拆除（請先停止營運，等待遊客離開）', 'warn');
     else if (cs && cs.testState === 'failed') this.status(`✗ 測試未通過：${cs.issues[0] ?? '未知原因'}`, 'error');
     else if (cs && cs.testState === 'untested') this.status('⚠ 尚未通過測試：按「測試運轉」讓空車跑一圈，通過後才接待遊客', 'warn');
+    else if (r.queuePath && !r.queuePath.ok) this.status(`⚠ 專用排隊道路無法使用：${r.queuePath.reason}。已停止接收新遊客（不會自動改回簡易排隊）`, 'warn');
+    else if (r.queuePath && !r.connected) this.status('⚠ 出口未連接道路：乘客無法離開，請在灰色箭頭處鋪設道路並連通園區入口', 'warn');
     else if (!r.connected) this.status('⚠ 未連接道路：遊客無法前往，請在藍色箭頭處鋪設道路並連通園區入口', 'warn');
     else if (r.conditionKey === 'need')
       this.status(`⚠ 需要保養：耐久度 ${d}%，每輪 −${r.wear}%，降到 ${r.brokenAt}% 以下會故障${r.mechanics ? '' : '（需要聘僱維修技師）'}`, 'warn');
@@ -1149,6 +1174,12 @@ export class BuildUi {
         : { id: 'ride-open', label: '開放營運', aria: '開放營運此設施', tone: 'primary', run: () => this.rideSrc?.setOpen(p.id, true) },
       ...maint,
       ...this.coasterActions(p, cs),
+      {
+        id: 'ride-queue',
+        label: r.queuePath ? '延伸排隊道路' : '建造排隊道路',
+        aria: r.queuePath ? '延伸此設施的專用排隊道路' : '為此設施建造專用排隊道路（從入口外側開始）',
+        run: () => this.ctl.buildQueueFor(p.id),
+      },
       { id: 'move', label: '移動', aria: r.lock ? `移動設施（${r.lock}）` : '移動設施', run: () => this.ctl.startMove() },
       { id: 'demolish', label: `拆除 +${fmtMoney(refund)}`, aria: r.lock ? `拆除（${r.lock}）` : '拆除', tone: 'danger', run: () => this.ctl.requestDemolish() },
       { id: 'close', label: '關閉', aria: '關閉設施資訊', run: () => this.ctl.cancel() },
@@ -1506,6 +1537,12 @@ export class BuildUi {
     if (p.def.isPath) {
       const ok = this.network.isConnected(p.x, p.z);
       this.status(ok ? '✓ 已連通園區入口' : '⚠ 尚未連通園區入口', ok ? 'ok' : 'warn');
+    } else if (p.def.queue) {
+      const owner = p.link !== undefined ? this.buildings.get(p.link) : undefined;
+      const qi = owner ? this.rideSrc?.info(owner.id)?.queuePath : null;
+      if (!owner) this.status('⚠ 排隊道路沒有所屬設施', 'warn');
+      else if (qi && !qi.ok) this.status(`⚠ 「${owner.def.name}」的排隊道路無法使用：${qi.reason}`, 'warn');
+      else this.status(`✓ 「${owner.def.name}」專用排隊道路${qi ? `：${qi.tiles} 格、可排 ${qi.capacity} 人` : ''}（遊客與員工不會穿越）`, 'ok');
     } else if (!needsPathAccess(p.def)) {
       this.status('景觀裝飾不需要連接道路', 'info');
     } else {
@@ -1513,9 +1550,20 @@ export class BuildUi {
       this.status(ok ? '✓ 已連接道路' : '⚠ 未連接道路：請在藍色箭頭處鋪設道路並連通園區入口', ok ? 'ok' : 'warn');
     }
     this.setActions([
-      ...(p.def.isPath ? [] : [{ id: 'move', label: '移動', aria: '移動設施', run: () => this.ctl.startMove() } as Action]),
+      ...(p.def.isPath || p.def.queue ? [] : [{ id: 'move', label: '移動', aria: '移動設施', run: () => this.ctl.startMove() } as Action]),
       { id: 'demolish', label: `拆除 +${fmtMoney(refund)}`, aria: '拆除', tone: 'danger', run: () => this.ctl.requestDemolish() },
       { id: 'close', label: '關閉', aria: '關閉設施資訊', run: () => this.ctl.cancel() },
     ]);
   }
+}
+
+/** M11：設施面板的排隊模式與容量組成 */
+function queueRows(q: QueuePathInfo | null): [string, string, string?][] {
+  if (!q) return [['排隊模式', '簡易排隊（設施內）']];
+  const limit = q.limit === 'length' ? '依長度' : q.limit === 'ride' ? '設施上限' : '園區容量';
+  return [
+    ['排隊模式', q.ok ? `專用排隊道路 ${q.tiles} 格` : `專用排隊道路（無法使用）`, q.ok ? 'ok' : 'warn'],
+    ['排隊容量', `${q.capacity} 人（${limit}）`],
+    ['容量組成', `${q.tiles} 格 × ${q.perTile}＝${q.byLength}・設施上限 ${q.rideMax}・園區 ${q.parkMax}`],
+  ];
 }

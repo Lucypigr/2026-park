@@ -401,7 +401,7 @@ export class StaffSystem {
       if (pr === null) continue;
       const tile = this.rideTile(r.placement);
       if (tile < 0) continue;
-      const a = accessTiles(r.placement.def, r.placement.x, r.placement.z, r.placement.rot).find((t) => t.kind === 'entrance');
+      const a = this.rideAccess(r.placement);
       out.push({ kind: 'ride', targetId: r.id, tile, priority: pr, key: `ride:${r.id}`, face: ((a?.dir ?? 0) + 2) % 4, rank: Math.round(r.durability) });
     }
     return out;
@@ -409,8 +409,16 @@ export class StaffSystem {
 
   /** 遊樂設施入口外的道路格索引（不在地圖內為 -1） */
   private rideTile(p: Placement): number {
-    const a = accessTiles(p.def, p.x, p.z, p.rot).find((t) => t.kind === 'entrance');
+    const a = this.rideAccess(p);
     return a ? this.roadIndex(a.tile.x, a.tile.z) : -1;
+  }
+
+  /** 技師工作位置：設施入口外的道路；M11 入口外是專用排隊道路（不是公共道路）時改在出口外 */
+  private rideAccess(p: Placement): ReturnType<typeof accessTiles>[number] | undefined {
+    const all = accessTiles(p.def, p.x, p.z, p.rot);
+    const ent = all.find((t) => t.kind === 'entrance');
+    if (ent && this.buildings.occupantAt(ent.tile.x, ent.tile.z)?.def.queue) return all.find((t) => t.kind === 'exit') ?? ent;
+    return ent;
   }
 
   /** 待處理（尚未完成）的工作數；指定職業時只計該職業的工作 */

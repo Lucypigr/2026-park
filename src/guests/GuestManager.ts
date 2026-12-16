@@ -224,6 +224,9 @@ export class GuestManager {
         brokeDown: (r) => this.emit({ type: 'ride-breakdown', placement: r.placement }),
         serviced: (r, work, cost, staffId) => this.emit({ type: 'ride-service', placement: r.placement, work, cost, staffId }),
         coasterTested: (r, ok) => this.emit({ type: 'coaster-tested', placement: r.placement, ok }),
+        queueTrace: (p) => buildings.queueTraceFor(p.id, (x, z) => pf.isWalkable(x, z)),
+        tileConnected: (x, z) => this.tileReachable(x, z),
+        parkCapacity: () => this.maxGuests,
       },
       buildings.wallet,
       rideRules,
@@ -290,6 +293,11 @@ export class GuestManager {
   lockReason(id: number): string | null {
     const p = this.buildings.get(id);
     if (!p) return null;
+    // M11：被遊客占用（或位於隊伍尾端一側）的排隊格不得拆除
+    if (p.def.queue) {
+      const n = p.link !== undefined ? this.rides.queueTileBusy(p.link, p.x, p.z) : 0;
+      return n > 0 ? `這段排隊道路上仍有 ${n} 位遊客，請先停止設施營運並等待隊伍離開` : null;
+    }
     // M07-B：技師正在保養／維修（含等待乘客下乘）的設施不得移動或拆除
     const ride = this.rides.get(id);
     if (ride?.service) return `${p.def.name}正在${ride.service.work === 'repair' || ride.broken ? '維修' : '保養'}，完成前不能移動或拆除`;
@@ -325,9 +333,14 @@ export class GuestManager {
   /** 設施入口道路是否與園區入口連通 */
   private facilityReachable(p: Placement): boolean {
     const t = this.targetOf(p);
-    if (!t) return false;
+    return !!t && this.tileReachable(t.tile.x, t.tile.z);
+  }
+
+  /** 地格是否為與園區入口連通的道路 */
+  private tileReachable(x: number, z: number): boolean {
+    if (!this.pathfinder.inBounds(x, z)) return false;
     const entry = this.pathfinder.componentOf(this.entrance.x0, this.entrance.z0);
-    return entry !== 0 && this.pathfinder.componentOf(t.tile.x, t.tile.z) === entry;
+    return entry !== 0 && this.pathfinder.componentOf(x, z) === entry;
   }
 
   // —— 查詢 ——
@@ -546,6 +559,11 @@ export class GuestManager {
     this.rides.step(dt);
     this.services.step(dt);
     for (const g of this.guests.values()) {
+      // M11：排隊中出現嚴重不適，或迫切需求持續超過緩衝時間：離開隊伍（未付款、不扣款），改去處理需求
+      if (g.state === 'queuing' && this.mustLeaveQueue(g)) {
+        this.think_(g, 'queue-urgent', g.nausea >= this.nauseaRules.severeAt ? '身體很不舒服，先不排了' : '有急事，先離開隊伍', 'info');
+        this.rides.dequeue(g, 'urgent');
+      }
       this.updateNeeds(g, dt);
       this.updateGuest(g, dt);
     }
@@ -1692,6 +1710,16 @@ export class GuestManager {
     this.decideGroup(grp, ms);
   }
 
+  /** M11：排隊中是否必須離開隊伍（嚴重暈眩，或迫切需求已持續 lowGrace 秒） */
+  private mustLeaveQueue(g: Guest): boolean {
+    if (g.nausea >= this.nauseaRules.severeAt) return true;
+    const m = g.mood;
+    for (const k of NEED_KEYS) {
+      if (g.needs[k] < urgentBelow(this.needs, k) && m.lowSince[k] >= 0 && this.simTime - m.lowSince[k] >= this.needs.lowGrace) return true;
+    }
+    return false;
+  }
+
   /** 是否有迫切需求（只比較數值，不搜尋設施） */
   private hasPressingNeed(g: Guest): boolean {
     if (g.nausea >= this.nauseaRules.severeAt) return true;
@@ -2013,6 +2041,7 @@ export class GuestManager {
     } else if (g.state === 'queuing' && g.queueTime >= nc.queueLongAfter) {
       this.penalize(g, 'queue', nc.queuePenalty, 'queue-long', '排隊時間太久');
     }
+
     // M07：環境清潔（道路上的遊客）：附近垃圾多、垃圾桶已滿時扣分（有冷卻）；乾淨的園區有好心情
     if (g.state === 'walking' || g.state === 'leaving' || g.state === 'choosing' || g.state === 'visiting') {
       const cr = this.cleaning.rules;
@@ -2321,6 +2350,8 @@ export class GuestManager {
 
   /** 設施入口所連接的道路格與入口朝外方向 */
   targetOf(p: Placement): { tile: TileCoord; dir: number } | null {
+    // M11：使用專用排隊道路的設施，遊客前往排隊道路尾端相鄰的公共道路（路線無效＝無法前往）
+    if (p.def.category === 'ride' && this.rides.hasQueuePath(p.id)) return this.rides.queueEntry(p.id);
     const a = accessTiles(p.def, p.x, p.z, p.rot).find((t) => t.kind === 'entrance');
     return a ? { tile: a.tile, dir: a.dir } : null;
   }

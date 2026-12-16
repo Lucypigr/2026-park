@@ -35,6 +35,10 @@ export interface MaterialLibrary {
   flagRed: THREE.MeshStandardMaterial;
   flagCream: THREE.MeshStandardMaterial;
   roadPaint: THREE.MeshStandardMaterial;
+  /** M11 專用排隊道路鋪面（紅褐色、與公共道路區分） */
+  queueGround: THREE.MeshStandardMaterial;
+  /** M11 排隊欄杆（霧面鋼管） */
+  queueRail: THREE.MeshStandardMaterial;
   dispose(): void;
 }
 
@@ -96,6 +100,8 @@ export function createMaterialLibrary(): MaterialLibrary {
     flagRed: std({ color: '#9c3b33', roughness: 0.8, side: THREE.DoubleSide }),
     flagCream: std({ color: '#e8dfc8', roughness: 0.8, side: THREE.DoubleSide }),
     roadPaint: std({ color: '#e9e4d6', roughness: 0.7 }),
+    queueGround: std({ map: asphaltTex, color: '#b9876c', roughness: 0.9 }),
+    queueRail: std({ color: '#9aa0a3', roughness: 0.38, metalness: 0.75 }),
   };
   const textures = [
     lawnTex.map, lawnTex.normalMap, meadowTex.map, meadowTex.normalMap, paveTex.map, paveTex.normalMap,

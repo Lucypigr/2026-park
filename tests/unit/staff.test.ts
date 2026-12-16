@@ -19,6 +19,15 @@ import { applyPark, capturePark } from '../../src/save/parkSave.ts';
 import { parseSave, SAVE_FORMAT, SAVE_VERSION, SaveError, type ParkSave, type SaveFile } from '../../src/save/saveFormat.ts';
 import { SAVE_KEYS, SaveStore, type StorageLike } from '../../src/save/SaveStore.ts';
 
+/** M11：存檔 v10 起建築多了 link（舊存檔遷移後一律 null）；其餘欄位必須與舊存檔完全相同 */
+function noLink<T extends { link?: unknown }>(list: readonly T[]): Omit<T, 'link'>[] {
+  return list.map(({ link, ...rest }) => {
+    assert.equal(link, null);
+    return rest;
+  });
+}
+
+
 /**
  * M07-A：清潔人員、垃圾、垃圾桶、廁所清潔度、員工薪資與存檔 v2。
  * 測試園區（與 services.test 相同的道路與設施，固定種子、固定步長）：
@@ -594,7 +603,7 @@ test('MVP v0.1.0 真實存檔（2 日營運後）：遷移為 v2，保留所有�
   const p = f.park;
   // 舊資料保留
   assert.equal(p.money, old.park.money);
-  assert.deepEqual(p.placements, old.park.placements);
+  assert.deepEqual(noLink(p.placements), old.park.placements);
   assert.equal(p.ops.day, 3);
   assert.equal(p.ops.settledDay, 2);
   assert.equal(p.ops.reports.length, 2);

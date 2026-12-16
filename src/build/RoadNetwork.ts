@@ -123,6 +123,14 @@ export class RoadNetwork {
   /** 設施入口外側的相鄰格是否為連通道路（或入口鋪面） */
   isFacilityConnected(p: Placement): boolean {
     if (!needsPathAccess(p.def)) return true;
+    // M11：使用專用排隊道路的遊樂設施：排隊路線有效且尾端道路連通，出口外側也必須是連通道路（乘客由出口離開）
+    if (p.def.category === 'ride') {
+      const tr = this.buildings.queueTraceFor(p.id, (x, z) => this.isWalkable(x, z));
+      if (tr) {
+        const exit = accessTiles(p.def, p.x, p.z, p.rot).find((a) => a.kind === 'exit');
+        return tr.ok && !!tr.road && this.isConnected(tr.road.x, tr.road.z) && !!exit && this.isConnected(exit.tile.x, exit.tile.z);
+      }
+    }
     return accessTiles(p.def, p.x, p.z, p.rot).some((a) => a.kind === 'entrance' && this.isConnected(a.tile.x, a.tile.z));
   }
 

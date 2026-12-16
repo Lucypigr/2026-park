@@ -47,6 +47,8 @@ test('建造清單：數值與規格一致', () => {
     'wooden-coaster': [26000, 10, 8],
     'steel-coaster': [38000, 12, 10],
     'launch-coaster': [55000, 14, 10],
+    // M11 專用排隊道路（每格）
+    'queue-path': [75, 1, 1],
   };
   assert.equal(FACILITIES.length, Object.keys(expected).length);
   for (const f of FACILITIES) {
@@ -112,13 +114,29 @@ test('建造成功才扣款，費用正確', () => {
   let x = 0;
   let z = 0;
   let rowD = 0;
-  for (const f of FACILITIES) {
+  const rides: number[] = [];
+  // M11：專用排隊道路必須接在遊樂設施入口外側（隊首格），最後再建造
+  for (const f of [...FACILITIES.filter((d) => !d.queue), ...FACILITIES.filter((d) => d.queue)]) {
+    if (f.queue) {
+      const rideId = rides.find((id) => {
+        const t = b.queueHead(id)!;
+        return b.check(f, t.x, t.z, 0, { link: id }).ok;
+      });
+      assert.ok(rideId !== undefined, '有入口外側空著的遊樂設施');
+      const h = b.queueHead(rideId)!;
+      const q = b.place(f, h.x, h.z, 0);
+      assert.ok(q.ok, `${f.id}: ${!q.ok && q.reason}`);
+      money -= f.cost;
+      assert.equal(state.money, money, f.id);
+      continue;
+    }
     if (x + f.size.w > 30) {
       x = 0;
       z += rowD;
       rowD = 0;
     }
     const r = b.place(f, x, z, 0);
+    if (r.ok && f.category === 'ride') rides.push(r.placement.id);
     assert.ok(r.ok, `${f.id}: ${!r.ok && r.reason}`);
     money -= f.cost;
     assert.equal(state.money, money, f.id);

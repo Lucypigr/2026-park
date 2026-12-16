@@ -17,6 +17,15 @@ import { applyPark, capturePark } from '../../src/save/parkSave.ts';
 import { legacyLand, parseSave, SAVE_FORMAT, SAVE_VERSION, SaveError, type ParkSave, type SaveFile } from '../../src/save/saveFormat.ts';
 import { landOutline } from '../../src/world/landOutline.ts';
 
+/** M11：存檔 v10 起建築多了 link（舊存檔遷移後一律 null）；其餘欄位必須與舊存檔完全相同 */
+function noLink<T extends { link?: unknown }>(list: readonly T[]): Omit<T, 'link'>[] {
+  return list.map(({ link, ...rest }) => {
+    assert.equal(link, null);
+    return rest;
+  });
+}
+
+
 /**
  * M08-C：土地購買、園區擴建與動態地圖範圍（固定種子、固定步長）。
  * 初始地塊 9、10、13、14（B2/B3/C2/C3 的 4 塊，地格 0..31）；最大地圖 64×64＝16 塊，地格 x -16..47、z -32..31。
@@ -500,7 +509,7 @@ test('舊存檔遷移到 v6（v0.1.0 ×2、M07-A、v0.2.0、M08-A、M08-B 真實
     assert.deepEqual(p.land, legacyLand(LAND_RULES), f);
     assert.deepEqual(p.land.owned, [9, 10, 13, 14], f);
     assert.equal(p.money, old.park.money, f);
-    assert.deepEqual(p.placements, old.park.placements, f);
+    assert.deepEqual(noLink(p.placements), old.park.placements, f);
     assert.equal(p.finance.lifetime.land, 0);
     assert.equal(p.finance.lifetimeCount.land, 0);
     for (const r of p.ops.reports) {

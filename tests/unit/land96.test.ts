@@ -226,8 +226,12 @@ test('舊存檔遷移到 v10（九個真實存檔，含 v0.5.0）：容量 50、
     assert.equal(v9.park.land.mapVersion, 1, name);
     assert.deepEqual(v10.park.land, { ...v9.park.land, mapVersion: 2, x0: -32, z0: -64, width: 96, depth: 96 }, name);
     assert.deepEqual(v10.park.ops, { ...v9.park.ops, capacity: 50 }, name);
-    const { land: _a, ops: _b, ...rest9 } = v9.park;
-    const { land: _c, ops: _d, ...rest10 } = v10.park;
+    // 建築：只補上 link: null（舊存檔沒有專用排隊道路），座標與其餘欄位不變
+    const pl10 = v10.park.placements as Record<string, unknown>[];
+    assert.ok(pl10.every((p) => p.link === null), name);
+    assert.deepEqual(pl10.map(({ link: _l, ...p }) => p), v9.park.placements, name);
+    const { land: _a, ops: _b, placements: _p9, ...rest9 } = v9.park;
+    const { land: _c, ops: _d, placements: _p10, ...rest10 } = v10.park;
     assert.deepEqual(rest10, rest9, `${name} 其他資料不變`);
     const w = world();
     const park = parseSave(text, w.env).park;

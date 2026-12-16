@@ -29,6 +29,15 @@ import {
 import { applyPark, capturePark } from '../../src/save/parkSave.ts';
 import { migrate, parseSave, SAVE_FORMAT, SAVE_VERSION, SaveError, type ParkSave, type SaveFile } from '../../src/save/saveFormat.ts';
 
+/** M11：存檔 v10 起建築多了 link（舊存檔遷移後一律 null）；其餘欄位必須與舊存檔完全相同 */
+function noLink<T extends { link?: unknown }>(list: readonly T[]): Omit<T, 'link'>[] {
+  return list.map(({ link, ...rest }) => {
+    assert.equal(link, null);
+    return rest;
+  });
+}
+
+
 /**
  * M08-B：設施升級、投資回收與外觀（固定種子、固定步長）。
  * 測試園區與 reputation.test 相同：
@@ -564,7 +573,7 @@ test('舊存檔遷移到 v5（v0.1.0 ×2、M07-A、v0.2.0、M08-A 真實存檔�
     assert.equal(SAVE_VERSION, 10); // M11 起為 v10（園區模擬容量；M10 為 v9）
     const p = file.park;
     assert.equal(p.money, old.park.money, f);
-    assert.deepEqual(p.placements, old.park.placements, f);
+    assert.deepEqual(noLink(p.placements), old.park.placements, f);
     assert.equal(p.ops.day, old.park.ops.day);
     assert.equal(p.ops.reports.length, old.park.ops.reports.length);
     for (const r of p.rides) {

@@ -15,6 +15,15 @@ import { attractionOf, levelFor, nextReputation, PARK_LEVELS, Reputation, REPUTA
 import { applyPark, capturePark } from '../../src/save/parkSave.ts';
 import { migrate, parseSave, SAVE_FORMAT, SAVE_VERSION, SaveError, type ParkSave, type SaveFile } from '../../src/save/saveFormat.ts';
 
+/** M11：存檔 v10 起建築多了 link（舊存檔遷移後一律 null）；其餘欄位必須與舊存檔完全相同 */
+function noLink<T extends { link?: unknown }>(list: readonly T[]): Omit<T, 'link'>[] {
+  return list.map(({ link, ...rest }) => {
+    assert.equal(link, null);
+    return rest;
+  });
+}
+
+
 /**
  * M08-A：園區聲望、園區等級與遊客吸引力（固定種子、固定步長）。
  * 測試園區與 maintenance.test 相同：
@@ -358,7 +367,7 @@ test('舊存檔遷移到 v4（v0.1.0、v0.1.0 瀏覽器、M07-A、v0.2.0 真實�
     const p = file.park;
     // 原有資料完整保留
     assert.equal(p.money, old.park.money, f);
-    assert.deepEqual(p.placements, old.park.placements, f);
+    assert.deepEqual(noLink(p.placements), old.park.placements, f);
     assert.equal(p.ops.day, old.park.ops.day);
     assert.equal(p.ops.settledDay, old.park.ops.settledDay);
     assert.equal(p.ops.ticketPrice, old.park.ops.ticketPrice);

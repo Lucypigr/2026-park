@@ -17,6 +17,15 @@ import { applyPark, capturePark } from '../../src/save/parkSave.ts';
 import { migrate, parseSave, SAVE_FORMAT, SAVE_VERSION, SaveError, type ParkSave, type SaveFile } from '../../src/save/saveFormat.ts';
 import { STAFF_KINDS } from '../../src/staff/staffConfig.ts';
 
+/** M11：存檔 v10 起建築多了 link（舊存檔遷移後一律 null）；其餘欄位必須與舊存檔完全相同 */
+function noLink<T extends { link?: unknown }>(list: readonly T[]): Omit<T, 'link'>[] {
+  return list.map(({ link, ...rest }) => {
+    assert.equal(link, null);
+    return rest;
+  });
+}
+
+
 /**
  * M07-B：設施耐久度、故障、保養與維修技師（固定種子、固定步長）。
  * 測試園區與 staff.test 相同：
@@ -576,7 +585,7 @@ test('M07-A 真實存檔（v2，2 日營運後）：遷移為 v3，耐久度 100
   // 原有資料
   assert.equal(p.money, old.park.money);
   assert.equal(p.ops.day, 3);
-  assert.deepEqual(p.placements, old.park.placements);
+  assert.deepEqual(noLink(p.placements), old.park.placements);
   assert.deepEqual(p.staff, old.park.staff);
   assert.deepEqual(p.bins, old.park.bins);
   assert.deepEqual(p.litter, old.park.litter);
@@ -628,7 +637,7 @@ test('MVP v0.1.0 真實存檔：v1 → v2 → v3 連續遷移，保留舊資料�
     const file = parseSave(raw, w.env);
     assert.equal(file.version, SAVE_VERSION);
     assert.equal(file.park.money, old.park.money);
-    assert.deepEqual(file.park.placements, old.park.placements);
+    assert.deepEqual(noLink(file.park.placements), old.park.placements);
     assert.equal(file.park.staff.members.length, 0);
     for (const r of file.park.rides) assert.equal(r.durability, 100);
     applyPark(w, file.park);

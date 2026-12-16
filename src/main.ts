@@ -67,10 +67,15 @@ function boot(): void {
       preview: () => {
         const pv = game.build.preview();
         if (!pv) return null;
-        if (pv.kind === 'path') return { kind: 'path', newCount: pv.plan.newCount, cost: pv.plan.cost, cells: pv.plan.cells };
+        if (pv.kind === 'path') return { kind: 'path', newCount: pv.plan.newCount, cost: pv.plan.cost, cells: pv.plan.cells, link: pv.plan.link ?? null, reason: pv.plan.reason ?? null };
         return { kind: 'facility', def: pv.def.id, x: pv.x, z: pv.z, rot: pv.rot, ok: pv.check.ok, reason: pv.check.reason };
       },
-      placements: () => [...game.buildings.all].map((p) => ({ id: p.id, def: p.def.id, x: p.x, z: p.z, rot: p.rot, paid: p.paid })),
+      placements: () => [...game.buildings.all].map((p) => ({ id: p.id, def: p.def.id, x: p.x, z: p.z, rot: p.rot, paid: p.paid, link: p.link ?? null })),
+      /** M11：專用排隊道路（與介面相同的 BuildController 路徑：buildQueueFor → 拖曳 → 確認） */
+      queueFor: (rideId: number) => game.build.buildQueueFor(rideId),
+      queueHead: (rideId: number) => game.buildings.queueHead(rideId),
+      queueTiles: (rideId: number) => game.buildings.queueTilesOf(rideId).map((q) => ({ id: q.id, x: q.x, z: q.z })),
+      rails: () => game.world.buildings.railStats,
       occupant: (x: number, z: number) => game.buildings.occupantAt(x, z)?.id ?? null,
       connected: (id: number) => {
         const p = game.buildings.get(id);
@@ -198,7 +203,8 @@ function boot(): void {
           open: r.open,
           connected: r.connected,
           queue: r.queue.length,
-          queueMax: r.spec.queueMax,
+          queueMax: rs.queueCap(r),
+          queuePath: r.qtrace ? { tiles: r.qtrace.tiles.length, owned: r.qtrace.owned, ok: r.qtrace.ok, reason: r.qtrace.reason, road: r.qtrace.road } : null,
           riders: rs.riders(r),
           capacity: r.spec.capacity,
           price: r.price,

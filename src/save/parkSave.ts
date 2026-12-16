@@ -24,7 +24,7 @@ export interface SaveTarget {
 export function capturePark(t: SaveTarget): ParkSave {
   if (!t.ops.safeToSave) throw new Error('只能在準備中或結算時存檔');
   const placements = [...t.buildings.all]
-    .map((p) => ({ id: p.id, type: p.def.id, x: p.x, z: p.z, rot: p.rot, paid: p.paid }))
+    .map((p) => ({ id: p.id, type: p.def.id, x: p.x, z: p.z, rot: p.rot, paid: p.paid, link: p.link ?? null }))
     .sort((a, b) => a.id - b.id);
   const rides = [...t.guests.rides.all]
     .map((r) => ({
@@ -87,7 +87,7 @@ export function applyPark(t: SaveTarget, park: ParkSave): void {
     if (!l.ok) throw new Error(l.reason);
   }
   const r = t.buildings.restore(
-    park.placements.map((p) => ({ id: p.id, def: getFacility(p.type), x: p.x, z: p.z, rot: p.rot, paid: p.paid })),
+    park.placements.map((p) => ({ id: p.id, def: getFacility(p.type), x: p.x, z: p.z, rot: p.rot, paid: p.paid, ...(p.link !== null && p.link !== undefined ? { link: p.link } : {}) })),
     park.nextFacilityId,
   );
   if (!r.ok) throw new Error(r.reason);

@@ -1,6 +1,8 @@
 import { accessTiles, rotatedSize } from '../build/footprint';
 import type { ParkBuildings, Placement, Wallet } from '../build/ParkBuildings';
 import type { Guest, Waypoint } from '../guests/Guest';
+import type { TileCoord } from '../map/GridMap';
+import { QUEUE_RULES, queueCapacity, type QueueTrace } from '../build/queuePaths';
 import { clampPrice } from '../economy/economyConfig';
 import { willingToPay } from '../economy/pricing';
 import {
@@ -31,7 +33,6 @@ import {
   polySlice,
   seatCount,
   seatPose,
-  tileToLocal,
   type Pt,
   type RideLayout,
   type RideModel,
@@ -48,7 +49,7 @@ import { rideRatings, type RideRatings } from './rideRatings';
 import { DEFAULT_SKIN, effectiveSpec, noUpgrades, SKIN_IDS, trackValue, type RideSkin, type RideUpgrades } from './rideUpgrades';
 
 /** 遊客離開設施的原因 */
-export type ReleaseReason = 'done' | 'timeout' | 'full' | 'no-money' | 'closed' | 'disconnected' | 'leave' | 'removed' | 'resume' | 'broken' | 'maintenance';
+export type ReleaseReason = 'done' | 'timeout' | 'full' | 'no-money' | 'closed' | 'disconnected' | 'leave' | 'removed' | 'resume' | 'broken' | 'maintenance' | 'urgent';
 
 /** 設施不接受遊客的原因 */
 export type Unavailable = 'closed' | 'disconnected' | 'full' | 'no-money' | 'too-expensive' | 'broken' | 'maintenance';
@@ -72,6 +73,12 @@ export interface RideHost {
   serviced?(ride: Ride, work: ServiceWork, cost: number, staffId: number): void;
   /** M10：雲霄飛車測試運轉結束（通過或未通過） */
   coasterTested?(ride: Ride, ok: boolean): void;
+  /** M11：設施的專用排隊路線分析（沒有排隊道路＝null，使用簡易排隊） */
+  queueTrace?(p: Placement): QueueTrace | null;
+  /** M11：地格是否為與園區入口連通的公共道路 */
+  tileConnected?(x: number, z: number): boolean;
+  /** M11：目前園區同時在園上限（排隊容量上限之一） */
+  parkCapacity?(): number;
 }
 
 /** M07-B：技師對設施的工作（抵達後才建立；只在記憶體中，不存檔） */
@@ -191,6 +198,16 @@ export interface Ride {
   queueLength: number;
   /** M10：雲霄飛車資料（其他設施為 null） */
   coaster: CoasterRun | null;
+  // —— M11：排隊線（地格座標）與專用排隊道路 ——
+  /** 專用排隊路線分析（null＝簡易排隊模式：排隊線在設施占地內） */
+  qtrace: QueueTrace | null;
+  /** 排隊線：遊客進入處 → 隊首（地格座標）；專用排隊時為尾端格 → 隊首格 → 設施入口邊緣 → 設施內排隊線 */
+  qpts: Pt[];
+  qlen: number;
+  qspacing: number;
+  /** 排隊線上設施入口邊緣的位置（簡易模式為 0） */
+  qedge: number;
+  qkey: string;
 }
 
 const smooth = (t: number) => t * t * (3 - 2 * t);
@@ -306,7 +323,9 @@ export class RideSystem {
     if (!r.open) return 'closed';
     if (r.coaster && (!r.coaster.tested || r.phase === 'testing')) return 'closed';
     if (!r.connected) return 'disconnected';
-    if (r.queue.length >= r.spec.queueMax) return 'full';
+    // M11：專用排隊路線失效時停止接收新遊客（不會自動切回簡易排隊）
+    if (r.qtrace && !r.qtrace.ok) return 'disconnected';
+    if (r.queue.length >= this.queueCap(r)) return 'full';
     if (g.money < r.price) return 'no-money';
     if (!willingToPay(r.price, r.spec.price, g.tolerance)) return 'too-expensive';
     return null;
@@ -346,9 +365,112 @@ export class RideSystem {
   /** 道路網變更後：更新連通狀態；失去連通的設施讓尚未登乘的遊客退出隊伍 */
   refreshConnectivity(): void {
     for (const r of this.rides.values()) {
-      r.connected = this.host.isConnected(r.placement);
+      this.updateQueue(r);
+      r.connected = r.qtrace ? this.exitConnected(r) : this.host.isConnected(r.placement);
       if (!this.accepting(r)) this.kickQueue(r, this.refuseReason(r));
     }
+  }
+
+  // —— M11 排隊線 ——
+
+  /** 專用排隊時：出口外側是否為連通的公共道路（乘客下乘後由此離開） */
+  private exitConnected(r: Ride): boolean {
+    const p = r.placement;
+    const a = accessTiles(p.def, p.x, p.z, p.rot).find((t) => t.kind === 'exit');
+    if (!a) return false;
+    return this.host.tileConnected ? this.host.tileConnected(a.tile.x, a.tile.z) : this.host.isWalkable(a.tile.x, a.tile.z);
+  }
+
+  /** 重新計算排隊線（建造／道路變更後）；隊首端不變時，已排隊者的位置隨尾端延伸平移 */
+  private updateQueue(r: Ride): void {
+    const tr = this.host.queueTrace?.(r.placement) ?? null;
+    r.qtrace = tr;
+    const internal = r.layout.queue.map((p) => this.tile(r, p));
+    let pts: Pt[];
+    let edge = 0;
+    let spacing = r.layout.spacing;
+    if (!tr) pts = internal;
+    else {
+      const ext = [...tr.tiles].reverse().map((t) => ({ x: t.x + 0.5, z: t.z + 0.5 }));
+      pts = [...ext, ...internal];
+      edge = ext.length ? polyLength([...ext, internal[0]!]) : 0;
+      spacing = Math.max(QUEUE_RULES.minSpacing, polyLength(pts) / Math.max(1, tr.tiles.length * QUEUE_RULES.perTile));
+    }
+    const key = pts.map((p) => `${p.x.toFixed(3)},${p.z.toFixed(3)}`).join(';');
+    if (key === r.qkey) return;
+    const oldLen = r.qlen;
+    const newLen = polyLength(pts);
+    // 隊首端（設施內）不變、只改變尾端時：維持已排隊遊客的實際位置
+    if (r.qkey && r.queue.length) {
+      const delta = newLen - oldLen;
+      for (const g of r.queue) {
+        if (g.routeIndex < g.route.length) {
+          g.route = [{ x: pts[0]!.x, z: pts[0]!.z, tile: -1 }];
+          g.routeIndex = 0;
+        } else g.queueS = Math.min(newLen, Math.max(0, g.queueS + delta));
+      }
+    }
+    r.qkey = key;
+    r.qpts = pts;
+    r.qlen = newLen;
+    r.qedge = edge;
+    r.qspacing = spacing;
+  }
+
+  /** 排隊容量（簡易：設施排隊上限；專用：路線格數 × 2，受專用排隊上限與園區容量限制） */
+  queueCap(r: Ride): number {
+    if (!r.qtrace) return r.spec.queueMax;
+    return queueCapacity(r.qtrace.tiles.length, this.host.parkCapacity?.() ?? Infinity).capacity;
+  }
+
+  /** 專用排隊：遊客前往的道路格（排隊道路尾端相鄰的公共道路；路線無效為 null） */
+  queueEntry(id: number): { tile: TileCoord; dir: number } | null {
+    const r = this.rides.get(id);
+    const tr = r?.qtrace;
+    if (!tr || !tr.ok || !tr.road) return null;
+    const tail = tr.tiles[tr.tiles.length - 1]!;
+    // dir：由排隊道路朝外（指向道路）的方向；遊客面向 (dir + 2) % 4
+    const dx = tr.road.x - tail.x;
+    const dz = tr.road.z - tail.z;
+    const dir = dz < 0 ? 0 : dx > 0 ? 1 : dz > 0 ? 2 : 3;
+    return { tile: tr.road, dir };
+  }
+
+  /**
+   * M11：拆除此排隊格會影響的遊客數（站在此格或其尾端一側、正在前往隊尾，或離開路線經過此格者）。
+   * 不在有效路線上的排隊格（未接上的部分）沒有遊客使用，回傳 0。
+   */
+  queueTileBusy(id: number, x: number, z: number): number {
+    const r = this.rides.get(id);
+    const tr = r?.qtrace;
+    if (!r || !tr) return 0;
+    const i = tr.tiles.findIndex((t) => t.x === x && t.z === z);
+    if (i < 0) return 0;
+    const k = tr.tiles.length - 1 - i;
+    const sTile = polyLength(r.qpts.slice(0, k + 1));
+    const tailSide = new Set(tr.tiles.slice(i).map((t) => `${t.x},${t.z}`));
+    const on = (px: number, pz: number) => tailSide.has(`${Math.floor(px)},${Math.floor(pz)}`);
+    let n = 0;
+    for (const g of r.queue) {
+      if (g.routeIndex < g.route.length || g.queueS <= sTile + 0.5 || on(g.x, g.z)) n++;
+    }
+    for (const g of r.exiting) {
+      if (on(g.x, g.z) || g.route.slice(g.routeIndex).some((w) => on(w.x, w.z))) n++;
+    }
+    return n;
+  }
+
+  /** 專用排隊道路尾端與公共道路交界、略偏道路一側的位置（沒有尾端道路為 null） */
+  private queueMouth(r: Ride): Pt | null {
+    const tr = r.qtrace;
+    if (!tr?.road || !tr.tiles.length) return null;
+    const tail = tr.tiles[tr.tiles.length - 1]!;
+    return { x: tail.x + 0.5 + (tr.road.x - tail.x) * 0.51, z: tail.z + 0.5 + (tr.road.z - tail.z) * 0.51 };
+  }
+
+  /** 是否使用專用排隊道路 */
+  hasQueuePath(id: number): boolean {
+    return !!this.rides.get(id)?.qtrace;
   }
 
   private create(p: Placement): Ride {
@@ -404,6 +526,12 @@ export class RideSystem {
       geoKey: '',
       queueLength: polyLength(layout.queue),
       coaster,
+      qtrace: null,
+      qpts: [],
+      qlen: 0,
+      qspacing: layout.spacing,
+      qedge: 0,
+      qkey: '',
     };
   }
 
@@ -459,8 +587,8 @@ export class RideSystem {
     g.tile = -1;
     g.nextTile = -1;
     g.exitFrom = null;
-    // 先從入口道路格走到設施入口邊緣，再沿排隊線前進
-    g.route = [this.wp(r, r.layout.queue[0])];
+    // 先從入口道路格走到排隊線起點（設施入口邊緣或專用排隊道路尾端），再沿排隊線前進
+    g.route = [{ x: r.qpts[0]!.x, z: r.qpts[0]!.z, tile: -1 }];
     g.routeIndex = 0;
     return null;
   }
@@ -493,10 +621,10 @@ export class RideSystem {
   resume(g: Guest): number {
     const r = g.exitFrom !== null ? this.rides.get(g.exitFrom) : undefined;
     if (!r) return -1;
-    const local = tileToLocal(r.center, r.rot, { x: g.x, z: g.z });
-    const de = Math.hypot(local.x - r.layout.queue[0].x, local.z - r.layout.queue[0].z);
-    const exitEdge = r.layout.exit[r.layout.exit.length - 1];
-    const dx = Math.hypot(local.x - exitEdge.x, local.z - exitEdge.z);
+    const ent = r.qpts[0] ?? this.tile(r, r.layout.queue[0]);
+    const exitEdge = this.tile(r, r.layout.exit[r.layout.exit.length - 1]);
+    const de = Math.hypot(g.x - ent.x, g.z - ent.z);
+    const dx = Math.hypot(g.x - exitEdge.x, g.z - exitEdge.z);
     const side: Side = de <= dx ? 'entrance' : 'exit';
     const near = this.sideTile(r, side);
     if (near >= 0) return near;
@@ -870,12 +998,13 @@ export class RideSystem {
       g.seat = seat;
     }
     // 走完剩下的排隊線 → 登乘點 →（旋轉木馬）座位
-    const pts: Pt[] = [];
+    const tpts: Pt[] = [];
     const approaching = g.routeIndex < g.route.length;
-    if (approaching) pts.push(r.layout.queue[0]);
-    pts.push(...polySlice(r.layout.queue, approaching ? 0 : g.queueS, r.queueLength), ...r.layout.board);
-    if (seat >= 0) pts.push(...boardTail(r.model, seat, r.anim));
-    g.route = pts.map((p) => this.wp(r, p));
+    if (approaching) tpts.push(r.qpts[0]!);
+    tpts.push(...polySlice(r.qpts, approaching ? 0 : g.queueS, r.qlen));
+    const local: Pt[] = [...r.layout.board];
+    if (seat >= 0) local.push(...boardTail(r.model, seat, r.anim));
+    g.route = [...tpts.map((p) => ({ x: p.x, z: p.z, tile: -1 })), ...local.map((p) => this.wp(r, p))];
     g.routeIndex = 0;
     g.state = 'boarding';
     g.stateTime = 0;
@@ -994,8 +1123,11 @@ export class RideSystem {
   private kick(r: Ride, g: Guest, reason: ReleaseReason): void {
     remove(r.queue, g);
     g.queuePrice = -1;
-    const pts = g.routeIndex < g.route.length ? [r.layout.queue[0]] : polySlice(r.layout.queue, g.queueS, 0);
-    g.route = pts.map((p) => this.wp(r, p));
+    const pts = g.routeIndex < g.route.length ? [r.qpts[0]!] : polySlice(r.qpts, g.queueS, 0);
+    // M11：專用排隊時走出排隊道路尾端，停在公共道路的邊緣（不停留在排隊道路上）
+    const mouth = this.queueMouth(r);
+    if (mouth) pts.push(mouth);
+    g.route = pts.map((p) => ({ x: p.x, z: p.z, tile: -1 }));
     g.routeIndex = 0;
     g.state = 'exiting-ride';
     g.stateTime = 0;
@@ -1014,12 +1146,12 @@ export class RideSystem {
         this.walk(g, dt, 1);
         continue;
       }
-      const target = Math.max(0, r.queueLength - k * r.layout.spacing);
+      const target = Math.max(0, r.qlen - k * r.qspacing);
       if (g.queueS < target - 1e-6) {
         g.queueS = Math.min(target, g.queueS + g.speed * 0.7 * dt);
         g.moving = true;
       } else g.moving = false;
-      const p = this.tile(r, polyPoint(r.layout.queue, g.queueS));
+      const p = polyPoint(r.qpts, g.queueS);
       g.x = p.x;
       g.z = p.z;
     }
@@ -1078,6 +1210,12 @@ export class RideSystem {
   /** 設施入口／出口外側的道路格索引（不可通行時 -1） */
   private sideTile(r: Ride, side: Side): number {
     const p = r.placement;
+    // M11：專用排隊時入口側為排隊道路尾端相鄰的公共道路
+    if (side === 'entrance' && r.qtrace) {
+      const road = r.qtrace.road;
+      if (!road || !this.host.isWalkable(road.x, road.z)) return -1;
+      return this.host.index(road.x, road.z);
+    }
     const a = accessTiles(p.def, p.x, p.z, p.rot).find((t) => t.kind === side);
     if (!a || !this.host.isWalkable(a.tile.x, a.tile.z)) return -1;
     return this.host.index(a.tile.x, a.tile.z);
@@ -1089,7 +1227,16 @@ export class RideSystem {
     const edge = (s: Side) => (s === 'entrance' ? L.queue[0] : L.exit[L.exit.length - 1]);
     const a = edge(from);
     const b = edge(to);
-    return [{ x: a.x, z: L.frontZ }, { x: b.x, z: L.frontZ }, b].map((p) => this.wp(r, p));
+    const inside = [{ x: a.x, z: L.frontZ }, { x: b.x, z: L.frontZ }, b].map((p) => this.wp(r, p));
+    // M11：專用排隊時入口側在排隊道路尾端：沿排隊線走到設施入口邊緣（或反向）
+    if (r.qtrace && r.qedge > 0) {
+      const toEdge = polySlice(r.qpts, 0, r.qedge).map((p) => ({ x: p.x, z: p.z, tile: -1 }));
+      if (from === 'entrance') return [...toEdge, ...inside];
+      const mouth = this.queueMouth(r);
+      const back = [...polySlice(r.qpts, r.qedge, 0), ...(mouth ? [mouth] : [])].map((p) => ({ x: p.x, z: p.z, tile: -1 }));
+      return [...inside.slice(0, 2), this.wp(r, edge('entrance')), ...back];
+    }
+    return inside;
   }
 
   private walk(g: Guest, dt: number, speedFactor: number): boolean {

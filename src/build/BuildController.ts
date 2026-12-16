@@ -1,5 +1,5 @@
 import type { TileCoord } from '../map/GridMap';
-import { getFacility, type FacilityDef } from './catalog';
+import { FACILITIES, getFacility, type FacilityDef } from './catalog';
 import { nextRotation, originFromPointer, type Rotation } from './footprint';
 import { fmtMoney, type ParkBuildings, type PathLinePlan, type PlaceCheck } from './ParkBuildings';
 
@@ -18,7 +18,7 @@ export type PointerKind = 'mouse' | 'touch';
 export type ToolState =
   | { kind: 'none' }
   | { kind: 'place'; def: FacilityDef; rot: Rotation; pointer: TileCoord | null }
-  | { kind: 'path'; def: FacilityDef; start: TileCoord | null; end: TileCoord | null; dragging: boolean }
+  | { kind: 'path'; def: FacilityDef; start: TileCoord | null; end: TileCoord | null; dragging: boolean; hint?: number | null }
   | { kind: 'move'; id: number; rot: Rotation; pointer: TileCoord | null }
   | { kind: 'inspect'; id: number; confirmDemolish: boolean };
 
@@ -92,14 +92,23 @@ export class BuildController {
 
   // —— 模式切換 ——
 
-  selectFacility(id: string): void {
+  selectFacility(id: string, hint: number | null = null): void {
     const def = getFacility(id);
     const keepPointer = this.tool.kind === 'place' ? this.tool.pointer : null;
     const keepRot = this.tool.kind === 'place' ? this.tool.rot : 0;
     this.lastNotice = null;
-    this.tool = def.isPath
-      ? { kind: 'path', def, start: null, end: null, dragging: false }
+    this.tool = def.isPath || def.queue
+      ? { kind: 'path', def, start: null, end: null, dragging: false, hint }
       : { kind: 'place', def, rot: keepRot, pointer: keepPointer };
+    this.emit();
+  }
+
+  /** M11：為指定遊樂設施鋪設專用排隊道路（從設施入口外側開始拖曳） */
+  buildQueueFor(rideId: number): void {
+    const def = FACILITIES.find((d) => d.queue);
+    if (!def || !this.buildings.get(rideId)) return;
+    this.selectFacility(def.id, rideId);
+    this.notify(`請從「${this.buildings.get(rideId)!.def.name}」入口外側開始拖曳鋪設排隊道路`, 'info');
     this.emit();
   }
 
@@ -282,7 +291,7 @@ export class BuildController {
       return { kind: 'facility', def: p.def, x: o.x, z: o.z, rot: t.rot, check, movingId: t.id };
     }
     if (t.kind === 'path' && t.start && t.end) {
-      return { kind: 'path', def: t.def, plan: this.buildings.planPath(t.def, t.start, t.end) };
+      return { kind: 'path', def: t.def, plan: this.buildings.planPath(t.def, t.start, t.end, t.hint ?? null) };
     }
     return null;
   }
@@ -301,9 +310,13 @@ export class BuildController {
       return false;
     }
     if (pv.kind === 'path' && t.kind === 'path') {
-      const r = this.buildings.buildPath(pv.def, t.start!, t.end!);
-      if (r.ok) this.notify(`已鋪設 ${r.built} 格道路，花費 ${fmtMoney(r.cost)}`, 'ok');
-      else this.notify(r.reason ?? '無法鋪設道路', 'error');
+      const r = this.buildings.buildPath(pv.def, t.start!, t.end!, t.hint ?? null);
+      const what = pv.def.queue ? '排隊道路' : '道路';
+      if (r.ok) {
+        const link = 'link' in r && typeof r.link === 'number' ? this.buildings.get(r.link) : undefined;
+        this.notify(`已鋪設 ${r.built} 格${what}${link ? `（${link.def.name}）` : ''}，花費 ${fmtMoney(r.cost)}`, 'ok');
+        if (link) t.hint = link.id;
+      } else this.notify(r.reason ?? `無法鋪設${what}`, 'error');
       // 繼續鋪設：以終點作為下一段的起點
       const end = t.end;
       t.start = end;

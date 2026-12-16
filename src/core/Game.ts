@@ -34,7 +34,7 @@ import { frameAt, newFrame } from '../rides/coaster/track';
 import { RideView } from '../camera/RideView';
 import { RideViewBar } from '../ui/RideViewBar';
 import type { CameraPose } from '../camera/CameraRig';
-import { BuildUi, type BinInfo, type GuestGroupInfo, type GuestInfo, type RideInfo, type ServiceInfo, type StaffInfo, type StaffRoomInfo } from '../ui/BuildUi';
+import { BuildUi, type BinInfo, type GuestGroupInfo, type GuestInfo, type QueuePathInfo, type RideInfo, type ServiceInfo, type StaffInfo, type StaffRoomInfo } from '../ui/BuildUi';
 import { StaffPanel, type StaffPanelSource } from '../ui/StaffPanel';
 import { STAFF_KINDS, STAFF_RULES, STAFF_STATE_LABELS, TASK_LABELS } from '../staff/staffConfig';
 import type { Staff } from '../staff/StaffSystem';
@@ -60,6 +60,8 @@ import { Hud } from '../ui/Hud';
 import { ParkWorld } from '../world/ParkWorld';
 import type { RideAlert } from '../world/RideAlertView';
 import { accessTiles } from '../build/footprint';
+import { QUEUE_RULES, queueCapacity } from '../build/queuePaths';
+import type { Ride } from '../rides/RideSystem';
 import { RidePoses } from '../world/RidePoses';
 import { SkinThumbnails } from '../world/SkinThumbnails';
 import { LandLabels, LandPanel } from '../ui/LandPanel';
@@ -497,6 +499,14 @@ export class Game implements SaveHost {
     return this.selectedGuest;
   }
 
+  /** M11：專用排隊道路狀態與容量組成（簡易排隊為 null） */
+  private queuePathInfo(r: Ride): QueuePathInfo | null {
+    const tr = r.qtrace;
+    if (!tr) return null;
+    const c = queueCapacity(tr.tiles.length, this.guests.capacity);
+    return { tiles: tr.tiles.length, owned: tr.owned, ok: tr.ok, reason: tr.reason, capacity: c.capacity, byLength: c.byLength, perTile: QUEUE_RULES.perTile, rideMax: c.rideMax, parkMax: c.parkMax, limit: c.limit };
+  }
+
   private rideInfo(id: number): RideInfo | null {
     const rs = this.guests.rides;
     const r = rs.get(id);
@@ -512,7 +522,8 @@ export class Game implements SaveHost {
       share: acceptShare(r.price, r.spec.price, ECONOMY.toleranceMin, ECONOMY.toleranceMax),
       today: this.ops.rideToday(id) ?? { riders: 0, runs: 0, revenue: 0, cost: 0, net: 0, load: null },
       queue: r.queue.length,
-      queueMax: r.spec.queueMax,
+      queueMax: rs.queueCap(r),
+      queuePath: this.queuePathInfo(r),
       riders: rs.riders(r),
       capacity: r.spec.capacity,
       remaining: rs.remaining(r),

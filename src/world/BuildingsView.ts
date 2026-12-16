@@ -14,6 +14,22 @@ import { createFacilityMaterials, type FacilityMaterials } from './facilities/fa
 import { StaticBatcher, worldPlane } from './StaticBatcher';
 
 const PATH_Y = 0.022;
+
+/** 合併兩個非索引化後的幾何（欄杆上下橫桿） */
+function mergeTwo(a: THREE.BufferGeometry, b: THREE.BufferGeometry): THREE.BufferGeometry {
+  const ga = a.index ? a.toNonIndexed() : a;
+  const gb = b.index ? b.toNonIndexed() : b;
+  const out = new THREE.BufferGeometry();
+  for (const name of ['position', 'normal'] as const) {
+    const x = ga.getAttribute(name) as THREE.BufferAttribute;
+    const y = gb.getAttribute(name) as THREE.BufferAttribute;
+    const arr = new Float32Array(x.array.length + y.array.length);
+    arr.set(x.array as Float32Array, 0);
+    arr.set(y.array as Float32Array, x.array.length);
+    out.setAttribute(name, new THREE.BufferAttribute(arr, 3));
+  }
+  return out;
+}
 const COLOR_OK = new THREE.Color('#4caf6a');
 const COLOR_BAD = new THREE.Color('#d2493a');
 const COLOR_NEUTRAL = new THREE.Color('#9aa3a8');
@@ -141,6 +157,9 @@ export class BuildingsView {
   private readonly warnings = new Map<number, THREE.Sprite>();
   private readonly warningMat: THREE.SpriteMaterial;
   private pathMesh: THREE.Group | null = null;
+  /** M11 排隊欄杆（立柱、橫桿各一個 InstancedMesh） */
+  private railPosts: THREE.InstancedMesh | null = null;
+  private railBars: THREE.InstancedMesh | null = null;
   private syncedRevision = -1;
   // 預覽
   private readonly ghosts = new Map<string, THREE.Object3D>();
@@ -197,7 +216,7 @@ export class BuildingsView {
     this.syncedRevision = buildings.revision;
     const seen = new Set<number>();
     for (const p of buildings.all) {
-      if (p.def.isPath) continue;
+      if (p.def.isPath || p.def.queue) continue;
       seen.add(p.id);
       const key = `${p.x},${p.z},${p.rot}`;
       let entry = this.objects.get(p.id);
@@ -331,9 +350,122 @@ export class BuildingsView {
       });
     }
     edge.dispose();
+    // M11 專用排隊道路：獨立鋪面材質（與道路同一個合併網格）＋未連接側的欄杆（InstancedMesh）
+    const rails = this.queueRails(buildings, network);
+    for (const p of buildings.all) {
+      if (!p.def.queue) continue;
+      any = true;
+      const x0 = map.originX + p.x;
+      const z0 = map.originZ + p.z;
+      b.add(worldPlane(x0, z0, x0 + 1, z0 + 1, PATH_Y + 0.002), this.lib.queueGround);
+    }
+    this.setRails(rails);
     if (!any) return;
     this.pathMesh = b.build('paths', { castShadow: false, receiveShadow: true });
     this.root.add(this.pathMesh);
+  }
+
+  /**
+   * 排隊道路欄杆：每格的四邊中，接到同一路線的前後格、隊首接設施入口、隊尾接公共道路的邊開放，其餘邊設欄杆。
+   * 回傳立柱位置（角落去重）與橫桿（邊的中心與方向）。
+   */
+  private queueRails(buildings: ParkBuildings, network: RoadNetwork): { posts: { x: number; z: number }[]; bars: { x: number; z: number; dir: number }[] } {
+    const posts = new Map<string, { x: number; z: number }>();
+    const bars: { x: number; z: number; dir: number }[] = [];
+    const { map } = this;
+    const traces = new Map<number, ReturnType<ParkBuildings['queueTraceFor']>>();
+    for (const p of buildings.all) {
+      if (!p.def.queue || p.link === undefined) continue;
+      if (!traces.has(p.link)) traces.set(p.link, buildings.queueTraceFor(p.link, (x, z) => network.isWalkable(x, z)));
+      const tr = traces.get(p.link)!;
+      const ride = buildings.get(p.link);
+      const head = buildings.queueHead(p.link);
+      const isHead = !!head && head.x === p.x && head.z === p.z;
+      const tail = tr?.tiles.length ? tr.tiles[tr.tiles.length - 1]! : null;
+      const isTail = !!tail && tail.x === p.x && tail.z === p.z;
+      DIR_VECTORS.forEach((v, dir) => {
+        const nx = p.x + v.x;
+        const nz = p.z + v.z;
+        const n = buildings.occupantAt(nx, nz);
+        if (n?.def.queue && n.link === p.link) return;
+        if (isHead && ride && n === ride) return;
+        if (isTail && tr?.road && tr.road.x === nx && tr.road.z === nz) return;
+        const cx = map.originX + p.x + 0.5 + v.x * 0.47;
+        const cz = map.originZ + p.z + 0.5 + v.z * 0.47;
+        bars.push({ x: cx, z: cz, dir });
+        // 邊的兩端立柱
+        const ox = v.z !== 0 ? 0.47 : 0;
+        const oz = v.x !== 0 ? 0.47 : 0;
+        for (const s of [-1, 1]) {
+          const px = cx + ox * s;
+          const pz = cz + oz * s;
+          posts.set(`${px.toFixed(2)},${pz.toFixed(2)}`, { x: px, z: pz });
+        }
+      });
+    }
+    return { posts: [...posts.values()], bars };
+  }
+
+  private setRails(r: { posts: { x: number; z: number }[]; bars: { x: number; z: number; dir: number }[] }): void {
+    const ensure = (cur: THREE.InstancedMesh | null, n: number, make: () => THREE.BufferGeometry, name: string): THREE.InstancedMesh | null => {
+      if (n === 0) {
+        if (cur) cur.count = 0;
+        return cur;
+      }
+      if (cur && cur.instanceMatrix.count >= n) return cur;
+      if (cur) {
+        this.root.remove(cur);
+        cur.geometry.dispose();
+        cur.dispose();
+      }
+      const m = new THREE.InstancedMesh(make(), this.lib.queueRail, Math.max(64, Math.ceil(n * 1.5)));
+      m.name = name;
+      m.castShadow = true;
+      m.receiveShadow = true;
+      this.root.add(m);
+      return m;
+    };
+    this.railPosts = ensure(this.railPosts, r.posts.length, () => new THREE.CylinderGeometry(0.022, 0.022, 0.34, 8).translate(0, 0.17, 0), 'queue-rail-posts');
+    this.railBars = ensure(
+      this.railBars,
+      r.bars.length,
+      () => {
+        // 上下兩根橫桿合併為一個幾何（每個實例一條邊）
+        const top = new THREE.CylinderGeometry(0.014, 0.014, 0.94, 6).rotateZ(Math.PI / 2).translate(0, 0.32, 0);
+        const mid = new THREE.CylinderGeometry(0.011, 0.011, 0.94, 6).rotateZ(Math.PI / 2).translate(0, 0.17, 0);
+        const g = mergeTwo(top, mid);
+        top.dispose();
+        mid.dispose();
+        return g;
+      },
+      'queue-rail-bars',
+    );
+    const m4 = new THREE.Matrix4();
+    const q = new THREE.Quaternion();
+    const one = new THREE.Vector3(1, 1, 1);
+    const pos = new THREE.Vector3();
+    const up = new THREE.Vector3(0, 1, 0);
+    if (this.railPosts) {
+      r.posts.forEach((p, i) => this.railPosts!.setMatrixAt(i, m4.compose(pos.set(p.x, PATH_Y, p.z), q.identity(), one)));
+      this.railPosts.count = r.posts.length;
+      this.railPosts.instanceMatrix.needsUpdate = true;
+      this.railPosts.computeBoundingSphere();
+    }
+    if (this.railBars) {
+      r.bars.forEach((b, i) => {
+        // 北／南邊沿 X 軸；東／西邊沿 Z 軸
+        q.setFromAxisAngle(up, b.dir % 2 === 0 ? 0 : Math.PI / 2);
+        this.railBars!.setMatrixAt(i, m4.compose(pos.set(b.x, PATH_Y, b.z), q, one));
+      });
+      this.railBars.count = r.bars.length;
+      this.railBars.instanceMatrix.needsUpdate = true;
+      this.railBars.computeBoundingSphere();
+    }
+  }
+
+  /** 排隊欄杆實例數（測試／統計） */
+  get railStats(): { posts: number; bars: number } {
+    return { posts: this.railPosts?.count ?? 0, bars: this.railBars?.count ?? 0 };
   }
 
   /** 移動中隱藏原模型 */

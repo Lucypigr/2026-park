@@ -51,6 +51,8 @@ export interface PlacementSave {
   readonly rot: Rotation;
   /** 原始建造費（退款依此計算） */
   readonly paid: number;
+  /** M11：專用排隊道路隸屬的遊樂設施編號（其他建築為 null） */
+  readonly link: number | null;
 }
 
 export interface RideSave {
@@ -252,6 +254,8 @@ function migrateV9toV10(raw: Record<string, unknown>): Record<string, unknown> {
   const park: Record<string, unknown> = { ...raw.park };
   if (isObj(park.ops)) park.ops = { capacity: CAPACITY_RULES.legacy, ...park.ops };
   if (isObj(park.land)) park.land = migrateLandV1toV2(park.land);
+  // M11：建築補上專用排隊道路的所屬設施（舊存檔沒有排隊道路，一律 null）
+  if (Array.isArray(park.placements)) park.placements = park.placements.map((p) => (isObj(p) ? { link: null, ...p } : p));
   return { ...raw, park };
 }
 
@@ -671,12 +675,13 @@ function validatePark(v: V, raw: unknown, env: SaveEnv): ParkSave {
       z: e.at('z').num(o.z, { int: true, min: env.map.z0, max: env.map.z1 - 1 }),
       rot: e.at('rot').num(o.rot, { int: true, min: 0, max: 3 }) as Rotation,
       paid: e.at('paid').num(o.paid, { min: 0, max: 1e9 }),
+      link: o.link === null ? null : e.at('link').num(o.link, { int: true, min: 1 }),
     };
   });
   // 以存檔的土地擁有狀態驗證：所有建築的完整占地必須在已擁有的土地上
   const scratch = new ParkBuildings(sc.map, env.entrance, NULL_WALLET);
   const placed = scratch.restore(
-    placements.map((d) => ({ ...d, def: defOf(d.type)! })),
+    placements.map(({ link, ...d }) => ({ ...d, def: defOf(d.type)!, ...(link !== null ? { link } : {}) })),
     nextFacilityId,
   );
   if (!placed.ok) pv.fail(placed.reason);
