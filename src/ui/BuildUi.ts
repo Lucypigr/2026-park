@@ -1132,11 +1132,11 @@ export class BuildUi {
       ['磨損', tougher ? `−${num(r.wear)}%（原 ${num(r.baseWear)}）` : `−${num(r.wear)}%／輪`, tougher ? 'ok' : undefined],
       ['舒適', r.comfort > 0 ? `滿意度 +${r.comfort}／次` : '無加成', r.comfort > 0 ? 'ok' : undefined],
       ['道路', r.connected ? '已連接' : '未連接', r.connected ? 'ok' : 'warn'],
-      ['出發條件', r.dispatch ? `載客 ≥ ${Math.round(r.dispatch.minLoad * 100)}%・最長 ${r.dispatch.maxWait} 秒` : `標準・最長 ${r.boardLimit} 秒`],
+      ['出發條件', r.dispatch ? `≥${Math.round(r.dispatch.minLoad * 100)}%・${r.dispatch.maxWait} 秒` : `標準・${r.boardLimit} 秒`],
       ['可用座位', `${Math.max(0, r.capacity - r.admitted)}／${r.capacity}`],
       ['實際運轉', `${num(r.runTime)} 秒／輪`],
       ['今日', `${t.riders} 人・${t.runs} 輪`],
-      ['排隊時間', t.queue?.avg != null ? `平均 ${Math.round(t.queue.avg)} 秒・最長 ${Math.round(t.queue.max ?? 0)} 秒` : '無資料'],
+      ['排隊時間', t.queue?.avg != null ? `均 ${Math.round(t.queue.avg)}・長 ${Math.round(t.queue.max ?? 0)} 秒` : '無資料'],
       ['放棄排隊', t.queue ? `${t.queue.abandons} 人` : '無資料', t.queue && t.queue.abandons > 0 ? 'warn' : undefined],
       ['收入', fmtMoney(t.revenue)],
       ['成本', fmtMoney(t.cost)],
@@ -1623,11 +1623,11 @@ export class BuildUi {
 
 /** M11：設施面板的排隊模式與容量組成 */
 function queueRows(q: QueuePathInfo | null): [string, string, string?][] {
-  if (!q) return [['排隊模式', '簡易排隊（設施內）']];
+  if (!q) return [['排隊模式', '簡易（設施內）']];
   const limit = q.limit === 'length' ? '依長度' : q.limit === 'ride' ? '設施上限' : '園區容量';
   return [
-    ['排隊模式', q.ok ? `專用排隊道路 ${q.tiles} 格` : `專用排隊道路（無法使用）`, q.ok ? 'ok' : 'warn'],
+    ['排隊模式', q.ok ? `排隊道路 ${q.tiles} 格` : '排隊道路無法使用', q.ok ? 'ok' : 'warn'],
     ['排隊容量', `${q.capacity} 人（${limit}）`],
-    ['容量組成', `${q.tiles} 格 × ${q.perTile}＝${q.byLength}・設施上限 ${q.rideMax}・園區 ${q.parkMax}`],
+    ['容量組成', `${q.tiles}×${q.perTile}＝${q.byLength}／設施 ${q.rideMax}／園區 ${q.parkMax}`],
   ];
 }

@@ -4072,3 +4072,19 @@ body {
     font-size: 13px;
   }
 }
+/* M11：設施面板資訊較多，長數值換行而不重疊 */
+.ctx-detail.meters .d-item:not(.d-meter) {
+  white-space: normal;
+  min-width: 0;
+}
+.ctx-detail.meters .d-k {
+  white-space: nowrap;
+}
+.ctx-detail.meters .d-v {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.ctx-detail.meters .d-meter .d-v {
+  white-space: normal;
+  text-align: right;
+}
