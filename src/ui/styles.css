@@ -1363,7 +1363,8 @@ body {
 .cap-opt:first-child {
   border-left: 0;
 }
-.cap-opt[aria-checked='true'] {
+.cap-opt[aria-checked='true'],
+.cap-opt[aria-pressed='true'] {
   background: var(--accent);
   color: #fff;
   font-weight: 650;
@@ -3901,5 +3902,173 @@ body {
   }
   .rv-btn {
     min-height: 32px;
+  }
+}
+
+/* M11 出發條件（設施面板「營運」分頁） */
+.dispatch {
+  display: grid;
+  gap: 6px;
+  margin-top: 6px;
+}
+.dispatch-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+}
+.dispatch-k {
+  font-size: 12px;
+  color: var(--muted, #5d625c);
+  min-width: 4.5em;
+}
+.dispatch-seg .cap-opt {
+  min-height: 30px;
+  padding: 0 8px;
+  font-size: 12px;
+}
+.dispatch-hint {
+  margin: 0;
+  font-size: 11.5px;
+  color: var(--muted, #5d625c);
+  line-height: 1.4;
+}
+
+/* —— M11 熱區圖 —— */
+.heat-card {
+  position: absolute;
+  left: calc(var(--gap) + var(--safe-l));
+  top: calc(var(--safe-t) + 74px);
+  width: 300px;
+  background: var(--paper-solid);
+  font-size: 13px;
+  line-height: 1.4;
+  z-index: 2;
+}
+.heat-card[hidden] {
+  display: none;
+}
+.heat-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 6px 6px 4px 12px;
+}
+.heat-head h2 {
+  margin: 0;
+  font-size: 15px;
+}
+.heat-close {
+  width: 34px;
+  height: 34px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--ink-soft);
+  font-size: 15px;
+  cursor: pointer;
+}
+.heat-modes {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 0 10px 6px;
+}
+.heat-mode {
+  min-height: 32px;
+  padding: 0 9px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  font-size: 12.5px;
+  cursor: pointer;
+}
+.heat-mode[aria-pressed='true'] {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
+  font-weight: 650;
+}
+.heat-legend {
+  padding: 2px 12px 10px;
+}
+.heat-bar {
+  height: 10px;
+  border-radius: 4px;
+}
+.heat-ticks {
+  display: flex;
+  justify-content: space-between;
+  font-size: 11.5px;
+  color: var(--ink-soft);
+  font-variant-numeric: tabular-nums;
+}
+.heat-unit,
+.heat-hint {
+  margin: 4px 0 0;
+  font-size: 12px;
+}
+.heat-hint {
+  color: var(--ink-soft);
+}
+.ride-view .heat-card,
+.land-mode .heat-card {
+  display: none !important;
+}
+@media (max-width: 640px) {
+  .heat-card {
+    left: calc(var(--gap) + var(--safe-l));
+    right: calc(var(--gap) + var(--safe-r));
+    top: calc(var(--safe-t) + 92px);
+    width: auto;
+  }
+  .heat-mode {
+    padding: 0 7px;
+    font-size: 12px;
+  }
+  .heat-hint {
+    display: none;
+  }
+}
+@media (max-height: 500px) and (orientation: landscape) {
+  .heat-card {
+    top: calc(var(--safe-t) + 56px);
+    width: 260px;
+    font-size: 12px;
+  }
+  .heat-mode {
+    min-height: 28px;
+  }
+  .heat-hint {
+    display: none;
+  }
+}
+
+/* —— M11 經營分析 —— */
+.analysis-tips {
+  margin: 4px 0 10px;
+  padding-left: 1.2em;
+  font-size: 13px;
+  line-height: 1.5;
+}
+.analysis-tips li + li {
+  margin-top: 3px;
+}
+.ops-analysis .ops-table caption {
+  text-align: left;
+  font-weight: 650;
+  font-size: 13px;
+  padding: 2px 0 4px;
+}
+.ops-analysis small {
+  color: var(--ink-soft);
+  font-weight: 400;
+  margin-left: 2px;
+}
+@media (max-width: 640px) {
+  .ops-tab {
+    font-size: 13px;
   }
 }

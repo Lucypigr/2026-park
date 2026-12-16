@@ -16,6 +16,7 @@ const ICONS = {
   pause: `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.5v13M16 5.5v13" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"/></svg>`,
   guests: `<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="6.5" r="2.6" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M4.5 20v-5.2a4.5 4.5 0 0 1 9 0V20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/><circle cx="16.8" cy="8.5" r="2.1" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M15.6 13.2a3.7 3.7 0 0 1 4.9 3.5V20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>`,
   save: `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4h11l3 3v12a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/><path d="M8 4v5h7V4M8 20v-6h8v6" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>`,
+  heat: `<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="3.5" width="17" height="17" rx="2" fill="none" stroke="currentColor" stroke-width="1.6"/><rect x="7" y="7" width="4" height="4" fill="currentColor" opacity=".35"/><rect x="13" y="7" width="4" height="4" fill="currentColor" opacity=".7"/><rect x="7" y="13" width="4" height="4" fill="currentColor"/><rect x="13" y="13" width="4" height="4" fill="currentColor" opacity=".5"/></svg>`,
   quality: `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l2.6 5.6 6 .7-4.5 4.1 1.2 6L12 16.4 6.7 19.4l1.2-6L3.4 9.3l6-.7z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>`,
 };
 
@@ -42,6 +43,8 @@ export interface HudActions {
   openStaff(): void;
   /** M08-C：進入／離開土地管理模式 */
   toggleLand(): void;
+  /** M11：開啟／關閉熱區圖 */
+  toggleHeatmap(): void;
 }
 
 /** 頂部狀態列的時間資訊 */
@@ -87,6 +90,7 @@ export class Hud {
   private readonly opsBtn: HTMLButtonElement;
   private readonly staffBtn: HTMLButtonElement;
   private readonly landBtn: HTMLButtonElement;
+  private readonly heatBtn: HTMLButtonElement;
   private readonly saveBtn: HTMLButtonElement;
   private readonly qualityBtns: Record<Quality, HTMLButtonElement>;
 
@@ -169,6 +173,10 @@ export class Hud {
     this.landBtn.classList.add('land-btn-tool');
     this.landBtn.setAttribute('aria-label', '土地管理');
     this.landBtn.dataset.action = 'open-land';
+    this.heatBtn = btn(ICONS.heat, '熱區', '熱區圖：遊客密度、道路通行、排隊擁擠、清潔度、未滿足需求', false);
+    this.heatBtn.classList.add('heat-btn-tool', 'compact-label');
+    this.heatBtn.setAttribute('aria-label', '熱區圖');
+    this.heatBtn.dataset.action = 'open-heatmap';
     const qualityGroup = el('div', 'quality-group');
     qualityGroup.setAttribute('role', 'group');
     qualityGroup.setAttribute('aria-label', '畫質');
@@ -203,6 +211,7 @@ export class Hud {
     this.opsBtn.addEventListener('click', () => actions.openOps());
     this.staffBtn.addEventListener('click', () => actions.openStaff());
     this.landBtn.addEventListener('click', () => actions.toggleLand());
+    this.heatBtn.addEventListener('click', () => actions.toggleHeatmap());
     this.helpBtn.addEventListener('click', () => this.toggleHelp());
 
     // —— 效能面板 ——
@@ -311,6 +320,11 @@ export class Hud {
     const show = force ?? this.helpCard.hidden;
     this.helpCard.hidden = !show;
     this.helpBtn.setAttribute('aria-pressed', String(show));
+  }
+
+  /** M11：熱區圖按鈕狀態 */
+  setHeatmap(on: boolean): void {
+    this.heatBtn.setAttribute('aria-pressed', String(on));
   }
 
   /** M08-C：土地管理模式按鈕狀態 */

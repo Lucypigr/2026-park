@@ -155,3 +155,28 @@ export const RIDE_STATUS_LABELS: Record<RideStatus, string> = {
   testing: '測試運轉中',
   untested: '尚未通過測試',
 };
+
+/**
+ * M11 出發條件（玩家可在設施面板設定；null＝標準：沿用原有行為，第一位登乘後最多等待 boardWindow 秒）。
+ * 設定後：滿座立即出發；達到最低載客率且沒有可立即登乘的遊客時出發；等待達到上限時只要有 1 位以上乘客就必定出發。
+ */
+export const DISPATCH_RULES = {
+  minLoads: [0.25, 0.5, 0.75, 1] as const,
+  maxWaits: [5, 10, 15] as const,
+};
+
+export type DispatchMinLoad = (typeof DISPATCH_RULES.minLoads)[number];
+export type DispatchMaxWait = (typeof DISPATCH_RULES.maxWaits)[number];
+
+export interface DispatchSetting {
+  /** 最低載客率（0.25／0.5／0.75／1） */
+  readonly minLoad: DispatchMinLoad;
+  /** 最長等待秒數（模擬秒，第一位乘客登乘起算） */
+  readonly maxWait: DispatchMaxWait;
+}
+
+export function isDispatchSetting(v: unknown): v is DispatchSetting {
+  if (!v || typeof v !== 'object') return false;
+  const o = v as Record<string, unknown>;
+  return (DISPATCH_RULES.minLoads as readonly unknown[]).includes(o.minLoad) && (DISPATCH_RULES.maxWaits as readonly unknown[]).includes(o.maxWait);
+}

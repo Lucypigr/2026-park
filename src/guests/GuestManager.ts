@@ -81,7 +81,7 @@ export type GuestEvent =
   | { type: 'spawn'; guest: Guest }
   | { type: 'arrive'; guest: Guest; placement: Placement }
   | { type: 'visit-end'; guest: Guest; placement: Placement }
-  | { type: 'fare'; guest: Guest; placement: Placement; amount: number }
+  | { type: 'fare'; guest: Guest; placement: Placement; amount: number; /** M11：登乘前的排隊秒數（模擬秒） */ wait: number }
   | { type: 'ride-end'; guest: Guest; placement: Placement }
   | { type: 'leave-ride'; guest: Guest; placement: Placement; reason: ReleaseReason }
   | { type: 'despawn'; guest: Guest; reason: DespawnReason }
@@ -136,6 +136,7 @@ export class GuestManager {
   readonly config: GuestConfig;
   /** M11 同時在園上限（園區模擬容量；預設為 config.maxGuests，正式遊戲由 ParkOps 設定） */
   private maxGuests: number;
+  private readonly stepObservers = new Set<(simTime: number) => void>();
   readonly pathfinder: Pathfinder;
   private readonly buildings: ParkBuildings;
   private readonly graph: WalkGraph;
@@ -219,7 +220,7 @@ export class GuestManager {
         index: (x, z) => pf.index(x, z),
         isConnected: (p) => this.facilityReachable(p),
         released: (g, r, reason, tile) => this.onRideRelease(g, r, reason, tile),
-        paid: (g, r, amount) => this.emit({ type: 'fare', guest: g, placement: r.placement, amount }),
+        paid: (g, r, amount) => this.emit({ type: 'fare', guest: g, placement: r.placement, amount, wait: g.queueTime }),
         runStarted: (r, riders, cost) => this.emit({ type: 'ride-run', placement: r.placement, riders, capacity: r.spec.capacity, cost }),
         brokeDown: (r) => this.emit({ type: 'ride-breakdown', placement: r.placement }),
         serviced: (r, work, cost, staffId) => this.emit({ type: 'ride-service', placement: r.placement, work, cost, staffId }),
@@ -379,6 +380,12 @@ export class GuestManager {
   /** 渲染插值係數（0–1） */
   get alpha(): number {
     return this.acc / this.config.fixedStep;
+  }
+
+  /** M11：註冊只讀的固定步長觀察者（熱區統計）；不得改變遊客、設施或資金 */
+  observeSteps(fn: (simTime: number) => void): () => void {
+    this.stepObservers.add(fn);
+    return () => this.stepObservers.delete(fn);
   }
 
   subscribe(fn: (e: GuestEvent) => void): () => void {
@@ -571,6 +578,8 @@ export class GuestManager {
     if (this.groups.size) this.stepGroups(dt);
     // 員工（清潔人員）：與遊客同一模擬時間
     this.staff.step(dt);
+    // M11：只讀的觀察者（熱區統計），在每個固定步長結束時呼叫；不得改變模擬狀態
+    for (const fn of this.stepObservers) fn(this.simTime);
     if (this.guests.size !== this.lastCount) {
       this.lastCount = this.guests.size;
       for (const l of this.countListeners) l(this.lastCount);

@@ -3,6 +3,7 @@ import type { BuildController, Preview } from '../build/BuildController';
 import { CATEGORY_LABELS, CATEGORY_ORDER, facilitiesIn, needsPathAccess, RIDE_GROUP_LABELS, RIDE_GROUP_ORDER, unlockLevel, type FacilityCategory, type FacilityDef, type RideGroup } from '../build/catalog';
 import { RIDE_SPECS } from '../rides/rideConfig';
 import { accessTiles } from '../build/footprint';
+import { DISPATCH_RULES } from '../rides/rideConfig';
 import { fmtMoney, type ParkBuildings, type Placement } from '../build/ParkBuildings';
 import type { RoadNetwork } from '../build/RoadNetwork';
 import type { Tile } from '../map/GridMap';
@@ -191,7 +192,12 @@ export interface RideInfo {
   /** 目前票價下願意搭乘的遊客比例估計（0–1） */
   readonly share: number;
   /** 今日營運：搭乘人次、運轉次數、收入、成本、淨額、平均載客率（無運轉時 null） */
-  readonly today: { riders: number; runs: number; revenue: number; cost: number; net: number; load: number | null };
+  readonly today: { riders: number; runs: number; revenue: number; cost: number; net: number; load: number | null; queue?: { avg: number | null; max: number | null; riders: number; abandons: number } | null };
+  /** M11：出發條件（null＝標準）、本輪最長等待秒數、本輪已登乘人數、實際每輪運轉秒數 */
+  readonly dispatch: { minLoad: number; maxWait: number } | null;
+  readonly boardLimit: number;
+  readonly admitted: number;
+  readonly runTime: number;
   readonly queue: number;
   readonly queueMax: number;
   /** M11：專用排隊道路（null＝簡易排隊：排隊線在設施占地內） */
@@ -262,6 +268,8 @@ export interface RideUiSource {
   thumb(model: string, skin: RideSkin): string | null;
   /** M10：雲霄飛車測試運轉與搭乘視角 */
   testCoaster(id: number): void;
+  /** M11：出發條件（null＝標準） */
+  setDispatch(id: number, d: { minLoad: number; maxWait: number } | null): void;
   rideView(id: number): void;
 }
 
@@ -1124,13 +1132,19 @@ export class BuildUi {
       ['磨損', tougher ? `−${num(r.wear)}%（原 ${num(r.baseWear)}）` : `−${num(r.wear)}%／輪`, tougher ? 'ok' : undefined],
       ['舒適', r.comfort > 0 ? `滿意度 +${r.comfort}／次` : '無加成', r.comfort > 0 ? 'ok' : undefined],
       ['道路', r.connected ? '已連接' : '未連接', r.connected ? 'ok' : 'warn'],
+      ['出發條件', r.dispatch ? `載客 ≥ ${Math.round(r.dispatch.minLoad * 100)}%・最長 ${r.dispatch.maxWait} 秒` : `標準・最長 ${r.boardLimit} 秒`],
+      ['可用座位', `${Math.max(0, r.capacity - r.admitted)}／${r.capacity}`],
+      ['實際運轉', `${num(r.runTime)} 秒／輪`],
       ['今日', `${t.riders} 人・${t.runs} 輪`],
+      ['排隊時間', t.queue?.avg != null ? `平均 ${Math.round(t.queue.avg)} 秒・最長 ${Math.round(t.queue.max ?? 0)} 秒` : '無資料'],
+      ['放棄排隊', t.queue ? `${t.queue.abandons} 人` : '無資料', t.queue && t.queue.abandons > 0 ? 'warn' : undefined],
       ['收入', fmtMoney(t.revenue)],
       ['成本', fmtMoney(t.cost)],
       ['淨額', fmtSigned(t.net), t.net < 0 ? 'warn' : t.net > 0 ? 'ok' : undefined],
       ['載客率', t.load === null ? '無資料' : `${Math.round(t.load * 100)}%`],
       ['累計', `${r.served} 人・${fmtMoney(r.revenue)}`],
     ]);
+    this.dispatchPane(p.id, r);
     if (r.service) {
       if (r.service.stage === 'work') this.status(`${work}中：維修技師 #${r.service.staffId} 工作中，完成後扣 ${fmtMoney(r.cost)} 並恢復 100%（期間不能移動或拆除）`, 'info');
       else this.status(`維修技師 #${r.service.staffId} 已抵達：暫停新登乘，未付款的排隊遊客離開，乘客完成本輪後開始${work}`, 'info');
@@ -1184,6 +1198,56 @@ export class BuildUi {
       { id: 'demolish', label: `拆除 +${fmtMoney(refund)}`, aria: r.lock ? `拆除（${r.lock}）` : '拆除', tone: 'danger', run: () => this.ctl.requestDemolish() },
       { id: 'close', label: '關閉', aria: '關閉設施資訊', run: () => this.ctl.cancel() },
     ]);
+  }
+
+  /** M11：出發條件設定（最低載客率、最長等待）；「標準」沿用原有行為 */
+  private dispatchPane(id: number, r: RideInfo): void {
+    const d = r.dispatch;
+    this.pane(`dispatch|${id}|${d ? `${d.minLoad}:${d.maxWait}` : 'std'}`, () => {
+      const box = el('div', 'dispatch');
+      box.setAttribute('role', 'group');
+      box.setAttribute('aria-label', '出發條件');
+      const row = (label: string, opts: { text: string; aria: string; on: boolean; disabled?: boolean; run: () => void }[]) => {
+        const w = el('div', 'dispatch-row');
+        w.append(el('span', 'dispatch-k', label));
+        const seg = el('div', 'cap-seg dispatch-seg');
+        for (const o of opts) {
+          const b = el('button', `cap-opt${o.on ? ' active' : ''}`, o.text) as HTMLButtonElement;
+          b.type = 'button';
+          b.setAttribute('aria-label', o.aria);
+          b.setAttribute('aria-pressed', String(o.on));
+          b.disabled = !!o.disabled;
+          b.addEventListener('click', o.run);
+          seg.append(b);
+        }
+        w.append(seg);
+        return w;
+      };
+      const set = (v: { minLoad: number; maxWait: number } | null) => this.rideSrc?.setDispatch(id, v);
+      box.append(
+        row('最低載客', [
+          { text: '標準', aria: '出發條件：標準（原有行為，最長等待 5 秒）', on: !d, run: () => set(null) },
+          ...DISPATCH_RULES.minLoads.map((m) => ({
+            text: `${Math.round(m * 100)}%`,
+            aria: `最低載客率 ${Math.round(m * 100)}%`,
+            on: d?.minLoad === m,
+            run: () => set({ minLoad: m, maxWait: d?.maxWait ?? 10 }),
+          })),
+        ]),
+        row(
+          '最長等待',
+          DISPATCH_RULES.maxWaits.map((w) => ({
+            text: `${w} 秒`,
+            aria: d ? `最長等待 ${w} 秒` : `最長等待 ${w} 秒（請先選擇最低載客率）`,
+            on: d?.maxWait === w,
+            disabled: !d,
+            run: () => d && set({ minLoad: d.minLoad, maxWait: w }),
+          })),
+        ),
+        el('p', 'dispatch-hint', d ? '滿座立即出發；達到最低載客率且沒有遊客等著上車時出發；等待達到上限時只要有乘客就一定出發' : '標準：第一位乘客上車後最多等 5 秒，期間持續上客'),
+      );
+      return [box];
+    });
   }
 
   /**

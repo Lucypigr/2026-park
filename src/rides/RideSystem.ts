@@ -8,8 +8,10 @@ import { willingToPay } from '../economy/pricing';
 import {
   DEFAULT_RIDE_RULES,
   DURABILITY_RULES,
+  isDispatchSetting,
   isRideDef,
   RIDE_SPECS,
+  type DispatchSetting,
   type DurabilityRules,
   type RidePhase,
   type RideRules,
@@ -134,6 +136,8 @@ export interface Ride {
   readonly layout: RideLayout;
   /** 玩家設定：開放／停止營運 */
   open: boolean;
+  /** M11 玩家設定：出發條件（null＝標準，原有行為） */
+  dispatch: DispatchSetting | null;
   /** 玩家設定：目前票價（新加入排隊的遊客適用；已排隊者沿用加入時的價格） */
   price: number;
   /** 入口道路是否連通園區入口 */
@@ -301,8 +305,33 @@ export class RideSystem {
 
   remaining(r: Ride): number | null {
     if (r.phase === 'running' || r.phase === 'testing') return Math.max(0, this.runDuration(r) - r.timer);
-    if (r.phase === 'boarding' && !r.admissionClosed) return Math.max(0, this.rules.boardWindow - r.timer);
+    if (r.phase === 'boarding' && !r.admissionClosed) return Math.max(0, this.boardLimit(r) - r.timer);
     return null;
+  }
+
+  /** M11：本輪最長等待秒數（標準＝boardWindow；自訂＝最長等待） */
+  boardLimit(r: Ride): number {
+    return r.dispatch ? r.dispatch.maxWait : this.rules.boardWindow;
+  }
+
+  /** M11：設定出發條件（null＝標準）；不影響已付款的乘客 */
+  setDispatch(id: number, d: DispatchSetting | null): boolean {
+    const r = this.rides.get(id);
+    if (!r || (d !== null && !isDispatchSetting(d))) return false;
+    r.dispatch = d ? { minLoad: d.minLoad, maxWait: d.maxWait } : null;
+    return true;
+  }
+
+  /** M11：登乘階段是否應停止收客（滿座、等待上限，或達到最低載客率且沒有可立即登乘的遊客） */
+  private closeAdmission(r: Ride, accepting: boolean): boolean {
+    const n = this.admitted(r);
+    if (!accepting || n >= r.spec.capacity) return true;
+    if (r.timer >= this.boardLimit(r)) return true;
+    const d = r.dispatch;
+    if (!d) return false;
+    if (n < Math.ceil(d.minLoad * r.spec.capacity)) return false;
+    const next = r.queue[0];
+    return !next || next.routeIndex < next.route.length;
   }
 
   /** 設施內的遊客數（排隊、登乘、搭乘、下乘中）；大於 0 時禁止移動與拆除 */
@@ -526,6 +555,7 @@ export class RideSystem {
       geoKey: '',
       queueLength: polyLength(layout.queue),
       coaster,
+      dispatch: null,
       qtrace: null,
       qpts: [],
       qlen: 0,
@@ -900,7 +930,7 @@ export class RideSystem {
         r.timer += dt;
         r.admitCooldown -= dt;
         if (!r.admissionClosed) {
-          if (!accepting || r.timer >= this.rules.boardWindow || this.admitted(r) >= r.spec.capacity) r.admissionClosed = true;
+          if (this.closeAdmission(r, accepting)) r.admissionClosed = true;
           else if (r.admitCooldown <= 0 && r.queue.length && this.admit(r)) r.admitCooldown = this.rules.admitInterval;
         }
         if (r.layout.load === 'index') this.indexBoard(r, dt);

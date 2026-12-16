@@ -1,3 +1,4 @@
+import { HEATMAP_MODES, type HeatmapMode } from './economy/HeatmapStats';
 import { getFacility } from './build/catalog';
 import { rideExperience } from './rides/rideRatings';
 import './ui/styles.css';
@@ -194,6 +195,8 @@ function boot(): void {
     },
     /** 遊樂設施營運（測試用） */
     rides: {
+      /** M11：出發條件（與介面相同路徑；null＝標準） */
+      setDispatch: (id: number, d: { minLoad: number; maxWait: number } | null) => game.setRideDispatch(id, d),
       list: () => {
         const rs = game.guests.rides;
         return [...rs.all].map((r) => ({
@@ -204,6 +207,7 @@ function boot(): void {
           connected: r.connected,
           queue: r.queue.length,
           queueMax: rs.queueCap(r),
+          dispatch: r.dispatch,
           queuePath: r.qtrace ? { tiles: r.qtrace.tiles.length, owned: r.qtrace.owned, ok: r.qtrace.ok, reason: r.qtrace.reason, road: r.qtrace.road } : null,
           riders: rs.riders(r),
           capacity: r.spec.capacity,
@@ -427,6 +431,8 @@ function boot(): void {
     },
     /** 每日營運與財務（測試用） */
     ops: {
+      /** M11：經營分析（與介面相同來源；day 省略＝最近一日） */
+      analysis: (day?: number) => game.businessAnalysis(day ?? null),
       state: () => ({ day: game.ops.day, minute: game.ops.minute, phase: game.ops.phase, speed: game.ops.speed, ticket: game.ops.ticketPrice, money: game.state.money, guests: game.guests.count, ...game.ops.todayGuests, today: game.ops.today }),
       open: () => game.ops.open(),
       setSpeed: (s: number) => game.ops.setSpeed(s),
@@ -487,6 +493,22 @@ function boot(): void {
       },
       /** 壓力測試覆寫（例如 200；null 恢復設定）——不寫入存檔、介面不提供 */
       setStressCapacity: (n: number | null) => game.ops.setStressCapacity(n),
+    },
+    /** M11：熱區圖（只切換顯示；統計為固定模擬時間取樣） */
+    heatmap: {
+      mode: (m?: HeatmapMode | null) => {
+        if (m !== undefined) game.setHeatmap(m);
+        return game.world.heatmap.activeMode;
+      },
+      stats: () => ({
+        revision: game.heat.revision,
+        samples: game.heat.samples,
+        max: Object.fromEntries(HEATMAP_MODES.map((k) => [k, game.heat.max(k)])),
+        nonzero: Object.fromEntries(HEATMAP_MODES.map((k) => [k, game.heat.layer(k).reduce((n, v) => n + (v > 0 ? 1 : 0), 0)])),
+      }),
+      valueAt: (m: HeatmapMode, x: number, z: number) => game.heat.valueAt(m, x, z),
+      updates: () => game.world.heatmap.updates,
+      panel: () => ({ open: game.heatPanel.isOpen }),
     },
     /** M08-C：土地（購買走與介面相同的 ParkOps 路徑，含全部條件檢查與扣款） */
     land: {

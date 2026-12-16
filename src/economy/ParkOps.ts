@@ -68,6 +68,36 @@ export interface RideDayStats {
   repairs: number;
   upkeep: number;
   downtime: number;
+  /** M11：已登乘乘客的排隊秒數合計／人數／最大值；中途放棄排隊（逾時、迫切需求）人數 */
+  waitSum: number;
+  waitN: number;
+  waitMax: number;
+  abandons: number;
+}
+
+/** M11：設施排隊統計（v9 以前的舊報表為 null） */
+export interface RideQueueReport {
+  /** 已登乘乘客的平均／最長排隊秒數（沒有乘客為 null） */
+  readonly avg: number | null;
+  readonly max: number | null;
+  readonly riders: number;
+  /** 中途放棄排隊人數（逾時、迫切需求） */
+  readonly abandons: number;
+}
+
+/** M11：每日營運分析資料（v9 以前的舊報表為 null，介面顯示「無資料」） */
+export interface OpsDayReport {
+  /** 當日園區模擬容量 */
+  readonly capacity: number;
+  /** 已登乘乘客的平均／最長排隊秒數（全園；沒有乘客為 null） */
+  readonly waitAvg: number | null;
+  readonly waitMax: number | null;
+  readonly waitN: number;
+  /** 中途放棄排隊人數 */
+  readonly abandons: number;
+  /** 正常離園遊客的平均停留秒數（模擬秒；沒有離園為 null）與人數 */
+  readonly stayAvg: number | null;
+  readonly stayN: number;
 }
 
 export interface RideReport {
@@ -87,6 +117,8 @@ export interface RideReport {
   readonly repairs: number;
   readonly upkeep: number;
   readonly downtime: number;
+  /** M11：排隊時間與放棄人數（舊報表為 null） */
+  readonly queue: RideQueueReport | null;
 }
 
 /** M07-B：每日保養與維修統計 */
@@ -199,6 +231,8 @@ export interface DayReport {
   readonly profiles: ProfileReport | null;
   // —— M09-C：群組遊客（v7 以前的舊報表沒有資料，為 null，介面顯示「無資料」） ——
   readonly groups: GroupReport | null;
+  // —— M11：營運分析（v9 以前的舊報表為 null） ——
+  readonly ops: OpsDayReport | null;
 }
 
 /** M09-C：一種群組類型的當日統計（人數、花費、搭乘皆以「人」計；groups 為組數，單人每人一組） */
@@ -338,6 +372,8 @@ export class ParkOps {
   private profileStats = zeroProfileStats();
   /** M09-C：今日群組統計 */
   private groupStats = zeroGroupStats();
+  /** M11：營運分析的當日累計（排隊時間、放棄、停留時間） */
+  private opsStats = zeroOpsStats();
   private abnormalLeaves = 0;
   private satisfactionSum = 0;
   private lost = new Map<MoodReason, { points: number; guests: number }>();
@@ -520,6 +556,24 @@ export class ParkOps {
   }
 
   /** M09-C：今日群組統計（結算畫面時為剛結算的那一天） */
+  /** M11：今日營運分析資料（目前累計） */
+  get opsToday(): OpsDayReport {
+    return this.opsReport();
+  }
+
+  private opsReport(): OpsDayReport {
+    const o = this.opsStats;
+    return {
+      capacity: this.guests.capacity,
+      waitAvg: o.waitN ? o.waitSum / o.waitN : null,
+      waitMax: o.waitN ? o.waitMax : null,
+      waitN: o.waitN,
+      abandons: o.abandons,
+      stayAvg: o.stayN ? o.staySum / o.stayN : null,
+      stayN: o.stayN,
+    };
+  }
+
   get groupsToday(): GroupReport {
     if (this.phase === 'settlement' && this.lastReport?.groups) return this.lastReport.groups;
     return this.groupReport();
@@ -983,6 +1037,7 @@ export class ParkOps {
     this.guestsLeft = 0;
     this.earlyLeaves = 0;
     this.profileStats = zeroProfileStats();
+    this.opsStats = zeroOpsStats();
     this.abnormalLeaves = 0;
     this.satisfactionSum = 0;
     this.lost = new Map();
@@ -1143,6 +1198,7 @@ export class ParkOps {
       demand,
       profiles: this.profileReport(),
       groups: this.groupReport(),
+      ops: this.opsReport(),
     };
     this.reports.push(report);
     while (this.reports.length > this.config.historyDays) this.reports.shift();
@@ -1161,6 +1217,7 @@ export class ParkOps {
     this.earlyLeaves = 0;
     this.profileStats = zeroProfileStats();
     this.groupStats = zeroGroupStats();
+    this.opsStats = zeroOpsStats();
     this.abnormalLeaves = 0;
     this.satisfactionSum = 0;
     this.lost = new Map();
@@ -1219,6 +1276,13 @@ export class ParkOps {
         const s = this.statsFor(e.placement.id, e.placement.def.id, e.placement.def.name);
         s.riders++;
         s.revenue += e.amount;
+        // M11：排隊時間（登乘付款時的已排隊秒數）
+        s.waitSum += e.wait;
+        s.waitN++;
+        s.waitMax = Math.max(s.waitMax, e.wait);
+        this.opsStats.waitSum += e.wait;
+        this.opsStats.waitN++;
+        this.opsStats.waitMax = Math.max(this.opsStats.waitMax, e.wait);
         this.groupStats.byType[e.guest.groupType].ride += e.amount;
         break;
       }
@@ -1245,6 +1309,9 @@ export class ParkOps {
         if (g.peakNausea >= NAUSEA_RULES.strongAt) ps.highNausea++;
         if (e.reason === 'left') {
           this.guestsLeft++;
+          // M11：停留時間（入園到離園的模擬秒數）
+          this.opsStats.staySum += Math.max(0, this.guests.time - g.enteredAt);
+          this.opsStats.stayN++;
           this.satisfactionSum += g.satisfaction;
           if (g.earlyLeave) this.earlyLeaves++;
           if (g.earlyLeave) this.groupStats.earlyLeave[g.earlyReason ?? 'mood']++;
@@ -1276,6 +1343,13 @@ export class ParkOps {
         if (e.task === 'litter') this.cleaningStats.litterCleaned++;
         else if (e.task === 'bin') this.cleaningStats.binsEmptied++;
         else this.cleaningStats.restroomsCleaned++;
+        break;
+      case 'leave-ride':
+        // M11：中途放棄排隊（逾時、迫切需求）；停止營運／故障／斷路造成的離開不算放棄
+        if (e.reason === 'timeout' || e.reason === 'urgent') {
+          this.statsFor(e.placement.id, e.placement.def.id, e.placement.def.name).abandons++;
+          this.opsStats.abandons++;
+        }
         break;
       case 'ride-breakdown':
         this.statsFor(e.placement.id, e.placement.def.id, e.placement.def.name).breakdowns++;
@@ -1309,7 +1383,7 @@ export class ParkOps {
   }
 
   private emptyStats(id: number, defId: string, name: string): RideDayStats {
-    return { id, defId, name, riders: 0, runs: 0, seats: 0, revenue: 0, cost: 0, breakdowns: 0, maints: 0, repairs: 0, upkeep: 0, downtime: 0 };
+    return { id, defId, name, riders: 0, runs: 0, seats: 0, revenue: 0, cost: 0, breakdowns: 0, maints: 0, repairs: 0, upkeep: 0, downtime: 0, waitSum: 0, waitN: 0, waitMax: 0, abandons: 0 };
   }
 
   private emit(): void {
@@ -1360,7 +1434,12 @@ function toRideReport(s: RideDayStats): RideReport {
     repairs: s.repairs,
     upkeep: s.upkeep,
     downtime: s.downtime,
+    queue: { avg: s.waitN ? s.waitSum / s.waitN : null, max: s.waitN ? s.waitMax : null, riders: s.waitN, abandons: s.abandons },
   };
+}
+
+function zeroOpsStats() {
+  return { waitSum: 0, waitN: 0, waitMax: 0, abandons: 0, staySum: 0, stayN: 0 };
 }
 
 function topComplaints(lost: ReadonlyMap<MoodReason, { points: number; guests: number }>, limit: number): ComplaintStat[] {

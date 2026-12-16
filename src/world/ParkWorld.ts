@@ -8,6 +8,7 @@ import { LitterView } from './LitterView';
 import { RideAlertView } from './RideAlertView';
 import { createGridOverlay } from './GridOverlay';
 import { LandView } from './LandView';
+import { HeatmapView } from './HeatmapView';
 import { SceneryView } from './Scenery';
 import { createSceneryLayout, type SceneryLayout, type WorldRect } from './sceneryLayout';
 import { buildTerrain } from './Terrain';
@@ -34,6 +35,8 @@ export class ParkWorld {
   readonly alerts: RideAlertView;
   /** M08-C：已擁有土地的草皮、圍籬、樹木與土地管理疊加層 */
   readonly land: LandView;
+  /** M11 熱區覆蓋層 */
+  readonly heatmap: HeatmapView;
   readonly sceneryView: SceneryView;
   private readonly materials: MaterialLibrary;
 
@@ -67,6 +70,8 @@ export class ParkWorld {
     this.root.add(this.litter.root);
     this.alerts = new RideAlertView(map);
     this.root.add(this.alerts.root);
+    this.heatmap = new HeatmapView(map);
+    this.root.add(this.heatmap.mesh);
 
     this.grid = createGridOverlay(map, this.land.mask);
     this.root.add(this.grid);
@@ -94,6 +99,7 @@ export class ParkWorld {
       }
     });
     this.buildings.dispose();
+    this.heatmap.dispose();
     this.guests.dispose();
     this.staff.dispose();
     this.litter.dispose();

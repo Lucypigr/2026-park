@@ -225,13 +225,32 @@ test('舊存檔遷移到 v10（九個真實存檔，含 v0.5.0）：容量 50、
     assert.equal(v10.version, 10, name);
     assert.equal(v9.park.land.mapVersion, 1, name);
     assert.deepEqual(v10.park.land, { ...v9.park.land, mapVersion: 2, x0: -32, z0: -64, width: 96, depth: 96 }, name);
-    assert.deepEqual(v10.park.ops, { ...v9.park.ops, capacity: 50 }, name);
+    // ops：補上容量 50；舊報表補上 ops: null 與每座設施 queue: null（無資料），其餘不變
+    const reports9 = (v9.park.ops.reports ?? []) as Record<string, unknown>[];
+    const reports10 = (v10.park.ops.reports ?? []) as Record<string, unknown>[];
+    assert.equal(reports10.length, reports9.length, name);
+    reports10.forEach((r, i) => {
+      assert.equal(r.ops, null, name);
+      const rides = r.rides as Record<string, unknown>[];
+      assert.ok(rides.every((x) => x.queue === null), name);
+      const { ops: _o, rides: _r, ...rest } = r;
+      const { rides: _r9, ...rest9 } = reports9[i]!;
+      assert.deepEqual(rest, rest9, name);
+      assert.deepEqual(rides.map(({ queue: _q, ...x }) => x), reports9[i]!.rides, name);
+    });
+    const { reports: _rp10, ...ops10 } = v10.park.ops;
+    const { reports: _rp9, ...ops9 } = v9.park.ops;
+    assert.deepEqual(ops10, { ...ops9, capacity: 50 }, name);
+    // 設施：補上出發條件 null（標準，原有行為）
+    const rides10 = v10.park.rides as Record<string, unknown>[];
+    assert.ok(rides10.every((r) => r.dispatch === null), name);
+    assert.deepEqual(rides10.map(({ dispatch: _d, ...r }) => r), v9.park.rides, name);
     // 建築：只補上 link: null（舊存檔沒有專用排隊道路），座標與其餘欄位不變
     const pl10 = v10.park.placements as Record<string, unknown>[];
     assert.ok(pl10.every((p) => p.link === null), name);
     assert.deepEqual(pl10.map(({ link: _l, ...p }) => p), v9.park.placements, name);
-    const { land: _a, ops: _b, placements: _p9, ...rest9 } = v9.park;
-    const { land: _c, ops: _d, placements: _p10, ...rest10 } = v10.park;
+    const { land: _a, ops: _b, placements: _p9, rides: _r9, ...rest9 } = v9.park;
+    const { land: _c, ops: _d, placements: _p10, rides: _r10, ...rest10 } = v10.park;
     assert.deepEqual(rest10, rest9, `${name} 其他資料不變`);
     const w = world();
     const park = parseSave(text, w.env).park;

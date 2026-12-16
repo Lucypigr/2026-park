@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { CameraRig, deg } from '../camera/CameraRig';
 import { GUEST_STATE_LABELS, type Guest } from '../guests/Guest';
-import { DEFAULT_GUEST_CONFIG, MAX_GUEST_SLOTS } from '../guests/guestConfig';
+import { CAPACITY_RULES, DEFAULT_GUEST_CONFIG, MAX_GUEST_SLOTS } from '../guests/guestConfig';
 import { AGE_LABELS, GROUP_RULES, GROUP_STATE_LABELS, GROUP_TYPE_LABELS } from '../guests/groups';
 
 /**
@@ -38,7 +38,10 @@ import { BuildUi, type BinInfo, type GuestGroupInfo, type GuestInfo, type QueueP
 import { StaffPanel, type StaffPanelSource } from '../ui/StaffPanel';
 import { STAFF_KINDS, STAFF_RULES, STAFF_STATE_LABELS, TASK_LABELS } from '../staff/staffConfig';
 import type { Staff } from '../staff/StaffSystem';
-import { NEED_KEYS, NEED_LABELS } from '../guests/needsConfig';
+import { NEED_KEYS, NEED_LABELS, urgentBelow } from '../guests/needsConfig';
+import { analyzeDay, netInvestment, type BusinessAnalysis } from '../economy/analysis';
+import { HeatmapPanel } from '../ui/HeatmapPanel';
+import { HeatmapStats, type HeatGuest, type HeatInput, type HeatmapMode, type HeatQueue } from '../economy/HeatmapStats';
 import { GUEST_PROFILES, NAUSEA_LEVEL_LABELS, nauseaLevel, PROFILE_KEYS } from '../guests/guestProfiles';
 import { SERVICE_STATUS_LABELS } from '../services/serviceConfig';
 import { ECONOMY, type Speed } from '../economy/economyConfig';
@@ -62,6 +65,7 @@ import type { RideAlert } from '../world/RideAlertView';
 import { accessTiles } from '../build/footprint';
 import { QUEUE_RULES, queueCapacity } from '../build/queuePaths';
 import type { Ride } from '../rides/RideSystem';
+import { isDispatchSetting } from '../rides/rideConfig';
 import { RidePoses } from '../world/RidePoses';
 import { SkinThumbnails } from '../world/SkinThumbnails';
 import { LandLabels, LandPanel } from '../ui/LandPanel';
@@ -95,11 +99,16 @@ export class Game implements SaveHost {
   readonly clock = new GameClock();
   readonly finance: Finance;
   readonly ops: ParkOps;
+  /** M11：熱區統計（固定模擬時間取樣） */
+  readonly heat: HeatmapStats;
+  private heatDay = -1;
   readonly opsPanel: OpsPanel;
   /** M07-A：員工管理 */
   readonly staffPanel: StaffPanel;
   /** M08-C：土地管理模式、面板與地塊標籤 */
   readonly landPanel: LandPanel;
+  /** M11：熱區圖面板 */
+  readonly heatPanel: HeatmapPanel;
   private readonly landLabels: LandLabels;
   private landModeOn = false;
   private landSel: number | null = null;
@@ -176,6 +185,7 @@ export class Game implements SaveHost {
       },
       openStaff: () => this.toggleStaffPanel(),
       toggleLand: () => this.setLandMode(!this.landMode),
+      toggleHeatmap: () => this.setHeatmap(this.world.heatmap.activeMode ? null : 'density'),
     });
 
     // —— 建造系統（資料 → 道路網 → 互動 → 視圖／UI）；所有資金變動經由 Finance 記帳 ——
@@ -197,6 +207,9 @@ export class Game implements SaveHost {
     );
     this.thumbs.subscribe(() => this.buildUi.refreshContext());
     this.ops = new ParkOps(this.clock, this.state, this.finance, this.guests);
+    // M11：熱區統計（只讀；每 2 模擬秒取樣一次，與開關無關）
+    this.heat = new HeatmapStats({ x0: this.park.map.x0, z0: this.park.map.z0, width: this.park.map.width, depth: this.park.map.depth });
+    this.guests.observeSteps((t) => this.heat.tick(t, () => this.heatInput()));
     this.ops.attachLand(this.park.land);
     if (BENCH_GUESTS > 0) this.ops.setStressCapacity(BENCH_GUESTS);
     // M10：新建遊樂設施依歷史最高園區等級解鎖（聲望下降不收回；已建設施不受影響）
@@ -253,6 +266,12 @@ export class Game implements SaveHost {
     });
     this.buildUi.setRideSource({
       info: (id) => this.rideInfo(id),
+      setDispatch: (id, d) => {
+        if (!this.setRideDispatch(id, d)) return;
+        const name = this.buildings.get(id)?.def.name ?? '設施';
+        this.build.announce(d ? `${name}出發條件：載客 ≥ ${Math.round(d.minLoad * 100)}%、最長等待 ${d.maxWait} 秒` : `${name}出發條件：標準`, 'ok');
+        this.buildUi.refreshContext();
+      },
       setOpen: (id, open) => {
         if (!this.guests.setRideOpen(id, open)) return;
         this.saves.changed();
@@ -331,6 +350,11 @@ export class Game implements SaveHost {
       select: (id) => this.selectChunk(id ?? -1),
       buy: (id, expect) => this.buyLand(id, expect),
       close: () => this.setLandMode(false),
+    });
+    this.heatPanel = new HeatmapPanel(this.hud.root, {
+      mode: () => this.world.heatmap.activeMode,
+      setMode: (m) => this.setHeatmap(m),
+      scale: (m) => ({ max: this.heat.max(m), scaleMax: this.heat.scaleMax(m), samples: this.heat.samples }),
     });
     this.rideViewBar = new RideViewBar(this.hud.root, {
       setMode: (m) => this.setRideViewMode(m),
@@ -499,6 +523,59 @@ export class Game implements SaveHost {
     return this.selectedGuest;
   }
 
+  /** M11：經營分析（已結算報表＋財務累計的淨投資；只讀） */
+  businessAnalysis(day: number | null): BusinessAnalysis | null {
+    const hist = this.ops.history;
+    if (!hist.length) return null;
+    const r = (day === null ? undefined : hist.find((h) => h.day === day)) ?? hist[hist.length - 1]!;
+    const f = this.finance;
+    const inv = netInvestment({ build: f.totalOf('build'), upgrade: f.totalOf('ride-upgrade'), skin: f.totalOf('ride-skin'), land: f.totalOf('land'), refund: f.totalOf('refund') });
+    return analyzeDay(r, hist, inv, Math.max(...CAPACITY_RULES.options));
+  }
+
+  /** M11：熱區取樣輸入（只讀遊客、設施隊伍與垃圾） */
+  private heatInput(): HeatInput {
+    const nc = this.guests.needs;
+    const strong = this.guests.nauseaRules.strongAt;
+    const guests: HeatGuest[] = [];
+    for (const g of this.guests.all) {
+      let unmet = g.nausea >= strong;
+      if (!unmet) for (const k of NEED_KEYS) if (g.needs[k] < urgentBelow(nc, k)) unmet = true;
+      guests.push({ x: g.x, z: g.z, walking: g.state === 'walking' || g.state === 'leaving' || g.state === 'choosing', unmet });
+    }
+    const rs = this.guests.rides;
+    const queues: HeatQueue[] = [];
+    for (const r of rs.all) {
+      const cap = rs.queueCap(r);
+      const ratio = cap > 0 ? r.queue.length / cap : 0;
+      if (r.qtrace) queues.push({ tiles: r.qtrace.tiles, ratio });
+      else {
+        const p = r.placement;
+        const a = accessTiles(p.def, p.x, p.z, p.rot).find((t) => t.kind === 'entrance');
+        if (a) queues.push({ tiles: [a.cell], ratio });
+      }
+    }
+    const litter: [number, number][] = [];
+    for (const [i, ids] of this.guests.cleaning.tiles) litter.push([i, ids.length]);
+    return { guests, queues, litter };
+  }
+
+  /** M11：熱區模式（null＝關閉）；只切換顯示，不改變模擬、時間或資金 */
+  setHeatmap(mode: HeatmapMode | null): void {
+    this.world.heatmap.setMode(mode);
+    this.world.heatmap.sync(this.heat);
+    this.hud.setHeatmap(mode !== null);
+    this.heatPanel.render();
+  }
+
+  /** M11：設定出發條件（null＝標準）；成功後排入自動存檔 */
+  setRideDispatch(id: number, d: { minLoad: number; maxWait: number } | null): boolean {
+    if (d !== null && !isDispatchSetting(d)) return false;
+    if (!this.guests.rides.setDispatch(id, d)) return false;
+    this.saves.changed();
+    return true;
+  }
+
   /** M11：專用排隊道路狀態與容量組成（簡易排隊為 null） */
   private queuePathInfo(r: Ride): QueuePathInfo | null {
     const tr = r.qtrace;
@@ -520,7 +597,11 @@ export class Game implements SaveHost {
       reference: r.spec.price,
       runCost: r.spec.runCost,
       share: acceptShare(r.price, r.spec.price, ECONOMY.toleranceMin, ECONOMY.toleranceMax),
-      today: this.ops.rideToday(id) ?? { riders: 0, runs: 0, revenue: 0, cost: 0, net: 0, load: null },
+      today: this.ops.rideToday(id) ?? { riders: 0, runs: 0, revenue: 0, cost: 0, net: 0, load: null, queue: null },
+      dispatch: r.dispatch,
+      boardLimit: rs.boardLimit(r),
+      admitted: rs.admitted(r),
+      runTime: rs.runDuration(r),
       queue: r.queue.length,
       queueMax: rs.queueCap(r),
       queuePath: this.queuePathInfo(r),
@@ -1240,6 +1321,7 @@ export class Game implements SaveHost {
         return `${p?.def.name ?? '已拆除設施'} #${id}`;
       },
       history: () => ops().history,
+      analysis: (day) => this.businessAnalysis(day),
       open: () => this.startDay(),
       setTicket: (p) => {
         const v = ops().setTicketPrice(p);
@@ -1367,6 +1449,13 @@ export class Game implements SaveHost {
     this.world.guests.update(this.guests.all, alpha, simDt, this.selectedGuest, this.ridePoses);
     this.world.staff.update(this.onDutyStaff(), alpha, simDt, this.selectedStaff);
     this.world.litter.update(this.guests.cleaning);
+    if (this.heatDay !== this.ops.day) {
+      // 新的營業日：通行量歸零
+      this.heatDay = this.ops.day;
+      this.heat.resetDay();
+    }
+    this.world.heatmap.sync(this.heat);
+    if (this.heatPanel.isOpen) this.heatPanel.render();
     this.world.alerts.update(this.rideAlerts(), simDt);
     this.updateClock();
     // 情境列與營運面板即時更新：選取中的遊客、營業中提示、選取中的遊樂設施營運資料
@@ -1471,6 +1560,7 @@ export class Game implements SaveHost {
   /** 以已驗證的存檔資料取代遊戲狀態（不扣款、不重複結算），並重設選取、建造模式與面板 */
   loadPark(park: ParkSave): void {
     this.exitRideView();
+    this.heat.clear();
     this.loadingSave = true;
     try {
       applyPark(this, park);

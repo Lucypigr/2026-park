@@ -5,14 +5,14 @@ import { RoadNetwork } from '../build/RoadNetwork';
 import type { Rotation } from '../build/footprint';
 import { ECONOMY, type Speed } from '../economy/economyConfig';
 import { FINANCE_KINDS, isIncomeKind, type FinanceKind, type FinanceRecord, type KindTotals } from '../economy/Finance';
-import type { DayReport, DemandReport, GroupReport, GroupTypeStats, ProfileReport, SafePhase } from '../economy/ParkOps';
+import type { DayReport, DemandReport, GroupReport, GroupTypeStats, OpsDayReport, ProfileReport, RideQueueReport, SafePhase } from '../economy/ParkOps';
 import { AGE_CLASSES, GROUP_TYPES, type AgeClass, type GroupLeaveReason, type GroupType } from '../guests/groups';
 import { PROFILE_KEYS, type ProfileKey } from '../guests/guestProfiles';
 import { levelFor, MAX_LEVEL, REPUTATION_RULES, type ReputationDay, type ReputationSnapshot } from '../economy/reputation';
 import { GridMap } from '../map/GridMap';
 import { LAND_RULES, LAND_RULES_M08C, LandOwnership, type LandPurchase, type LandRules } from '../map/land';
 import type { EntranceArea } from '../map/parkLayout';
-import { DURABILITY_RULES, isRideDef } from '../rides/rideConfig';
+import { DURABILITY_RULES, isDispatchSetting, isRideDef, type DispatchSetting } from '../rides/rideConfig';
 import { BLUEPRINTS, isCoasterModel } from '../rides/coaster/blueprints';
 import { DEFAULT_SKIN, isSkin, MAX_TIER, SKIN_IDS, UPGRADE_TRACKS, type RideSkin, type RideUpgrades } from '../rides/rideUpgrades';
 import { isServiceDef, SERVICE_SPECS } from '../services/serviceConfig';
@@ -80,6 +80,8 @@ export interface RideSave {
   readonly skinSpent: number;
   /** v9：雲霄飛車（藍圖 id、是否已通過測試運轉）；其他遊樂設施為 null */
   readonly coaster: CoasterSave | null;
+  /** M11：出發條件（null＝標準，原有行為） */
+  readonly dispatch: DispatchSetting | null;
 }
 
 export interface CoasterSave {
@@ -254,6 +256,19 @@ function migrateV9toV10(raw: Record<string, unknown>): Record<string, unknown> {
   const park: Record<string, unknown> = { ...raw.park };
   if (isObj(park.ops)) park.ops = { capacity: CAPACITY_RULES.legacy, ...park.ops };
   if (isObj(park.land)) park.land = migrateLandV1toV2(park.land);
+  // M11：設施補上出發條件（null＝標準，原有行為）；舊報表的營運分析與設施排隊統計為 null（無資料）
+  if (Array.isArray(park.rides)) park.rides = park.rides.map((r) => (isObj(r) ? { dispatch: null, ...r } : r));
+  if (isObj(park.ops)) {
+    const ops = park.ops;
+    if (Array.isArray(ops.reports)) {
+      park.ops = {
+        ...ops,
+        reports: ops.reports.map((r) =>
+          isObj(r) ? { ops: null, ...r, rides: Array.isArray(r.rides) ? r.rides.map((x) => (isObj(x) ? { queue: null, ...x } : x)) : r.rides } : r,
+        ),
+      };
+    }
+  }
   // M11：建築補上專用排隊道路的所屬設施（舊存檔沒有排隊道路，一律 null）
   if (Array.isArray(park.placements)) park.placements = park.placements.map((p) => (isObj(p) ? { link: null, ...p } : p));
   return { ...raw, park };
@@ -706,6 +721,7 @@ function validatePark(v: V, raw: unknown, env: SaveEnv): ParkSave {
       ...rideCondition(e, o),
       ...rideUpgradeSave(e, o),
       coaster: rideCoasterSave(e, o, pl?.type ?? ''),
+      dispatch: o.dispatch === null ? null : isDispatchSetting(o.dispatch) ? { minLoad: o.dispatch.minLoad, maxWait: o.dispatch.maxWait } : e.at('dispatch').fail('出發條件不正確'),
     };
   });
   const sv = v.at('services');
@@ -1078,6 +1094,7 @@ function validateReport(v: V, raw: unknown): DayReport {
       repairs: e.at('repairs').num(x.repairs, { int: true, min: 0 }),
       upkeep: e.at('upkeep').num(x.upkeep, { min: 0 }),
       downtime: e.at('downtime').num(x.downtime, { min: 0 }),
+      queue: x.queue === null ? null : validateRideQueue(e.at('queue'), x.queue, e.at('riders').num(x.riders, { int: true, min: 0 })),
     };
   });
   const sv = v.at('services');
@@ -1184,7 +1201,42 @@ function validateReport(v: V, raw: unknown): DayReport {
     demand: o.demand === null ? null : validateDemand(v.at('demand'), o.demand, nums.admissions, nums.rejected),
     profiles: o.profiles === null ? null : validateProfiles(v.at('profiles'), o.profiles, nums, rejectReasons.intensity),
     groups: o.groups === null ? null : validateGroups(v.at('groups'), o.groups, nums),
+    ops: o.ops === null ? null : validateOpsDay(v.at('ops'), o.ops, rides, nums.guestsLeft),
   };
+}
+
+/** M11：設施排隊統計（排隊人數＝當日搭乘人次；平均 ≤ 最長） */
+function validateRideQueue(v: V, raw: unknown, riders: number): RideQueueReport {
+  const o = v.obj(raw);
+  const n = v.at('riders').num(o.riders, { int: true, min: 0 });
+  if (n !== riders) v.at('riders').fail('與搭乘人次不一致');
+  const avg = o.avg === null ? null : v.at('avg').num(o.avg, { min: 0 });
+  const max = o.max === null ? null : v.at('max').num(o.max, { min: 0 });
+  if ((n === 0) !== (avg === null) || (n === 0) !== (max === null)) v.fail('排隊時間與人數不一致');
+  if (avg !== null && max !== null && avg > max + 1e-9) v.fail('平均排隊時間大於最長排隊時間');
+  return { avg, max, riders: n, abandons: v.at('abandons').num(o.abandons, { int: true, min: 0 }) };
+}
+
+/** M11：每日營運分析資料（排隊人數／放棄人數＝各設施合計；停留人數＝正常離園人數） */
+function validateOpsDay(v: V, raw: unknown, rides: readonly { queue: RideQueueReport | null }[], guestsLeft: number): OpsDayReport {
+  const o = v.obj(raw);
+  const capacity = v.at('capacity').num(o.capacity, { int: true, min: 1, max: 10000 });
+  const waitN = v.at('waitN').num(o.waitN, { int: true, min: 0 });
+  const abandons = v.at('abandons').num(o.abandons, { int: true, min: 0 });
+  const waitAvg = o.waitAvg === null ? null : v.at('waitAvg').num(o.waitAvg, { min: 0 });
+  const waitMax = o.waitMax === null ? null : v.at('waitMax').num(o.waitMax, { min: 0 });
+  if ((waitN === 0) !== (waitAvg === null) || (waitN === 0) !== (waitMax === null)) v.fail('排隊時間與人數不一致');
+  if (rides.every((r) => r.queue)) {
+    const sumN = rides.reduce((s, r) => s + (r.queue?.riders ?? 0), 0);
+    const sumA = rides.reduce((s, r) => s + (r.queue?.abandons ?? 0), 0);
+    if (sumN !== waitN) v.at('waitN').fail('與各設施排隊人數合計不一致');
+    if (sumA !== abandons) v.at('abandons').fail('與各設施放棄人數合計不一致');
+  }
+  const stayN = v.at('stayN').num(o.stayN, { int: true, min: 0 });
+  if (stayN !== guestsLeft) v.at('stayN').fail('與離園人數不一致');
+  const stayAvg = o.stayAvg === null ? null : v.at('stayAvg').num(o.stayAvg, { min: 0 });
+  if ((stayN === 0) !== (stayAvg === null)) v.fail('停留時間與人數不一致');
+  return { capacity, waitAvg, waitMax, waitN, abandons, stayAvg, stayN };
 }
 
 /** M09-C：每日群組統計（各類型合計須與報表的入園、搭乘、各項收入、離園、提早離園一致） */
