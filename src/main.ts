@@ -55,7 +55,7 @@ function boot(): void {
     camera: () => ({ ...game.rig.state }),
     /** M10：建造資料（測試用） */
     catalog: (id: string) => getFacility(id),
-    perf: () => ({ ...game.perfSnapshot }),
+    perf: () => ({ ...game.perfSnapshot, guestDetail: game.world.guests.detail, ppu: game.rig.pixelsPerUnit }),
     quality: () => ({ quality: game.render.currentQuality, pixelRatio: game.render.pixelRatio, shadow: game.render.lighting.sun.shadow.mapSize.x }),
     inputMode: () => game.input.activeMode,
     /** 建造系統（測試用） */
@@ -456,7 +456,7 @@ function boot(): void {
         demand: game.ops.demandToday,
         history: game.ops.reputation.history,
         spawnAttempts: game.guests.stats.spawnAttempts,
-        maxGuests: game.guests.config.maxGuests,
+        maxGuests: game.guests.capacity,
       }),
       /** 測試注入聲望（只在準備中；保留最後更新日，之後的結算照常更新一次） */
       setReputation: (value: number, maxLevel?: number) => {
@@ -466,6 +466,21 @@ function boot(): void {
         game.ops.notify();
         return true;
       },
+      /** M11：園區模擬容量（與介面相同的 ParkOps 路徑：只在準備中或結算、只接受 50／100／150） */
+      capacity: () => ({
+        setting: game.ops.capacity,
+        effective: game.ops.effectiveCapacity,
+        stress: game.ops.capacityStress,
+        adjustable: game.ops.capacityAdjustable,
+        legacyHint: game.ops.capacityLegacyHint,
+      }),
+      setCapacity: (n: number) => {
+        const r = game.ops.setCapacity(n);
+        if (r.ok) game.saves.changed();
+        return r;
+      },
+      /** 壓力測試覆寫（例如 200；null 恢復設定）——不寫入存檔、介面不提供 */
+      setStressCapacity: (n: number | null) => game.ops.setStressCapacity(n),
     },
     /** M08-C：土地（購買走與介面相同的 ParkOps 路徑，含全部條件檢查與扣款） */
     land: {

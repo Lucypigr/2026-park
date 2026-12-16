@@ -1,3 +1,4 @@
+import { CAPACITY_RULES } from '../guests/guestConfig';
 import { ECONOMY, fmtClock, minutesPerSecond } from '../economy/economyConfig';
 import { FINANCE_KINDS, FINANCE_LABELS, type FinanceKind, type FinanceRecord, type KindTotals } from '../economy/Finance';
 import {
@@ -57,6 +58,18 @@ export interface OpsSource {
   open(): void;
   setTicket(price: number): number;
   nextDay(): void;
+  /** M11：園區模擬容量 */
+  capacity(): OpsCapacity;
+  setCapacity(n: number): { ok: boolean; reason?: string };
+}
+
+/** M11：營運面板的園區模擬容量 */
+export interface OpsCapacity {
+  readonly setting: number;
+  readonly effective: number;
+  readonly stress: number | null;
+  readonly adjustable: boolean;
+  readonly legacyHint: string | null;
 }
 
 /** M07-A：營運面板的清潔與員工摘要 */
@@ -150,6 +163,9 @@ export class OpsPanel {
   private readonly openBtn: HTMLButtonElement;
   private readonly ticket: PriceStepper;
   private readonly ticketHint: HTMLElement;
+  private readonly capBtns = new Map<number, HTMLButtonElement>();
+  private readonly capHint: HTMLElement;
+  private capKey = '';
   private readonly recordsView: HTMLElement;
   private readonly recordsList: HTMLElement;
   private readonly recordsFilter: HTMLSelectElement;
@@ -209,8 +225,32 @@ export class OpsPanel {
     this.openBtn.dataset.action = 'ops-open';
     this.openBtn.setAttribute('aria-label', '開始營業');
     this.openBtn.addEventListener('click', () => src.open());
+    // M11：園區模擬容量（只在準備中或結算時可調整；與畫質設定分開，不隨 FPS 自動改變）
+    const capRow = el('div', 'ops-ticket ops-capacity');
+    const capHead = el('div', 'cap-head');
+    capHead.append(el('span', 'ps-label', '園區模擬容量'));
+    const capSeg = el('div', 'cap-seg');
+    capSeg.setAttribute('role', 'radiogroup');
+    capSeg.setAttribute('aria-label', '園區模擬容量');
+    for (const n of CAPACITY_RULES.options) {
+      const b = el('button', 'cap-opt', `${CAPACITY_RULES.labels[n]} ${n}`) as HTMLButtonElement;
+      b.type = 'button';
+      b.dataset.cap = String(n);
+      b.setAttribute('role', 'radio');
+      b.setAttribute('aria-label', `園區模擬容量：${CAPACITY_RULES.labels[n]} ${n} 人`);
+      b.addEventListener('click', () => {
+        const r = src.setCapacity(n);
+        if (!r.ok && r.reason) this.capHint.textContent = r.reason;
+        this.refresh(true);
+      });
+      this.capBtns.set(n, b);
+      capSeg.append(b);
+    }
+    capHead.append(capSeg);
+    this.capHint = el('div', 'ops-hint cap-hint');
+    capRow.append(capHead, this.capHint);
     this.opsDynamic = el('div', 'ops-dynamic');
-    this.opsView.append(ticketRow, this.openBtn, this.opsDynamic);
+    this.opsView.append(ticketRow, capRow, this.openBtn, this.opsDynamic);
 
     this.recordsView = el('div', 'ops-view ops-records');
     // 類型篩選：票價紀錄數量多，篩選後仍可查到門票、成本、建造等紀錄
@@ -289,6 +329,7 @@ export class OpsPanel {
     const share = s.acceptShare(s.ticketPrice);
     this.ticketHint.textContent = `參考價 ${money(s.ticketReference)}・預估約 ${Math.round(share * 100)}% 遊客願意付費入園；調整只影響之後入園的遊客`;
     this.openBtn.hidden = s.phase !== 'preparing';
+    this.renderCapacity();
     const t = s.today();
     const g = s.todayGuests();
     const warn = s.warning();
@@ -364,6 +405,24 @@ export class OpsPanel {
       row('今日清潔', `清除垃圾 ${c.today.litterCleaned}・清空垃圾桶 ${c.today.binsEmptied}・清潔廁所 ${c.today.restroomsCleaned}`) +
       `</tbody></table>` +
       upkeepOps(u, s.phase);
+  }
+
+  private renderCapacity(): void {
+    const c = this.src.capacity();
+    const key = JSON.stringify(c);
+    if (key === this.capKey) return;
+    this.capKey = key;
+    for (const [n, b] of this.capBtns) {
+      b.setAttribute('aria-checked', String(n === c.setting));
+      b.disabled = !c.adjustable;
+    }
+    const base = c.adjustable
+      ? '同時在園人數上限：只減少因人數上限被擋在門外的遊客，不會增加潛在客源。人數越多越吃效能，與畫質設定分開。'
+      : '營業中不能調整：請在準備中或每日結算時變更。';
+    this.capHint.innerHTML =
+      esc(base) +
+      (c.stress !== null ? `<br><b>壓力測試覆寫：目前上限 ${c.stress} 人（不寫入存檔）</b>` : '') +
+      (c.legacyHint ? `<br><span class="cap-legacy">💡 ${esc(c.legacyHint)}</span>` : '');
   }
 
   private renderRecords(): void {
@@ -746,7 +805,7 @@ function fameOps(rp: OpsReputation, phase: ParkPhase): string {
     row('園內人數', `${rp.inPark}／${d.maxGuests} 人${full ? '・已滿' : ''}`, full ? 'neg' : '') +
     `</tbody></table>` +
     (d.capacity > 0 || full
-      ? `<p class="ops-warn fame-cap" role="status">⚠ 園區容量不足：同時在園上限 ${d.maxGuests} 人${d.capacity ? `，${today}已有 ${d.capacity} 位潛在遊客因人數上限無法入園` : '，新的潛在遊客暫時無法入園'}（目前版本上限固定）</p>`
+      ? `<p class="ops-warn fame-cap" role="status">⚠ 園區容量不足：同時在園上限 ${d.maxGuests} 人${d.capacity ? `，${today}已有 ${d.capacity} 位潛在遊客因人數上限無法入園` : '，新的潛在遊客暫時無法入園'}（可在準備中或結算時提高園區模擬容量）</p>`
       : '') +
     `<h3>近 ${Math.min(7, rp.history.length) || 7} 日聲望</h3>` +
     fameTrend(rp.history.slice(-7)) +

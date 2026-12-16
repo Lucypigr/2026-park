@@ -413,7 +413,7 @@ function buildStation(c: Ctx, bp: CoasterBlueprint, M: StyleMats): void {
 function trainPart(c: Ctx, name: string, count: number, build: (b: StaticBatcher) => void, colorMat?: THREE.Material, colors?: readonly string[]): void {
   const sb = new StaticBatcher();
   build(sb);
-  const g = sb.build(name);
+  const g = sb.build(name, { palette: true, separate: colorMat ? new Set([colorMat]) : undefined });
   const color = new THREE.Color();
   for (const child of [...g.children]) {
     const m = child as THREE.Mesh;

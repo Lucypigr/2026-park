@@ -1,3 +1,4 @@
+import { CAPACITY_RULES, isGuestCapacity, type GuestCapacity } from '../guests/guestConfig';
 import type { EarlyLeaveReason, GuestEvent, GuestManager, RejectReason } from '../guests/GuestManager';
 import type { GameState } from '../state/GameState';
 import type { ChunkStatus, LandOwnership } from '../map/land';
@@ -353,6 +354,9 @@ export class ParkOps {
   private dayAttraction = 1;
   private capacityBlocked = 0;
   private unreachable = 0;
+  /** M11：園區模擬容量（玩家設定，存檔保存）與壓力測試覆寫（只供除錯／獨立測試建置，不存檔） */
+  private capacitySetting: GuestCapacity = CAPACITY_RULES.newGame;
+  private stressCapacity: number | null = null;
   private readonly listeners = new Set<() => void>();
 
   constructor(clock: GameClock, state: GameState, finance: Finance, guests: GuestManager, config: EconomyConfig = ECONOMY) {
@@ -367,6 +371,10 @@ export class ParkOps {
     guests.subscribe((e) => this.onGuestEvent(e));
     guests.staff.setManageable(true);
     state.setDay(clock.day);
+    // 容量：GuestManager 的設定值若是正式選項即為玩家設定；其他值（單元測試的小型場景）視為測試覆寫
+    const cap = guests.capacity;
+    if (isGuestCapacity(cap)) this.capacitySetting = cap;
+    else this.stressCapacity = cap;
   }
 
   /** 今日員工薪資：營業中為開園名單（確定），準備中為目前名單（預估），結算後為剛結算的金額 */
@@ -482,7 +490,7 @@ export class ParkOps {
       rejected: this.rejected,
       capacity: this.capacityBlocked,
       unreachable: this.unreachable,
-      maxGuests: this.guests.config.maxGuests,
+      maxGuests: this.guests.capacity,
     };
   }
 
@@ -842,6 +850,53 @@ export class ParkOps {
     return { ok: true, cost: info.price };
   }
 
+  // —— M11 園區模擬容量 ——
+
+  /** 玩家設定的園區模擬容量（50／100／150） */
+  get capacity(): GuestCapacity {
+    return this.capacitySetting;
+  }
+
+  /** 目前實際生效的同時在園上限（壓力測試覆寫時為覆寫值） */
+  get effectiveCapacity(): number {
+    return this.guests.capacity;
+  }
+
+  get capacityStress(): number | null {
+    return this.stressCapacity;
+  }
+
+  /** 舊存檔（v0.5.0 以前）遷移後維持 50 人：提示玩家可以提高（不自動提高） */
+  get capacityLegacyHint(): string | null {
+    if (this.capacitySetting !== CAPACITY_RULES.legacy) return null;
+    return `目前為「${CAPACITY_RULES.labels[CAPACITY_RULES.legacy]}」${CAPACITY_RULES.legacy} 人（v0.5.0 以前的存檔沿用此設定）。可在準備中或結算時提高到「標準」100 人或「大型」150 人：只減少因人數上限被擋在門外的遊客，不會增加客源。`;
+  }
+
+  /** 是否可以調整容量（準備中或每日結算） */
+  get capacityAdjustable(): boolean {
+    return this.phase === 'preparing' || this.phase === 'settlement';
+  }
+
+  /**
+   * 設定園區模擬容量：只接受正式選項，只在準備中或結算時；不扣款、不改變客源規則。
+   * 不會因 FPS 或畫質自動改變（經營結果與裝置無關）。
+   */
+  setCapacity(n: number): { ok: boolean; reason?: string } {
+    if (!isGuestCapacity(n)) return { ok: false, reason: `容量只能是 ${CAPACITY_RULES.options.join('／')} 人` };
+    if (!this.capacityAdjustable) return { ok: false, reason: '只能在準備中或每日結算時調整容量' };
+    this.capacitySetting = n;
+    if (this.stressCapacity === null) this.guests.setCapacity(n);
+    this.emit();
+    return { ok: true };
+  }
+
+  /** 壓力測試：暫時覆寫同時在園上限（例如 200）；null 恢復玩家設定。不寫入存檔、介面不提供 */
+  setStressCapacity(n: number | null): void {
+    this.stressCapacity = n;
+    this.guests.setCapacity(n ?? this.capacitySetting);
+    this.emit();
+  }
+
   /** 下一日：保留資金、建築、道路、價格與設施設定，回到 09:00 準備中 */
   nextDay(): boolean {
     if (this.phase !== 'settlement') return false;
@@ -888,6 +943,7 @@ export class ParkOps {
       ticketPrice: this.ticketPrice,
       reports: this.reports.map((r) => structuredCloneReport(r)),
       reputation: this.reputation.snapshot(),
+      capacity: this.capacitySetting,
     };
   }
 
@@ -922,6 +978,8 @@ export class ParkOps {
     this.satisfactionSum = 0;
     this.lost = new Map();
     this.reputation.restore(s.reputation);
+    this.capacitySetting = s.capacity;
+    this.guests.setCapacity(this.stressCapacity ?? s.capacity);
     this.dayAttraction = this.reputation.attraction;
     this.reports.length = 0;
     this.reports.push(...s.reports.map((r) => structuredCloneReport(r)));
@@ -1268,6 +1326,8 @@ export interface OpsSnapshot {
   readonly reports: DayReport[];
   /** M08-A（v4）：聲望、歷史最高解鎖等級、最後更新聲望的營業日與聲望歷史 */
   readonly reputation: ReputationSnapshot;
+  /** M11（v10）：園區模擬容量（50／100／150；舊存檔遷移為 50） */
+  readonly capacity: GuestCapacity;
 }
 
 /** 報表為純資料（數字、字串、陣列），以 JSON 深拷貝避免共用參照 */

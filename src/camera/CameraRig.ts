@@ -228,6 +228,11 @@ export class CameraRig {
     if (p.yaw >= Math.PI || p.yaw < -Math.PI) p.yaw = ((((p.yaw + Math.PI) % (Math.PI * 2)) + Math.PI * 2) % (Math.PI * 2)) - Math.PI;
   }
 
+  /** M11：每世界單位的螢幕像素（CSS px；遠距細節等級使用） */
+  get pixelsPerUnit(): number {
+    return Math.min(this.viewW / this.fitWidth, this.viewH / this.fitHeight) * this.pose.zoom;
+  }
+
   private apply(clamp = true): void {
     if (clamp) this.clampPose();
     else {

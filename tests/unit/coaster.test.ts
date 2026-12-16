@@ -411,7 +411,7 @@ test('M10 營運：通過測試後 FIFO 排隊、登乘付款、每輪扣一次�
 // —— 7. 存檔 v9 ——
 
 test('M10 存檔 v9：只保存藍圖 id 與測試狀態（不保存軌道、列車、統計）；讀檔後評分與運轉表由藍圖重新計算；錯誤藍圖被拒絕；八個舊版真實存檔遷移後 coaster＝null', () => {
-  assert.equal(SAVE_VERSION, 9);
+  assert.equal(SAVE_VERSION, 10); // M11 起為 v10（園區模擬容量）
   const { w, p } = famPark(11);
   const wp = w.buildings.place(getFacility('wooden-coaster'), 16, 10, 0);
   assert.ok(wp.ok, wp.ok ? '' : wp.reason);
@@ -442,7 +442,7 @@ test('M10 存檔 v9：只保存藍圖 id 與測試狀態（不保存軌道、列
   for (const name of FIX) {
     const text = readFileSync(new URL(`../fixtures/${name}`, import.meta.url), 'utf8');
     const v8 = migrate(JSON.parse(text), undefined, 8) as { park: { rides: Record<string, unknown>[] } };
-    const v9 = migrate(JSON.parse(text)) as { version: number; park: { rides: Record<string, unknown>[] } };
+    const v9 = migrate(JSON.parse(text), undefined, 9) as { version: number; park: { rides: Record<string, unknown>[] } };
     assert.equal(v9.version, 9, name);
     assert.equal(v9.park.rides.length, v8.park.rides.length);
     v9.park.rides.forEach((r, i) => {
@@ -462,8 +462,8 @@ test('M10 存檔：v0.4.0 真實存檔（v8、群組報表）遷移到 v9 只補
   const orig = JSON.parse(text) as { version: number; gameVersion: string; park: Record<string, unknown> & { rides: Record<string, unknown>[] } };
   assert.equal(orig.version, 8);
   assert.equal(orig.gameVersion, '0.4.0');
-  const v9 = migrate(JSON.parse(text)) as typeof orig;
-  assert.equal(v9.version, SAVE_VERSION);
+  const v9 = migrate(JSON.parse(text), undefined, 9) as typeof orig;
+  assert.equal(v9.version, 9);
   // 設施以外的資料完全不變；設施只多 coaster: null
   const { rides: r8, ...rest8 } = orig.park;
   const { rides: r9, ...rest9 } = v9.park;

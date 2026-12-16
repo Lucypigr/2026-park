@@ -71,3 +71,21 @@ export function createRng(seed: number): Rng {
   };
   return rng;
 }
+
+/**
+ * M11 園區模擬容量（同時在園遊客上限）：玩家在準備中或每日結算時選擇，存於遊戲存檔。
+ *  - 正式選項：輕量 50／標準 100／大型 150（新遊戲預設 100；v0.5.0 以前的舊存檔維持 50）。
+ *  - 200 只作壓力測試（除錯介面或獨立測試建置），不出現在介面、不寫入存檔。
+ * 容量不隨 FPS 或畫質自動改變（不同裝置的經營結果一致）；提高容量不增加潛在客源，只減少因人數上限無法入園。
+ */
+export const CAPACITY_RULES = {
+  options: [50, 100, 150] as const,
+  labels: { 50: '輕量', 100: '標準', 150: '大型' } as Readonly<Record<number, string>>,
+  newGame: 100,
+  legacy: 50,
+  stress: 200,
+} as const;
+export type GuestCapacity = (typeof CAPACITY_RULES.options)[number];
+export const isGuestCapacity = (n: unknown): n is GuestCapacity => (CAPACITY_RULES.options as readonly unknown[]).includes(n);
+/** 視圖與緩衝區需配置的最大人數（含壓力測試） */
+export const MAX_GUEST_SLOTS = CAPACITY_RULES.stress;

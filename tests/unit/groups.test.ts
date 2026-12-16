@@ -676,7 +676,7 @@ test('D：每日群組統計與報表一致（人數、組數、搭乘、門票�
 });
 
 test('D：存檔 v8：報表的群組統計完整保存並重新載入；不保存群組或個別遊客；統計不一致的存檔被拒絕', () => {
-  assert.equal(SAVE_VERSION, 9); // M10 起為 v9（雲霄飛車藍圖與測試狀態）
+  assert.equal(SAVE_VERSION, 10); // M11 起為 v10（園區模擬容量；M10 為 v9）
   const w = world({ seed: 22 });
   fullDay(w);
   const park = capturePark(w as never);

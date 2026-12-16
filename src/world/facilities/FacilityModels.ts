@@ -54,7 +54,7 @@ function carousel(c: Ctx): void {
   body.name = 'carousel-body';
   body.position.z = CAROUSEL.offsetZ;
   body.scale.setScalar(CAROUSEL.scale);
-  body.add(base.build('carousel-base'));
+  body.add(base.build('carousel-base', { palette: true, shadowProxy: true }));
   const rot = movingGroup('rotor', rotor);
   rot.add(movingGroup('horsesA', horsesA), movingGroup('horsesB', horsesB));
   body.add(rot);
@@ -492,7 +492,7 @@ export class FacilityModelLibrary {
     const group = new THREE.Group();
     const b = new StaticBatcher();
     build({ lib: this.lib, fm: this.fm, t: this.themes.get(theme), b, group });
-    const merged = b.build(`${model}-static`);
+    const merged = b.build(`${model}-static`, { palette: true, shadowProxy: true });
     for (const child of [...merged.children]) group.add(child);
     // M10：可動部件先套用停止姿勢（縮圖與尚未營運的設施）
     if (isMechModel(model)) applyMechPose(findMechParts(group, model), 0);
@@ -500,13 +500,25 @@ export class FacilityModelLibrary {
     group.name = `facility-${model}`;
     group.traverse((o) => {
       if (o instanceof THREE.Mesh) {
-        o.castShadow = true;
-        o.receiveShadow = true;
+        // M11：已由陰影代理投影的網格不再各自投影；陰影代理不接收陰影
+        o.castShadow = !o.userData.shadowByProxy;
+        o.receiveShadow = !o.userData.shadowProxy;
         o.matrixAutoUpdate = false;
         o.updateMatrix();
       }
     });
     const bbox = new THREE.Box3().setFromObject(group);
+    // M11：可動的 InstancedMesh（車廂、吊廂）改用涵蓋整座設施的固定包圍球（放大 1.3 倍容納運轉時外擺），
+    // 讓視野外的設施也能被裁切；原本為 frustumCulled＝false（永遠繪製）
+    const sphere = bbox.getBoundingSphere(new THREE.Sphere());
+    sphere.radius *= 1.3;
+    group.traverse((o) => {
+      const im = o as THREE.InstancedMesh;
+      if (im.isInstancedMesh && !im.frustumCulled && im.parent === group) {
+        im.boundingSphere = sphere.clone();
+        im.frustumCulled = true;
+      }
+    });
     proto = { object: group, height: bbox.max.y };
     this.cache.set(key, proto);
     return proto;

@@ -134,6 +134,8 @@ const GATE_OUTSIDE = 0.9;
  */
 export class GuestManager {
   readonly config: GuestConfig;
+  /** M11 同時在園上限（園區模擬容量；預設為 config.maxGuests，正式遊戲由 ParkOps 設定） */
+  private maxGuests: number;
   readonly pathfinder: Pathfinder;
   private readonly buildings: ParkBuildings;
   private readonly graph: WalkGraph;
@@ -202,6 +204,7 @@ export class GuestManager {
     this.graph = graph;
     this.entrance = entrance;
     this.config = config;
+    this.maxGuests = config.maxGuests;
     this.needs = needs;
     this.rng = createRng(seed);
     this.pathfinder = new Pathfinder(graph);
@@ -556,12 +559,23 @@ export class GuestManager {
     }
   }
 
+  /** M11 同時在園上限（園區模擬容量） */
+  get capacity(): number {
+    return this.maxGuests;
+  }
+
+  /** 設定同時在園上限；已在園的遊客不受影響（低於目前人數時只停止新入園，不刪除遊客） */
+  setCapacity(n: number): void {
+    if (!Number.isInteger(n) || n < 1) throw new Error(`invalid capacity ${n}`);
+    this.maxGuests = n;
+  }
+
   // —— 生成 ——
 
   private trySpawn(): boolean {
     if (this.groupRules) return this.trySpawnGroup(this.groupRules);
     this.stats.spawnAttempts++;
-    if (this.guests.size >= this.config.maxGuests) {
+    if (this.guests.size >= this.maxGuests) {
       this.stats.capacityBlocked++;
       this.emit({ type: 'turned-away', reason: 'capacity' });
       return false;
@@ -618,7 +632,7 @@ export class GuestManager {
     this.stats.spawnAttempts++;
     const comp = forced ?? drawComposition(this.rng, rules);
     const size = comp.ages.length;
-    if (this.guests.size + size > this.config.maxGuests) {
+    if (this.guests.size + size > this.maxGuests) {
       this.stats.capacityBlocked += size;
       for (let i = 0; i < size; i++) this.emit({ type: 'turned-away', reason: 'capacity' });
       this.emit({ type: 'group-turned-away', groupType: comp.type, size, reason: 'capacity' });

@@ -187,7 +187,7 @@ export function buildEntrance(
     b.addAt(soilTop, lib.bark, sx * 5.4, 0.27, edgeZ + 1.0);
   }
 
-  group.add(b.build('entrance-static'));
+  group.add(b.build('entrance-static', { palette: true, shadowProxy: true }));
   for (const g of [pEdge, pEdge2, roadCurb, dash, stripe, base, shaft, band, cap, lanternPost, lantern, lanternTop, arch, signFace, crossBar,
     post, rail, turnstile, boothBody, boothBase, roof, eave, finial, windowG, sill, pole, poleTop, flag, lampPole, lampHead, lampCap, planter, soilTop]) {
     g.dispose();

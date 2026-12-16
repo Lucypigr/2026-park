@@ -1,15 +1,17 @@
 import * as THREE from 'three';
 import { CameraRig, deg } from '../camera/CameraRig';
 import { GUEST_STATE_LABELS, type Guest } from '../guests/Guest';
-import { DEFAULT_GUEST_CONFIG } from '../guests/guestConfig';
+import { DEFAULT_GUEST_CONFIG, MAX_GUEST_SLOTS } from '../guests/guestConfig';
 import { AGE_LABELS, GROUP_RULES, GROUP_STATE_LABELS, GROUP_TYPE_LABELS } from '../guests/groups';
 
 /**
- * M08-A 效能基準專用：只有以 VITE_BENCH_GUESTS 建置的獨立測試版（tests/bench-guests.mjs）會提高同時在園上限。
- * 正式建置沒有此變數，維持 DEFAULT_GUEST_CONFIG（50 人）。
+ * 效能基準專用：只有以 VITE_BENCH_GUESTS 建置的獨立測試版（tests/bench-*.mjs）會以壓力測試覆寫同時在園上限（例如 200）。
+ * 正式建置沒有此變數：上限由玩家的園區模擬容量（50／100／150，存檔保存）決定。
  */
 const BENCH_GUESTS = Number(import.meta.env.VITE_BENCH_GUESTS ?? 0);
-const GUEST_CONFIG = BENCH_GUESTS > 0 ? { ...DEFAULT_GUEST_CONFIG, maxGuests: BENCH_GUESTS } : DEFAULT_GUEST_CONFIG;
+const GUEST_CONFIG = DEFAULT_GUEST_CONFIG;
+/** 遊客實例槽位：容量最大選項或壓力測試值（InstancedMesh 一次配置，不隨容量重建） */
+const GUEST_SLOTS = Math.max(MAX_GUEST_SLOTS, BENCH_GUESTS);
 import { GuestManager } from '../guests/GuestManager';
 import { BuildController } from '../build/BuildController';
 import { ParkBuildings } from '../build/ParkBuildings';
@@ -129,7 +131,7 @@ export class Game implements SaveHost {
 
   constructor(private readonly container: HTMLElement) {
     this.park = createInitialPark();
-    this.world = new ParkWorld(this.park, GUEST_CONFIG.maxGuests, STAFF_RULES.maxStaff);
+    this.world = new ParkWorld(this.park, GUEST_SLOTS, STAFF_RULES.maxStaff);
     this.render = new RenderSystem(container, this.world.extent + 1);
     this.render.scene.add(this.world.root);
 
@@ -194,6 +196,7 @@ export class Game implements SaveHost {
     this.thumbs.subscribe(() => this.buildUi.refreshContext());
     this.ops = new ParkOps(this.clock, this.state, this.finance, this.guests);
     this.ops.attachLand(this.park.land);
+    if (BENCH_GUESTS > 0) this.ops.setStressCapacity(BENCH_GUESTS);
     // M10：新建遊樂設施依歷史最高園區等級解鎖（聲望下降不收回；已建設施不受影響）
     this.buildings.setUnlockGate((def) => {
       const need = unlockLevel(def);
@@ -1062,8 +1065,8 @@ export class Game implements SaveHost {
     if (o.phase === 'open') {
       const warn = this.noRideWarning();
       if (warn) return { text: `⚠ ${warn}`, tone: 'warn' };
-      if (o.speed !== 0 && this.guests.count >= this.guests.config.maxGuests) {
-        return { text: `園區已滿（${this.guests.config.maxGuests} 人上限）：新的潛在遊客暫時無法入園，詳見「營運」`, tone: 'info' };
+      if (o.speed !== 0 && this.guests.count >= this.guests.capacity) {
+        return { text: `園區已滿（${this.guests.capacity} 人上限）：新的潛在遊客暫時無法入園，詳見「營運」`, tone: 'info' };
       }
       return { text: o.speed === 0 ? '已暫停：可建造與調整價格（營業中進度未存檔）' : '營業中・進度於結算後自動存檔・點選遊客或設施查看資訊', tone: 'ok' };
     }
@@ -1234,6 +1237,21 @@ export class Game implements SaveHost {
         return v;
       },
       nextDay: () => this.ops.nextDay(),
+      capacity: () => ({
+        setting: ops().capacity,
+        effective: ops().effectiveCapacity,
+        stress: ops().capacityStress,
+        adjustable: ops().capacityAdjustable,
+        legacyHint: ops().capacityLegacyHint,
+      }),
+      setCapacity: (n) => {
+        const r = ops().setCapacity(n);
+        if (r.ok) {
+          this.saves.changed();
+          this.build.announce(`園區模擬容量：同時在園上限 ${n} 人`, 'ok');
+        }
+        return r;
+      },
     };
   }
 
@@ -1331,6 +1349,10 @@ export class Game implements SaveHost {
     const simDt = dt * this.ops.speed;
     const alpha = this.ops.alpha;
     this.world.buildings.animateRides(this.guests.rides.all, alpha);
+    // M11：遠距時遊客改用較少分段的共用幾何（搭乘視角一律高細節）
+    const ppu = this.rig.pixelsPerUnit;
+    this.world.guests.setPixelsPerUnit(ppu, this.rideView.active);
+    this.world.staff.setPixelsPerUnit(ppu, this.rideView.active);
     this.world.guests.update(this.guests.all, alpha, simDt, this.selectedGuest, this.ridePoses);
     this.world.staff.update(this.onDutyStaff(), alpha, simDt, this.selectedStaff);
     this.world.litter.update(this.guests.cleaning);

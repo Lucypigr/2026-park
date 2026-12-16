@@ -5,6 +5,9 @@ import type { GridMap } from '../map/GridMap';
 import type { RidePoseSource } from './RidePoses';
 import { GROUP_RULES } from '../guests/groups';
 
+/** M11：遊客遠距細節等級門檻（每世界單位的螢幕像素；1 單位約 3 公尺，遊客約 0.6 單位高） */
+export const GUEST_LOD = { lowBelow: 20, highAbove: 24 } as const;
+
 /**
  * 遊客外觀與動畫（純視覺，邏輯不得讀取此處狀態）。
  *  - 微縮人偶：腿、軀幹、手臂、頭、頭髮共 5 個 InstancedMesh，所有遊客共用幾何與單一材質，以實例顏色區分衣著。
@@ -106,6 +109,9 @@ export class GuestsView {
   private readonly drawn = new Map<number, THREE.Vector3>();
   private readonly geometries: THREE.BufferGeometry[] = [];
   private visibleCount = 0;
+  /** M11：遠距細節等級（高／低兩組幾何：腳、手、軀幹、頭、頭髮） */
+  private readonly lodGeo: { high: readonly THREE.BufferGeometry[]; low: readonly THREE.BufferGeometry[] };
+  private lowDetail = false;
   /** 入口通道附近（地格 z 大於此值）不做道路側偏移，避免撞到閘道欄杆 */
   private readonly gateZ: number;
 
@@ -129,15 +135,22 @@ export class GuestsView {
     this.root.name = style === 'guest' ? 'guests' : 'staff';
     this.material = new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.82, metalness: 0 });
 
-    const leg = new THREE.CapsuleGeometry(0.03, 0.2, 4, 8);
-    leg.translate(0, -0.13, 0); // 樞軸在髖部
-    const arm = new THREE.CapsuleGeometry(0.021, 0.15, 3, 7);
-    arm.translate(0, -0.095, 0); // 樞軸在肩膀
-    const torso = new THREE.CapsuleGeometry(0.066, 0.12, 4, 12);
-    torso.scale(1, 1, 0.72);
-    const head = new THREE.SphereGeometry(0.05, 16, 12);
-    const hair = new THREE.SphereGeometry(0.054, 16, 8, 0, Math.PI * 2, 0, Math.PI * 0.56);
-    this.geometries.push(leg, arm, torso, head, hair);
+    // 細節等級：同一組尺寸與樞軸，只有分段數不同（遠距時切換，實例、位置、顏色、陰影完全不變）
+    const parts = (cap: number, rad: number, sph: [number, number], hairSeg: [number, number]) => {
+      const leg = new THREE.CapsuleGeometry(0.03, 0.2, cap, rad);
+      leg.translate(0, -0.13, 0); // 樞軸在髖部
+      const arm = new THREE.CapsuleGeometry(0.021, 0.15, Math.max(1, cap - 1), Math.max(4, rad - 1));
+      arm.translate(0, -0.095, 0); // 樞軸在肩膀
+      const torso = new THREE.CapsuleGeometry(0.066, 0.12, cap, Math.round(rad * 1.5));
+      torso.scale(1, 1, 0.72);
+      const head = new THREE.SphereGeometry(0.05, sph[0], sph[1]);
+      const hair = new THREE.SphereGeometry(0.054, hairSeg[0], hairSeg[1], 0, Math.PI * 2, 0, Math.PI * 0.56);
+      this.geometries.push(leg, arm, torso, head, hair);
+      return [leg, arm, torso, head, hair] as const;
+    };
+    const hi = parts(4, 8, [16, 12], [16, 8]);
+    this.lodGeo = { high: hi, low: parts(2, 6, [10, 7], [10, 4]) };
+    const [leg, arm, torso, head, hair] = hi;
 
     const make = (g: THREE.BufferGeometry, count: number, name: string, shadow: boolean) => {
       const m = new THREE.InstancedMesh(g, this.material, count);
@@ -193,6 +206,23 @@ export class GuestsView {
 
   get count(): number {
     return this.visibleCount;
+  }
+
+  get detail(): 'high' | 'low' {
+    return this.lowDetail ? 'low' : 'high';
+  }
+
+  /**
+   * M11 遠距細節等級：依每單位螢幕像素切換（遲滯避免來回跳動）。
+   * 只換共用幾何的分段數，不減少遊客、不改變位置或動作。
+   */
+  setPixelsPerUnit(ppu: number, forceHigh = false): void {
+    const low = !forceHigh && (this.lowDetail ? ppu < GUEST_LOD.highAbove : ppu < GUEST_LOD.lowBelow);
+    if (low === this.lowDetail) return;
+    this.lowDetail = low;
+    const g = low ? this.lodGeo.low : this.lodGeo.high;
+    const meshes = [this.legs, this.arms, this.torso, this.head, this.hair];
+    meshes.forEach((m, i) => (m.geometry = g[i]!));
   }
 
   /**

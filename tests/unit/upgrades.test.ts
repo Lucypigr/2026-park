@@ -561,7 +561,7 @@ test('舊存檔遷移到 v5（v0.1.0 ×2、M07-A、v0.2.0、M08-A 真實存檔�
     const w = world({});
     const file = parseSave(raw, w.env);
     assert.equal(file.version, SAVE_VERSION);
-    assert.equal(SAVE_VERSION, 9); // M10 起為 v9
+    assert.equal(SAVE_VERSION, 10); // M11 起為 v10（園區模擬容量；M10 為 v9）
     const p = file.park;
     assert.equal(p.money, old.park.money, f);
     assert.deepEqual(p.placements, old.park.placements, f);

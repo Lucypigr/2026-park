@@ -61,7 +61,7 @@ export function plinth(c: Ctx, w: number, d: number, h = 0.08): void {
 export function movingGroup(name: string, b: StaticBatcher): THREE.Group {
   const g = new THREE.Group();
   g.name = name;
-  g.add(b.build(`${name}-mesh`));
+  g.add(b.build(`${name}-mesh`, { palette: true, shadowProxy: true }));
   return g;
 }
 

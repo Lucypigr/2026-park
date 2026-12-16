@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { SHADOW_ONLY_LAYER } from '../world/StaticBatcher';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 
 export interface LightingRig {
@@ -30,6 +31,8 @@ export function createLighting(scene: THREE.Scene, renderer: THREE.WebGLRenderer
   sun.shadow.bias = -0.0004;
   sun.shadow.normalBias = 0.02;
   sun.shadow.radius = 2;
+  // M11：陰影鏡頭另外畫「陰影代理」圖層（主鏡頭只畫圖層 0），合併後的陰影只需一次繪製
+  cam.layers.enable(SHADOW_ONLY_LAYER);
   scene.add(sun, sun.target);
 
   const pmrem = new THREE.PMREMGenerator(renderer);
