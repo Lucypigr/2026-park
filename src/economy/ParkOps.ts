@@ -838,6 +838,10 @@ export class ParkOps {
     if (!l) return null;
     const next = l.nextTier();
     return {
+      zones: l.rules.zones.map((z, i) => {
+        const t = l.zoneNextTier(i);
+        return { key: z.key, name: z.name, purchased: l.purchasedIn(i), purchasable: l.purchasableIn(i), nextPrice: t?.price ?? null, nextLevel: t?.minLevel ?? null };
+      }),
       ownedArea: l.ownedArea,
       maxArea: l.maxArea,
       ownedChunks: l.ownedIds().length,
@@ -859,7 +863,7 @@ export class ParkOps {
     const r = l.rect(id);
     const area = l.rules.chunkSize ** 2;
     const status = l.status(id);
-    const next = l.nextTier();
+    const next = l.tierFor(id);
     const price = status === 'owned' || !next ? 0 : next.price;
     const minLevel = status === 'owned' || !next ? null : next.minLevel;
     const level = this.reputation.maxLevel;
@@ -869,6 +873,7 @@ export class ParkOps {
     if (!reason && this.finance.money < price) reason = `資金不足（需要 ${fmt(price)}，目前 ${fmt(this.finance.money)}）`;
     return {
       id,
+      zone: l.rules.zones[l.zoneOf(id)]?.name ?? '',
       label: l.label(id),
       direction: l.direction(id),
       status,
@@ -1398,6 +1403,8 @@ export interface UpgradeInfo {
 /** M08-B：外觀狀態 */
 /** M08-C 土地總覽 */
 export interface LandSummary {
+  /** M11：各價格區（原有擴建區、大型外圍區）的已購買／可購買塊數與下一塊價格、等級 */
+  readonly zones: readonly { key: string; name: string; purchased: number; purchasable: number; nextPrice: number | null; nextLevel: number | null }[];
   readonly ownedArea: number;
   readonly maxArea: number;
   readonly ownedChunks: number;
@@ -1405,7 +1412,7 @@ export interface LandSummary {
   /** 已額外購買／可額外購買的地塊數 */
   readonly purchased: number;
   readonly purchasable: number;
-  /** 下一塊的價格與需要等級（已買完為 null） */
+  /** 原有擴建區下一塊的價格與需要等級（已買完為 null；外圍見 zones） */
   readonly nextPrice: number | null;
   readonly nextLevel: number | null;
   /** 歷史最高解鎖等級 */
@@ -1419,6 +1426,8 @@ export interface LandSummary {
 /** M08-C 單一地塊 */
 export interface LandChunkInfo {
   readonly id: number;
+  /** M11：所屬價格區名稱 */
+  readonly zone: string;
   readonly label: string;
   readonly direction: string;
   readonly status: ChunkStatus;

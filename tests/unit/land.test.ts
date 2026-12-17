@@ -134,28 +134,38 @@ function mapMatches(w: World) {
 
 // ———————————————————— 地圖與地塊 ————————————————————
 
-test('初始 32×32（4 塊）、最大 64×64（16 塊）；原地格座標不變；入口位於最大地圖南緣', () => {
+test('初始 32×32（4 塊）、最大 96×96（M11：36 塊）；原地格座標與原有 16 塊編號不變；入口位於最大地圖南緣', () => {
   const w = world();
   const { map, land } = w;
-  assert.equal(map.width, 64);
-  assert.equal(map.depth, 64);
-  assert.deepEqual([map.x0, map.z0, map.x1, map.z1], [-16, -32, 48, 32]);
+  assert.equal(map.width, 96);
+  assert.equal(map.depth, 96);
+  assert.deepEqual([map.x0, map.z0, map.x1, map.z1], [-32, -64, 64, 32]);
   assert.equal(map.originX, -16, 'tile 0 的世界西緣不變');
   assert.equal(map.originZ, -16);
   assert.deepEqual(land.ownedIds(), INITIAL);
   assert.equal(land.ownedArea, 32 * 32);
-  assert.equal(land.maxArea, 64 * 64);
+  assert.equal(land.maxArea, 96 * 96);
   assert.equal(land.purchased, 0);
-  assert.equal(land.purchasable, 12);
-  assert.equal(land.count, 16);
+  assert.equal(land.purchasable, 32);
+  assert.equal(land.count, 36);
+  assert.equal(land.purchasableIn(0), 12, '原有 64×64 範圍仍為 12 塊');
+  assert.equal(land.purchasableIn(1), 20, 'M11 外圍 20 塊');
   assert.deepEqual(land.rect(9), { x0: 0, z0: 0, x1: 15, z1: 15 });
   assert.deepEqual(land.rect(0), { x0: -16, z0: -32, x1: -1, z1: -17 });
   assert.deepEqual(land.ownedBounds(), { x0: 0, z0: 0, x1: 31, z1: 31 });
   assert.equal(land.chunkAt(0, 0), 9);
   assert.equal(land.chunkAt(-1, 0), 8);
   assert.equal(land.chunkAt(47, -32), 3);
-  assert.equal(land.chunkAt(48, 0), -1);
+  assert.equal(land.chunkAt(48, 0), 26, 'M11：原有範圍東側為外圍 東5');
+  assert.equal(land.chunkAt(64, 0), -1);
+  assert.equal(land.chunkAt(-33, 0), -1);
+  assert.equal(land.chunkAt(0, -65), -1);
   assert.equal(land.label(5), 'B2');
+  assert.equal(land.label(16), '西1');
+  assert.equal(land.label(27), '東6');
+  assert.equal(land.label(35), '北8');
+  assert.deepEqual(land.rect(16), { x0: -32, z0: -64, x1: -17, z1: -49 });
+  assert.deepEqual(land.rect(35), { x0: 32, z0: -48, x1: 47, z1: -33 });
   // 入口 x 14–17、z 30–31 位於擁有的最南排，也是最大地圖的南緣
   for (let x = 14; x <= 17; x++) {
     assert.equal(map.get(x, 31)?.kind, 'entrance');
@@ -164,13 +174,16 @@ test('初始 32×32（4 塊）、最大 64×64（16 塊）；原地格座標不�
   assert.equal(map.inBounds(15, 32), false, '入口南側沒有可購買土地，入口永遠對外連通');
   mapMatches(w);
   // 每個地格都能互轉
-  for (const [x, z] of [[-16, -32], [47, 31], [0, 0], [-1, -1], [31, 31]] as const) {
+  for (const [x, z] of [[-16, -32], [47, 31], [0, 0], [-1, -1], [31, 31], [-32, -64], [63, 31], [63, -64]] as const) {
     const i = map.index(x, z);
     assert.ok(i >= 0 && i < map.size);
     assert.deepEqual(map.coord(i), { x, z });
   }
-  assert.equal(map.inBounds(48, 0), false);
-  assert.equal(map.inBounds(-17, 0), false);
+  assert.equal(map.inBounds(48, 0), true);
+  assert.equal(map.isOwned(48, 0), false);
+  assert.equal(map.inBounds(64, 0), false);
+  assert.equal(map.inBounds(-33, 0), false);
+  assert.equal(map.inBounds(0, 32), false);
 });
 
 test('相鄰規則：只有共用一條邊的地塊可購買（角落接觸、超出範圍、已擁有都不行）', () => {
@@ -182,7 +195,8 @@ test('相鄰規則：只有共用一條邊的地塊可購買（角落接觸、�
   assert.deepEqual(INITIAL.map(st), Array(4).fill('owned'));
   assert.match(land.structuralBlock(4)!, /相鄰/);
   assert.match(land.structuralBlock(9)!, /已擁有/);
-  assert.match(land.structuralBlock(16)!, /超出/);
+  assert.match(land.structuralBlock(36)!, /超出/);
+  assert.match(land.structuralBlock(16)!, /相鄰/);
   assert.match(land.structuralBlock(-1)!, /超出/);
   assert.equal(land.structuralBlock(5), null);
   // 買下 8 後角落 4 變成相鄰（與 8 共用邊）
@@ -203,7 +217,7 @@ test('購買規則：等級、相鄰、資金、階段、重複點擊與價格�
   // 非相鄰、超出範圍、已擁有
   assert.match(ops.buyLand(0).reason!, /相鄰/);
   assert.match(ops.buyLand(4).reason!, /相鄰/);
-  assert.match(ops.buyLand(16).reason!, /超出/);
+  assert.match(ops.buyLand(36).reason!, /超出/);
   assert.match(ops.buyLand(-3).reason!, /超出/);
   assert.match(ops.buyLand(9).reason!, /已擁有/);
   // 資金不足：不扣款、不記錄
@@ -260,7 +274,7 @@ test('購買規則：等級、相鄰、資金、階段、重複點擊與價格�
   assert.equal(finance.totalOf('land'), 152_000);
   assert.equal(finance.countOf('land'), 12);
   for (let id = 0; id < 16; id++) assert.equal(ops.buyLand(id).ok, false);
-  assert.match(ops.buyLand(16).reason!, /超出/);
+  assert.match(ops.buyLand(36).reason!, /超出/);
   mapMatches(w);
   // 不能出售：沒有任何出售 API，擁有狀態只增不減
   assert.equal('sellLand' in ops, false);
@@ -321,7 +335,7 @@ test('建造：只能在擁有的土地，整個占地都必須擁有；跨地�
   const pAll = buildings.buildPath(path, { x: -1, z: 18 }, { x: -6, z: 18 });
   assert.equal(pAll.ok, false);
   // 超出最大地圖
-  assert.match((buildings.place(carousel, -17, 14, 0) as { reason: string }).reason, /超出/);
+  assert.match((buildings.place(carousel, -33, 14, 0) as { reason: string }).reason, /超出/);
   // 只買西南 12：旋轉木馬 (-2,14) 占 x -2..1、z 14..17，北半部在 8 → 仍拒絕
   assert.ok(ops.buyLand(12).ok);
   const r1 = buildings.place(carousel, -2, 14, 0);
@@ -421,8 +435,8 @@ test('存檔 v6：保存地圖版本、擁有地塊、購買紀錄與新土地�
   w.road({ x: 8, z: 18 }, { x: -6, z: 18 });
   const c = w.put('carousel', -2, 14);
   const park = save(w);
-  assert.equal(park.land.mapVersion, 1);
-  assert.deepEqual([park.land.x0, park.land.z0, park.land.width, park.land.depth, park.land.chunkSize], [-16, -32, 64, 64, 16]);
+  assert.equal(park.land.mapVersion, 2); // M11：地圖版本 2（96×96）
+  assert.deepEqual([park.land.x0, park.land.z0, park.land.width, park.land.depth, park.land.chunkSize], [-32, -64, 96, 96, 16]);
   assert.deepEqual(park.land.owned, [4, 5, 6, 8, 9, 10, 12, 13, 14]);
   assert.deepEqual(park.land.purchases.map((p) => [p.id, p.price]), [[12, 8000], [8, 8000], [4, 8000], [5, 8000], [6, 12000]]);
   const parsed = parseSave(JSON.stringify(file(park)), w.env);
@@ -469,7 +483,8 @@ test('存檔驗證：非法地塊、重複、不相連、購買紀錄與財務�
   bad((p) => (L(p).purchases = [{ id: 12, day: 1, price: 9000 }]), /land\.|土地|購買/);
   bad((p) => (L(p).purchases = [{ id: 9, day: 1, price: 8000 }]), /land\.|土地|購買/);
   bad((p) => (L(p).width = 32), /land\.|土地|範圍/);
-  bad((p) => (L(p).mapVersion = 2), /land\.|土地|版本/);
+  bad((p) => (L(p).mapVersion = 3), /land\.|土地|版本/);
+  bad((p) => (L(p).mapVersion = 1), /land\.|土地|版本/);
   bad((p) => (L(p).chunkSize = 8), /land\.|範圍/);
   bad((p) => (p.land = null as never), /land|土地/);
   // 建築在未擁有的土地

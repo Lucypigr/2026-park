@@ -1,21 +1,37 @@
 import type { GridMap } from './GridMap';
 
 /**
- * M08-C 土地：最大地圖分成固定大小的地塊（chunk），玩家依規則購買相鄰地塊擴建園區。
+ * M08-C／M11 土地：最大地圖分成固定大小的地塊（chunk），玩家依規則購買相鄰地塊擴建園區。
  * 純資料、不依賴 Three.js；扣款與階段／等級檢查由 ParkOps 負責。
  *
- * 地塊編號 id = cz × cols + cx（cx 由西向東、cz 由北向南，0 起算）。
- * 地塊 (cx, cz) 的地格範圍：x = map.x0 + cx × size … +size-1，z = map.z0 + cz × size … +size-1。
+ * 地塊格位 (cx, cz)：cx 由西向東、cz 由北向南，0 起算；地格範圍 x = x0 + cx × size … +size-1、z 同理。
+ * 地塊編號由 `cells`（編號 → 格位）決定：M11 擴建到 96×96 時，原有 64×64 的 16 塊維持 0–15（A1–D4，存檔與建築不需重新編號），
+ * 外圍 20 塊為 16–35（西1–6、東1–6、北1–8）。
  */
 
 export interface LandTier {
-  /** 適用於第 from–to 個額外購買的地塊（1 起算、含端點） */
+  /** 適用於該區第 from–to 個額外購買的地塊（1 起算、含端點） */
   readonly from: number;
   readonly to: number;
   /** 需要的園區等級（歷史最高解鎖等級） */
   readonly minLevel: number;
   /** 每塊價格 */
   readonly price: number;
+}
+
+/** 價格區：各區的購買順序與價格級距獨立計算 */
+export interface LandZone {
+  readonly key: string;
+  readonly name: string;
+  readonly tiers: readonly LandTier[];
+}
+
+/** 地塊編號對應的格位、所屬價格區與名稱 */
+export interface LandCell {
+  readonly cx: number;
+  readonly cz: number;
+  readonly zone: number;
+  readonly label: string;
 }
 
 export interface LandRules {
@@ -29,14 +45,68 @@ export interface LandRules {
   readonly z0: number;
   /** 初始擁有的地塊 [cx, cz] */
   readonly initial: readonly (readonly [number, number])[];
-  readonly tiers: readonly LandTier[];
+  readonly zones: readonly LandZone[];
+  /** 地塊編號 → 格位（索引即編號） */
+  readonly cells: readonly LandCell[];
 }
 
+const ROW_NAMES = 'ABCDEFGH';
+
 /**
- * 已確認規格：初始 32×32（4 塊）、最大 64×64（16 塊）、地塊 16×16、可購買 12 塊。
- * 原有土地維持地格 0..31；入口位於最大地圖南緣，因此只向西、東、北擴建，入口永遠對外連通。
+ * M11 已確認規格：地塊 16×16；初始 32×32（4 塊）；原有 64×64 範圍（16 塊）沿用 M08-C 的 12 塊與價格；
+ * 最大 96×96（36 塊），外圍 20 塊依外圍購買順序：前 10 塊 Lv.4 $25,000、其餘 10 塊 Lv.5 $35,000。
+ * 入口位於最大地圖南緣，因此只向西、東、北擴建；原有地格座標與世界位置不變。
  */
+function m11Cells(): LandCell[] {
+  const cells: LandCell[] = [];
+  // 原有 64×64：格位 cx 1..4、cz 2..5，編號 0–15（列 A–D 北→南、欄 1–4 西→東）
+  for (let r = 0; r < 4; r++) for (let c = 0; c < 4; c++) cells.push({ cx: c + 1, cz: r + 2, zone: 0, label: `${ROW_NAMES[r]}${c + 1}` });
+  // 外圍：西側一欄（北→南）、東側一欄（北→南）、北側兩列（西→東、北→南）
+  for (let r = 0; r < 6; r++) cells.push({ cx: 0, cz: r, zone: 1, label: `西${r + 1}` });
+  for (let r = 0; r < 6; r++) cells.push({ cx: 5, cz: r, zone: 1, label: `東${r + 1}` });
+  for (let r = 0; r < 2; r++) for (let c = 0; c < 4; c++) cells.push({ cx: c + 1, cz: r, zone: 1, label: `北${r * 4 + c + 1}` });
+  return cells;
+}
+
 export const LAND_RULES: LandRules = {
+  chunkSize: 16,
+  cols: 6,
+  rows: 6,
+  x0: -32,
+  z0: -64,
+  initial: [
+    [2, 4],
+    [3, 4],
+    [2, 5],
+    [3, 5],
+  ],
+  zones: [
+    {
+      key: 'core',
+      name: '原有擴建區',
+      tiers: [
+        { from: 1, to: 4, minLevel: 2, price: 8000 },
+        { from: 5, to: 8, minLevel: 3, price: 12000 },
+        { from: 9, to: 12, minLevel: 4, price: 18000 },
+      ],
+    },
+    {
+      key: 'outer',
+      name: '大型外圍區',
+      tiers: [
+        { from: 1, to: 10, minLevel: 4, price: 25000 },
+        { from: 11, to: 20, minLevel: 5, price: 35000 },
+      ],
+    },
+  ],
+  cells: m11Cells(),
+};
+
+/**
+ * M08-C（存檔地圖版本 1）的 64×64 規則：只供舊存檔遷移與比較測試使用。
+ * 編號 0–15 與 M11 的原有範圍相同，因此遷移只需更新地圖範圍。
+ */
+export const LAND_RULES_V1: LandRules = {
   chunkSize: 16,
   cols: 4,
   rows: 4,
@@ -48,11 +118,8 @@ export const LAND_RULES: LandRules = {
     [1, 3],
     [2, 3],
   ],
-  tiers: [
-    { from: 1, to: 4, minLevel: 2, price: 8000 },
-    { from: 5, to: 8, minLevel: 3, price: 12000 },
-    { from: 9, to: 12, minLevel: 4, price: 18000 },
-  ],
+  zones: [LAND_RULES.zones[0]!],
+  cells: Array.from({ length: 16 }, (_, i) => ({ cx: i % 4, cz: Math.floor(i / 4), zone: 0, label: `${ROW_NAMES[Math.floor(i / 4)]}${(i % 4) + 1}` })),
 };
 
 export type ChunkStatus = 'owned' | 'buyable' | 'locked';
@@ -64,8 +131,6 @@ export interface ChunkRect {
   readonly x1: number;
   readonly z1: number;
 }
-
-const ROW_NAMES = 'ABCDEFGH';
 
 /** 一次土地購買（存檔保存，供統計與報表） */
 export interface LandPurchase {
@@ -87,19 +152,26 @@ export class LandOwnership {
   private readonly map: GridMap | null;
   private readonly owned: Uint8Array;
   private readonly initialIds: readonly number[];
+  /** 格位 → 編號（不屬於任何地塊為 -1） */
+  private readonly grid: Int16Array;
   private history: LandPurchase[] = [];
   private rev = 0;
 
   constructor(map: GridMap | null, rules: LandRules = LAND_RULES) {
     this.rules = rules;
     this.map = map;
-    this.owned = new Uint8Array(rules.cols * rules.rows);
+    this.grid = new Int16Array(rules.cols * rules.rows).fill(-1);
+    rules.cells.forEach((c, i) => {
+      if (c.cx < 0 || c.cz < 0 || c.cx >= rules.cols || c.cz >= rules.rows || this.grid[c.cz * rules.cols + c.cx] !== -1) throw new Error(`invalid land cell ${i}`);
+      this.grid[c.cz * rules.cols + c.cx] = i;
+    });
+    this.owned = new Uint8Array(rules.cells.length);
     this.initialIds = rules.initial.map(([cx, cz]) => this.id(cx, cz));
     this.reset();
   }
 
   get count(): number {
-    return this.rules.cols * this.rules.rows;
+    return this.rules.cells.length;
   }
 
   /** 每次擁有狀態改變遞增，供視圖判斷是否需要重建 */
@@ -107,12 +179,13 @@ export class LandOwnership {
     return this.rev;
   }
 
+  /** 格位的地塊編號（範圍外為 -1） */
   id(cx: number, cz: number): number {
-    return cz * this.rules.cols + cx;
+    return this.inRange(cx, cz) ? this.grid[cz * this.rules.cols + cx]! : -1;
   }
 
   inRange(cx: number, cz: number): boolean {
-    return Number.isInteger(cx) && Number.isInteger(cz) && cx >= 0 && cz >= 0 && cx < this.rules.cols && cz < this.rules.rows;
+    return Number.isInteger(cx) && Number.isInteger(cz) && cx >= 0 && cz >= 0 && cx < this.rules.cols && cz < this.rules.rows && this.grid[cz * this.rules.cols + cx] !== -1;
   }
 
   validId(id: number): boolean {
@@ -120,14 +193,44 @@ export class LandOwnership {
   }
 
   cell(id: number): { cx: number; cz: number } {
-    const cx = id % this.rules.cols;
-    return { cx, cz: (id - cx) / this.rules.cols };
+    const c = this.rules.cells[id];
+    return c ? { cx: c.cx, cz: c.cz } : { cx: -1, cz: -1 };
   }
 
-  /** 地塊名稱：列 A–D（北→南）＋欄 1–4（西→東），例如「C2」 */
+  /** 地塊名稱：原有範圍為列 A–D（北→南）＋欄 1–4（西→東），例如「C2」；M11 外圍為「西3」「東1」「北5」 */
   label(id: number): string {
-    const { cx, cz } = this.cell(id);
-    return `${ROW_NAMES[cz] ?? '?'}${cx + 1}`;
+    return this.rules.cells[id]?.label ?? `#${id}`;
+  }
+
+  /** 地塊所屬價格區（索引） */
+  zoneOf(id: number): number {
+    return this.rules.cells[id]?.zone ?? -1;
+  }
+
+  /** 價格區內已額外購買的地塊數 */
+  purchasedIn(zone: number): number {
+    let n = 0;
+    for (let i = 0; i < this.count; i++) if (this.owned[i] && this.rules.cells[i]!.zone === zone && !this.initialIds.includes(i)) n++;
+    return n;
+  }
+
+  /** 價格區可額外購買的地塊總數 */
+  purchasableIn(zone: number): number {
+    return this.rules.cells.filter((c, i) => c.zone === zone && !this.initialIds.includes(i)).length;
+  }
+
+  /** 價格區的下一塊（第 purchasedIn+1 塊）價格與等級門檻；已買完為 null */
+  zoneNextTier(zone: number): LandTier | null {
+    const z = this.rules.zones[zone];
+    if (!z) return null;
+    const n = this.purchasedIn(zone) + 1;
+    return z.tiers.find((t) => n >= t.from && n <= t.to) ?? null;
+  }
+
+  /** 購買此地塊時適用的價格級距（已擁有或該區已買完為 null） */
+  tierFor(id: number): LandTier | null {
+    if (!this.validId(id) || this.isOwned(id)) return null;
+    return this.zoneNextTier(this.zoneOf(id));
   }
 
   /** 相對於原有園區的方位描述 */
@@ -141,7 +244,8 @@ export class LandOwnership {
     const ns = cz < minZ ? '北' : cz > maxZ ? '南' : '';
     const ew = cx < minX ? '西' : cx > maxX ? '東' : '';
     if (!ns && !ew) return '原有園區';
-    return `${ns}${ew}${ns && ew ? '' : '側'}`;
+    // 中文方位：西北、東北（東西在前）
+    return ns && ew ? `${ew}${ns}` : `${ns}${ew}側`;
   }
 
   rect(id: number): ChunkRect {
@@ -166,6 +270,11 @@ export class LandOwnership {
 
   isOwnedAt(cx: number, cz: number): boolean {
     return this.inRange(cx, cz) && this.owned[this.id(cx, cz)] === 1;
+  }
+
+  /** 是否還有任何可購買的地塊（所有價格區都買完時為 false） */
+  get anyLeft(): boolean {
+    return this.rules.zones.some((_, z) => this.zoneNextTier(z) !== null);
   }
 
   isInitial(id: number): boolean {
@@ -205,15 +314,14 @@ export class LandOwnership {
     return this.isOwnedAt(cx, cz - 1) || this.isOwnedAt(cx + 1, cz) || this.isOwnedAt(cx, cz + 1) || this.isOwnedAt(cx - 1, cz);
   }
 
-  /** 下一塊（第 purchased+1 塊）的價格與等級門檻；已買完為 null */
+  /** 原有擴建區（第一個價格區）的下一塊價格與等級門檻；已買完為 null */
   nextTier(): LandTier | null {
-    const n = this.purchased + 1;
-    return this.rules.tiers.find((t) => n >= t.from && n <= t.to) ?? null;
+    return this.zoneNextTier(0);
   }
 
   status(id: number): ChunkStatus {
     if (this.isOwned(id)) return 'owned';
-    return this.isAdjacent(id) && this.nextTier() ? 'buyable' : 'locked';
+    return this.isAdjacent(id) && this.tierFor(id) ? 'buyable' : 'locked';
   }
 
   /** 已擁有土地的地格外框（含端點） */
@@ -236,7 +344,7 @@ export class LandOwnership {
   structuralBlock(id: number): string | null {
     if (!this.validId(id)) return '地塊超出最大地圖範圍';
     if (this.isOwned(id)) return '此地塊已擁有';
-    if (!this.nextTier()) return '已達最大地圖範圍';
+    if (!this.tierFor(id)) return '已達最大地圖範圍';
     if (!this.isAdjacent(id)) return '只能購買與現有園區相鄰（共用一條邊）的地塊';
     return null;
   }
@@ -281,9 +389,11 @@ export class LandOwnership {
       seen.add(id);
     }
     for (const id of this.initialIds) if (!seen.has(id)) return `缺少初始地塊 ${this.label(id)}`;
-    const extra = seen.size - this.initialIds.length;
-    const maxExtra = Math.max(0, ...this.rules.tiers.map((t) => t.to));
-    if (extra > maxExtra) return `額外地塊 ${extra} 塊超過上限 ${maxExtra}`;
+    for (let z = 0; z < this.rules.zones.length; z++) {
+      const extra = [...seen].filter((id) => this.zoneOf(id) === z && !this.initialIds.includes(id)).length;
+      const maxExtra = Math.max(0, ...this.rules.zones[z]!.tiers.map((t) => t.to));
+      if (extra > maxExtra) return `${this.rules.zones[z]!.name}額外地塊 ${extra} 塊超過上限 ${maxExtra}`;
+    }
     // 由初始地塊出發的四方向連通
     const reach = new Set<number>(this.initialIds);
     const queue = [...this.initialIds];
@@ -295,8 +405,8 @@ export class LandOwnership {
         [cx, cz + 1],
         [cx - 1, cz],
       ] as const) {
-        if (!this.inRange(nx, nz)) continue;
         const j = this.id(nx, nz);
+        if (j < 0) continue;
         if (seen.has(j) && !reach.has(j)) {
           reach.add(j);
           queue.push(j);

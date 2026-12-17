@@ -111,15 +111,15 @@ export class LandPanel {
       this.body.innerHTML = '<p class="land-hint">土地系統未啟用</p>';
       return;
     }
-    const next =
-      s.nextPrice === null
-        ? '<b>已達最大地圖範圍</b>'
-        : `<b>${money(s.nextPrice)}</b> · 需要 Lv.${s.nextLevel}${s.level < (s.nextLevel ?? 0) ? '<span class="land-warn">（未達）</span>' : ''}`;
+    const zoneNext = (z: LandSummary['zones'][number]) =>
+      z.nextPrice === null
+        ? '<b>已買完</b>'
+        : `下一塊 <b>${money(z.nextPrice)}</b> · Lv.${z.nextLevel}${s.level < (z.nextLevel ?? 0) ? '<span class="land-warn">（未達）</span>' : ''}`;
     let html = `
       <dl class="land-stats">
         <div><dt>已擁有面積</dt><dd><b>${s.ownedArea.toLocaleString('en-US')}</b> / ${s.maxArea.toLocaleString('en-US')} 格</dd></div>
-        <div><dt>已購買地塊</dt><dd><b>${s.purchased}</b> / ${s.purchasable} 塊</dd></div>
-        <div><dt>下一塊</dt><dd>${next}</dd></div>
+        <div><dt>已購買地塊</dt><dd><b>${s.purchased}</b> / ${s.purchasable} 塊（剩餘 ${s.purchasable - s.purchased} 塊）</dd></div>
+        ${s.zones.map((z) => `<div class="land-zone" data-zone="${z.key}"><dt>${esc(z.name)}</dt><dd>${z.purchased} / ${z.purchasable} 塊・${zoneNext(z)}</dd></div>`).join('')}
         <div><dt>園區等級</dt><dd>Lv.${s.level}</dd></div>
         <div><dt>累計土地支出</dt><dd>${money(s.spent)}</dd></div>
       </dl>
@@ -134,6 +134,7 @@ export class LandPanel {
       const rows = [
         ['位置', `x ${info.x0}～${info.x1}、z ${info.z0}～${info.z1}`],
         ['面積', `${info.area} 格（16×16）`],
+        ['價格區', esc(info.zone)],
       ];
       if (info.status !== 'owned') {
         rows.push(['費用', info.price ? money(info.price) : '—']);

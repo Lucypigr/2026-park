@@ -98,8 +98,14 @@ export function createSceneryLayout(mapRect: WorldRect, initial: WorldRect, seed
     }
   };
   // 最大地圖外的外圍樹林（較密）與未購買土地上的零星樹叢（購買後移除）
-  addTrees(150, false);
-  addTrees(120, true);
+  // 數量依面積（M08-C 64×64 時為 150／120）；M11 96×96 未購買土地較大，內側密度略降以控制三角面數（樹木為 InstancedMesh，不增加 Draw Calls）
+  const w = mapRect.x1 - mapRect.x0;
+  const d = mapRect.z1 - mapRect.z0;
+  const ring = (w + m * 2) * (d + m * 2) - w * d;
+  const inner = w * d - (initial.x1 - initial.x0) * (initial.z1 - initial.z0);
+  const big = w * d > 64 * 64;
+  addTrees(Math.round((150 * ring) / 2304), false);
+  addTrees(Math.round(((big ? 90 : 120) * inner) / 3072), true);
 
   const bushes: BushPlacement[] = [];
   // 道路南側綠帶灌木

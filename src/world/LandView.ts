@@ -159,7 +159,12 @@ export class LandView {
     const { map, land } = this;
     // 遮罩
     const data = this.mask.texture.image.data as Uint8Array;
-    for (let i = 0; i < land.count; i++) data[i * 4] = land.isOwned(i) ? 255 : 0;
+    // 貼圖以地塊格位（cz × cols + cx）排列；地塊編號與格位不一定相同（M11 外圍地塊）
+    data.fill(0);
+    for (let i = 0; i < land.count; i++) {
+      const c = land.cell(i);
+      data[(c.cz * land.rules.cols + c.cx) * 4] = land.isOwned(i) ? 255 : 0;
+    }
     this.mask.texture.needsUpdate = true;
     // 草皮：每個已擁有地塊一塊平面（世界座標連續的雜訊，接縫一致），合併為一個 Mesh
     const parts: THREE.BufferGeometry[] = [];
@@ -201,10 +206,12 @@ export class LandView {
   setChunkStates(states: readonly ChunkDisplay[], selected: number, hover: number): void {
     const data = this.stateTex.image.data as Uint8Array;
     for (let i = 0; i < states.length; i++) {
-      data[i * 4] = DISPLAY_CODE[states[i]];
-      data[i * 4 + 1] = i === selected ? 255 : 0;
-      data[i * 4 + 2] = i === hover ? 255 : 0;
-      data[i * 4 + 3] = 255;
+      const c = this.land.cell(i);
+      const k = (c.cz * this.land.rules.cols + c.cx) * 4;
+      data[k] = DISPLAY_CODE[states[i]];
+      data[k + 1] = i === selected ? 255 : 0;
+      data[k + 2] = i === hover ? 255 : 0;
+      data[k + 3] = 255;
     }
     this.stateTex.needsUpdate = true;
   }
