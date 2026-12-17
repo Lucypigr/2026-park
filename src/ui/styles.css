@@ -2841,6 +2841,37 @@ body {
 .dispatch-k {
   white-space: nowrap;
 }
+/* 排隊分頁的數據較長：固定欄寬、允許換行，避免與相鄰欄位重疊 */
+.context-bar[data-tab='queue'] .ctx-detail {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+.context-bar[data-tab='queue'] .d-item {
+  white-space: normal;
+  min-width: 0;
+}
+.context-bar[data-tab='queue'] .d-k {
+  white-space: nowrap;
+}
+.context-bar[data-tab='queue'] .d-v {
+  overflow-wrap: anywhere;
+}
+@media (max-width: 640px) {
+  .context-bar[data-tab='queue'] .ctx-detail {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@media (max-height: 500px) and (orientation: landscape) {
+  .context-bar[data-tab='queue'] .ctx-detail {
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+  }
+  .context-bar[data-tab='queue'] .dispatch-pane {
+    flex-wrap: nowrap;
+  }
+  /* 高度有限：正常狀態的說明與「狀態：可使用」重複，只保留警告 */
+  .context-bar[data-tab='queue'] .ctx-status.tone-ok {
+    display: none;
+  }
+}
 
 /* 手機直向：分頁內容改為三列（每列：說明＋按鈕），避免縮小到難以點擊 */
 @media (max-width: 640px) {

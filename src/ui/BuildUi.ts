@@ -1310,16 +1310,16 @@ export class BuildUi {
           ? `${q.capacity} 人（內側 ${q.internal}＋排隊道 ${q.tiles * QUEUE_PATH_RULES.perTile}${q.capacity < q.raw ? `；上限 ${Math.min(QUEUE_PATH_RULES.maxGuests, q.parkCap)}` : ''}）`
           : `${q.capacity} 人`,
       ],
-      ['目前排隊', `${r.queue}／${r.queueMax} 人${path ? `・排隊道上 ${q.onPath}` : ''}`, r.queue >= r.queueMax ? 'warn' : undefined],
+      ['目前排隊', `${r.queue}／${r.queueMax} 人${path ? `・道上 ${q.onPath}` : ''}`, r.queue >= r.queueMax ? 'warn' : undefined],
       ['狀態', q.issue ?? (path ? '可使用' : '—'), q.issue ? 'warn' : path ? 'ok' : undefined],
     ];
     const d = r.dispatch;
-    rows.push(['發車', `${d.minLoad === 100 ? '坐滿或等待逾時' : `達 ${d.minLoad}% 即可發車`}・最長等待 ${d.maxWait} 秒${d.pending ? '（本輪結束後套用）' : ''}`]);
+    rows.push(['發車', `${d.minLoad === 100 ? '坐滿' : `達 ${d.minLoad}%`}・最長等 ${d.maxWait} 秒${d.pending ? '（本輪後套用）' : ''}`]);
     const t = r.today;
     const qt = r.queueToday;
     const sec = (v: number) => `${Math.round(v)} 秒`;
     rows.push(
-      ['每輪', `運轉 ${Math.round(r.duration * 10) / 10} 秒・可用座位 ${r.capacity}`],
+      ['每輪', `${Math.round(r.duration * 10) / 10} 秒・座位 ${r.capacity}`],
       ['今日', `${t.riders} 人次・${t.runs} 輪・座位 ${qt.seats}`],
       ['滿座率', t.load === null ? '無資料' : `${Math.round(t.load * 100)}%`],
       ['排隊時間', qt.waitAvg === null ? '無資料' : `平均 ${sec(qt.waitAvg)}・最長 ${sec(qt.waitMax)}`, qt.waitAvg !== null && qt.waitAvg > 90 ? 'warn' : undefined],
