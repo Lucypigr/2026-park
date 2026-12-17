@@ -47,6 +47,8 @@ test('建造清單：數值與規格一致', () => {
     'wooden-coaster': [26000, 10, 8],
     'steel-coaster': [38000, 12, 10],
     'launch-coaster': [55000, 14, 10],
+    // M11 專用排隊道路（$75／格）
+    'queue-path': [75, 1, 1],
   };
   assert.equal(FACILITIES.length, Object.keys(expected).length);
   for (const f of FACILITIES) {

@@ -271,7 +271,8 @@ test('M11 存檔 v10：九個舊版真實存檔（含 v0.5.0）遷移後容量�
     assert.deepEqual(p.land.owned, v9.park.land.owned, name);
     assert.deepEqual(p.land.purchases, v9.park.land.purchases, name);
     assert.deepEqual(p.placements, v9.park.placements, name);
-    assert.deepEqual(p.rides, v9.park.rides, name);
+    // 設施：簡易排隊（沒有排隊道）、發車 100％／5 秒（原本行為）；其餘欄位不變
+    assert.deepEqual(p.rides.map(({ queueLine, dispatch, ...r }) => (assert.deepEqual([queueLine, dispatch], [[], { minLoad: 100, maxWait: 5 }]), r)), v9.park.rides, name);
     assert.equal(p.money, v9.park.money, name);
     assert.deepEqual(p.ops.reports, v9.park.ops.reports, name);
     // 套用：容量 50、提示；地格擁有狀態與原本相同

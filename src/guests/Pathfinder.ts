@@ -1,4 +1,5 @@
 import type { TileCoord } from '../map/GridMap';
+import type { Placement } from '../build/ParkBuildings';
 
 /** 尋路所需的道路圖（由 M02 的 RoadNetwork 提供，不另建地圖） */
 export interface WalkGraph {
@@ -11,6 +12,10 @@ export interface WalkGraph {
   readonly z0?: number;
   /** 道路資料每次變更遞增 */
   readonly revision: number;
+  /** M11：設施入口的替代連接格（專用排隊道的排隊入口；undefined＝使用設施入口外側的地格） */
+  setEntranceResolver?(fn: (p: Placement) => TileCoord | null | undefined): void;
+  /** M11：只重新計算設施的連接狀態（排隊道改變後） */
+  refreshFacilities?(): void;
 }
 
 const DX = [0, 1, 0, -1];

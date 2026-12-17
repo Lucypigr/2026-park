@@ -1,6 +1,8 @@
 import { comfortBonus } from '../rides/rideUpgrades';
 import { isVisitable } from '../build/catalog';
-import { accessTiles } from '../build/footprint';
+import { accessTiles, pathLine } from '../build/footprint';
+import { getFacility } from '../build/catalog';
+import { QUEUE_PATH_RULES, queueLineIssue } from '../rides/queuePath';
 import type { ParkBuildings, Placement } from '../build/ParkBuildings';
 import type { TileCoord } from '../map/GridMap';
 import type { EntranceArea } from '../map/parkLayout';
@@ -209,6 +211,12 @@ export class GuestManager {
     this.needs = needs;
     this.rng = createRng(seed);
     this.pathfinder = new Pathfinder(graph);
+    // M11：有專用排隊道的設施由排隊入口連接公共道路
+    graph.setEntranceResolver?.((p) => {
+      const r = this.rides?.get(p.id);
+      if (!r || !r.queueLine.length) return undefined;
+      return r.queueEntry?.tile ?? null;
+    });
     const pf = this.pathfinder;
     const clock = () => this.simTime;
     this.rides = new RideSystem(
@@ -225,6 +233,11 @@ export class GuestManager {
         brokeDown: (r) => this.emit({ type: 'ride-breakdown', placement: r.placement }),
         serviced: (r, work, cost, staffId) => this.emit({ type: 'ride-service', placement: r.placement, work, cost, staffId }),
         coasterTested: (r, ok) => this.emit({ type: 'coaster-tested', placement: r.placement, ok }),
+        reachable: (x, z) => {
+          const entry = this.pathfinder.componentOf(this.entrance.x0, this.entrance.z0);
+          return entry !== 0 && this.pathfinder.componentOf(x, z) === entry;
+        },
+        parkCapacity: () => this.config.maxGuests,
       },
       buildings.wallet,
       rideRules,
@@ -256,7 +269,7 @@ export class GuestManager {
     this.staff.onJob((s, t) => this.emit({ type: 'staff-job', staffId: s.id, task: t.kind }));
     // 設施內仍有遊客時禁止移動或拆除；有員工隸屬的休息室不得拆除
     buildings.setGuard((p) => this.lockReason(p.id));
-    buildings.setRemoveGuard((p) => this.staff.removeLockReason(p));
+    buildings.setRemoveGuard((p) => this.staff.removeLockReason(p) ?? this.queueRemoveReason(p));
     this.rides.sync(buildings);
     this.services.sync(buildings);
     this.cleaning.sync(buildings);
@@ -309,6 +322,107 @@ export class GuestManager {
     if (n === 0) return null;
     const what = this.services.isService(p) ? '排隊／使用中' : '排隊／搭乘中';
     return `${p.def.name}內仍有 ${n} 位遊客（${what}），請先停止營運並等待遊客離開`;
+  }
+
+  // —— M11：專用排隊道 ——
+
+  /** 擁有此地格排隊道的遊樂設施 */
+  queueOwnerAt(x: number, z: number): Ride | null {
+    for (const r of this.rides.all) if (r.queueLine.some((c) => c.x === x && c.z === z)) return r;
+    return null;
+  }
+
+  /** 排隊道與擁有排隊道的設施的拆除限制：只能由末端拆除、上面有遊客時不能拆除；有排隊道的設施須先清除排隊道 */
+  private queueRemoveReason(p: Placement): string | null {
+    if (p.def.id === QUEUE_PATH_RULES.defId) {
+      const r = this.queueOwnerAt(p.x, p.z);
+      if (!r) return null;
+      if (this.rides.queuePathGuests(r)) return `${r.placement.def.name}的排隊道上有遊客，無法拆除（可先停止營運，等待遊客離開）`;
+      const last = r.queueLine[r.queueLine.length - 1]!;
+      if (last.x !== p.x || last.z !== p.z) return '請從排隊道末端（排隊入口一側）開始拆除，或在設施面板選擇「清除排隊道」';
+      return null;
+    }
+    const r = this.rides.get(p.id);
+    if (r && r.queueLine.length) return `${p.def.name}有專用排隊道，請先在設施面板「清除排隊道」`;
+    return null;
+  }
+
+  /**
+   * 規劃延伸排隊道：由目前末端（沒有排隊道時為設施入口外側的地格）以 L 形連到指定地格。
+   * 回傳新地格、費用與不能建造的原因（不扣款）。
+   */
+  planQueue(rideId: number, to: TileCoord): { ok: boolean; cells: TileCoord[]; blocked: TileCoord[]; cost: number; reason: string | null } {
+    const r = this.rides.get(rideId);
+    const fail = (reason: string, cells: TileCoord[] = [], blocked: TileCoord[] = []) => ({ ok: false, cells, blocked, cost: cells.length * QUEUE_PATH_RULES.cost, reason });
+    if (!r) return fail('請先選擇遊樂設施');
+    const p = r.placement;
+    const ent = accessTiles(p.def, p.x, p.z, p.rot).find((t) => t.kind === 'entrance');
+    if (!ent) return fail('此設施沒有入口');
+    if (r.queue.length || this.rides.queuePathGuests(r)) return fail('隊伍中有遊客，暫時不能變更排隊道（可先停止營運，等待隊伍清空）');
+    const line = r.queueLine;
+    if (line.length && (line[0]!.x !== ent.tile.x || line[0]!.z !== ent.tile.z)) return fail('排隊道未連接設施入口（設施已移動），請先清除排隊道');
+    const from = line.length ? line[line.length - 1]! : ent.tile;
+    let cells = pathLine(from, to);
+    if (line.length) cells = cells.slice(1);
+    if (!cells.length) return fail('請拖曳到要延伸的位置');
+    const def = getFacility(QUEUE_PATH_RULES.defId);
+    const blocked: TileCoord[] = [];
+    let reason: string | null = null;
+    for (const c of cells) {
+      const chk = this.buildings.check(def, c.x, c.z, 0, { checkFunds: false });
+      if (!chk.ok) {
+        blocked.push(c);
+        reason ??= chk.reason;
+      }
+    }
+    if (blocked.length) return fail(reason ?? '無法建造排隊道', cells, blocked);
+    const issue = queueLineIssue([...line, ...cells]);
+    if (issue) return fail(issue, cells);
+    const cost = cells.length * QUEUE_PATH_RULES.cost;
+    if (this.buildings.wallet.money < cost) return fail(`資金不足（需要 $${cost.toLocaleString('en-US')}）`, cells);
+    return { ok: true, cells, blocked: [], cost, reason: null };
+  }
+
+  /** 延伸排隊道（玩家確認後）：全部可建造且資金足夠才建造，各格經錢包扣款 */
+  extendQueue(rideId: number, to: TileCoord): { ok: boolean; built: number; cost: number; reason: string | null } {
+    const plan = this.planQueue(rideId, to);
+    if (!plan.ok) return { ok: false, built: 0, cost: 0, reason: plan.reason };
+    const r = this.rides.get(rideId)!;
+    const def = getFacility(QUEUE_PATH_RULES.defId);
+    const line = [...r.queueLine];
+    let built = 0;
+    for (const c of plan.cells) {
+      const res = this.buildings.place(def, c.x, c.z, 0);
+      if (!res.ok) break;
+      line.push({ x: c.x, z: c.z });
+      built++;
+      this.rides.setQueueLine(rideId, line);
+    }
+    this.worldChanged();
+    return { ok: built > 0, built, cost: built * def.cost, reason: built ? null : '無法建造排隊道' };
+  }
+
+  /** 清除整條排隊道（由末端逐格拆除，各退 50%）；之後回到簡易排隊模式 */
+  clearQueue(rideId: number): { ok: boolean; removed: number; refund: number; reason: string | null } {
+    const r = this.rides.get(rideId);
+    if (!r || !r.queueLine.length) return { ok: false, removed: 0, refund: 0, reason: '此設施沒有排隊道' };
+    if (r.queue.length || this.rides.queuePathGuests(r)) return { ok: false, removed: 0, refund: 0, reason: '排隊道上有遊客，無法清除（可先停止營運，等待遊客離開）' };
+    let removed = 0;
+    let refund = 0;
+    while (r.queueLine.length) {
+      const c = r.queueLine[r.queueLine.length - 1]!;
+      const occ = this.buildings.occupantAt(c.x, c.z);
+      if (occ && occ.def.id === QUEUE_PATH_RULES.defId) {
+        const res = this.buildings.remove(occ.id);
+        if (!res.ok) return { ok: removed > 0, removed, refund, reason: res.reason ?? '無法拆除' };
+        removed++;
+        refund += res.refund;
+      }
+      if (r.queueLine.length && r.queueLine[r.queueLine.length - 1] === c) r.queueLine.pop();
+    }
+    this.rides.setQueueLine(rideId, []);
+    this.worldChanged();
+    return { ok: true, removed, refund, reason: null };
   }
 
   /** 開放／停止商店或服務設施；停止時取消排隊與尚未完成的服務（不收費） */
@@ -488,6 +602,7 @@ export class GuestManager {
   worldChanged(): void {
     // 設施紀錄與連通（失去連通的設施讓尚未登乘者退出隊伍、取消服務）
     this.rides.sync(this.buildings);
+    this.graph.refreshFacilities?.();
     this.services.sync(this.buildings);
     // M07：垃圾桶與道路垃圾（道路拆除時該格垃圾一併移除）、員工任務重新檢查
     this.cleaning.sync(this.buildings);
@@ -1204,7 +1319,7 @@ export class GuestManager {
             ratings: this.rides.ratings(r),
             price: r.price,
             basePrice: r.spec.price,
-            waitSeconds: (r.queue.length / Math.max(1, r.spec.capacity)) * (r.spec.duration + this.rides.rules.boardWindow),
+            waitSeconds: (r.queue.length / Math.max(1, r.spec.capacity)) * (r.spec.duration + this.rides.boardWindow(r)),
             distance: dist,
             typeRidden: rideIn.typeRidden,
           },
@@ -2320,6 +2435,9 @@ export class GuestManager {
 
   /** 設施入口所連接的道路格與入口朝外方向 */
   targetOf(p: Placement): { tile: TileCoord; dir: number } | null {
+    // M11：有專用排隊道的遊樂設施以排隊入口（排隊道末端相鄰的公共道路）為目的地
+    const r = this.rides.get(p.id);
+    if (r && r.queueLine.length) return r.queueEntry;
     const a = accessTiles(p.def, p.x, p.z, p.rot).find((t) => t.kind === 'entrance');
     return a ? { tile: a.tile, dir: a.dir } : null;
   }

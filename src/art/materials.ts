@@ -16,6 +16,8 @@ export interface MaterialLibrary {
   lawn: THREE.MeshStandardMaterial;
   meadow: THREE.MeshStandardMaterial;
   paving: THREE.MeshStandardMaterial;
+  /** M11：專用排隊道鋪面（與道路共用貼圖、暖色陶磚色調，易於辨識） */
+  queuePaving: THREE.MeshStandardMaterial;
   asphalt: THREE.MeshStandardMaterial;
   curbStone: THREE.MeshStandardMaterial;
   sandstone: THREE.MeshStandardMaterial;
@@ -77,6 +79,7 @@ export function createMaterialLibrary(): MaterialLibrary {
     lawn: std({ map: lawnTex.map, normalMap: lawnTex.normalMap, normalScale: nScale, roughness: 0.95, vertexColors: true }),
     meadow: std({ map: meadowTex.map, normalMap: meadowTex.normalMap, normalScale: nScale, roughness: 0.97, vertexColors: true }),
     paving: std({ map: paveTex.map, normalMap: paveTex.normalMap, normalScale: new THREE.Vector2(0.8, 0.8), roughness: 0.85 }),
+    queuePaving: std({ map: paveTex.map, normalMap: paveTex.normalMap, normalScale: new THREE.Vector2(0.8, 0.8), roughness: 0.82, color: '#d8a184' }),
     asphalt: std({ map: asphaltTex, roughness: 0.92, color: '#d6d6d6' }),
     curbStone: std({ color: '#b5ad9f', roughness: 0.8 }),
     sandstone: std({ color: '#cbbb9c', roughness: 0.78 }),

@@ -1,3 +1,5 @@
+import { QUEUE_PATH_RULES, queueLineIssue } from '../rides/queuePath';
+import type { TileCoord } from '../map/GridMap';
 import { CAPACITY_RULES, isCapacity } from '../guests/capacity';
 import { FACILITIES, type FacilityDef } from '../build/catalog';
 import { ParkBuildings, type Wallet } from '../build/ParkBuildings';
@@ -12,7 +14,7 @@ import { levelFor, MAX_LEVEL, REPUTATION_RULES, type ReputationDay, type Reputat
 import { GridMap } from '../map/GridMap';
 import { LAND_RULES, LAND_RULES_V1, LandOwnership, type LandPurchase, type LandRules } from '../map/land';
 import type { EntranceArea } from '../map/parkLayout';
-import { DURABILITY_RULES, isRideDef } from '../rides/rideConfig';
+import { DISPATCH_RULES, DURABILITY_RULES, isRideDef, type DispatchSettings } from '../rides/rideConfig';
 import { BLUEPRINTS, isCoasterModel } from '../rides/coaster/blueprints';
 import { DEFAULT_SKIN, isSkin, MAX_TIER, SKIN_IDS, UPGRADE_TRACKS, type RideSkin, type RideUpgrades } from '../rides/rideUpgrades';
 import { isServiceDef, SERVICE_SPECS } from '../services/serviceConfig';
@@ -77,6 +79,10 @@ export interface RideSave {
   readonly skinSpent: number;
   /** v9：雲霄飛車（藍圖 id、是否已通過測試運轉）；其他遊樂設施為 null */
   readonly coaster: CoasterSave | null;
+  /** v10（M11）：專用排隊道地格（由設施入口外側向外；空陣列＝簡易排隊） */
+  readonly queueLine: TileCoord[];
+  /** v10（M11）：發車設定（舊設施 100％／5 秒＝原本行為） */
+  readonly dispatch: DispatchSettings;
 }
 
 export interface CoasterSave {
@@ -243,7 +249,8 @@ export const MIGRATIONS: Readonly<Record<number, Migration>> = {
   7: migrateV7toV8,
   // v8（M09-C／v0.4.0）→ v9（M10）：舊版沒有雲霄飛車，每座遊樂設施補上 coaster＝null。其餘資料完全保留
   8: migrateV8toV9,
-  // v9（M10／v0.5.0）→ v10（M11）：園區容量維持當時的 50 人（顯示可提升提示）；地圖範圍擴大為 96×96（地塊編號與座標不變）。其餘資料完全保留
+  // v9（M10／v0.5.0）→ v10（M11）：園區容量維持當時的 50 人（顯示可提升提示）；地圖範圍擴大為 96×96（地塊編號與座標不變）；
+  // 設施為簡易排隊（沒有排隊道）、發車設定 100％／5 秒（原本行為）。其餘資料完全保留
   9: migrateV9toV10,
 };
 
@@ -251,6 +258,8 @@ function migrateV9toV10(raw: Record<string, unknown>): Record<string, unknown> {
   if (!isObj(raw.park)) return raw;
   const park: Record<string, unknown> = { ...raw.park };
   if (isObj(park.ops)) park.ops = { capacity: CAPACITY_RULES.legacy, capacityLegacy: true, ...park.ops };
+  // 舊設施：簡易排隊、原本的發車行為
+  if (Array.isArray(park.rides)) park.rides = park.rides.map((r) => (isObj(r) ? { queueLine: [], dispatch: { ...DISPATCH_RULES.defaults }, ...r } : r));
   // 地圖版本 1（64×64，地格 x −16..47、z −32..31）→ 版本 2（96×96，x −32..63、z −64..31）：
   // 原有 16 塊的編號、所有地格座標、建築、道路與入口完全不變，只擴大最大範圍。其他範圍保留原值，由驗證拒絕
   const l = park.land;
@@ -584,6 +593,11 @@ class V {
     if (typeof v !== 'string' || !(list as readonly string[]).includes(v)) this.fail(`必須是 ${list.join('／')} 之一`);
     return v as T;
   }
+
+  oneOfNum<T extends number>(v: unknown, list: readonly T[]): T {
+    if (typeof v !== 'number' || !(list as readonly number[]).includes(v)) this.fail(`必須是 ${list.join('／')} 之一`);
+    return v as T;
+  }
 }
 
 function totals(v: V, raw: unknown, int = false): KindTotals {
@@ -695,8 +709,21 @@ function validatePark(v: V, raw: unknown, env: SaveEnv): ParkSave {
       ...rideCondition(e, o),
       ...rideUpgradeSave(e, o),
       coaster: rideCoasterSave(e, o, pl?.type ?? ''),
+      queueLine: rideQueueLine(e, o, byId, env),
+      dispatch: rideDispatch(e, o),
     };
   });
+  // M11：每一格排隊道路恰好屬於一座設施的排隊道
+  {
+    const owned = new Set<string>();
+    for (const r of rides) for (const c of r.queueLine) {
+      const k = `${c.x},${c.z}`;
+      if (owned.has(k)) rv.fail(`排隊道地格 (${c.x}, ${c.z}) 屬於多座設施`);
+      owned.add(k);
+    }
+    const qs = placements.filter((pl) => pl.type === QUEUE_PATH_RULES.defId);
+    for (const q of qs) if (!owned.has(`${q.x},${q.z}`)) pv.fail(`排隊道路 #${q.id} 不屬於任何設施`);
+  }
   const sv = v.at('services');
   const services: ServiceSave[] = sv.arr(p.services, placements.length).map((r, i) => {
     const e = sv.at(i);
@@ -856,6 +883,29 @@ function rideCoasterSave(e: V, o: Record<string, unknown>, type: string): Coaste
 }
 
 /** v3：耐久度與故障（故障只在完成一輪後降到門檻以下時發生，因此兩者必須一致） */
+function rideQueueLine(e: V, o: Record<string, unknown>, byId: Map<number, PlacementSave>, env: SaveEnv): TileCoord[] {
+  const qv = e.at('queueLine');
+  const at = new Map<string, PlacementSave>();
+  for (const pl of byId.values()) at.set(`${pl.x},${pl.z}`, pl);
+  const line = qv.arr(o.queueLine, QUEUE_PATH_RULES.maxTiles).map((c, i) => {
+    const cv = qv.at(i);
+    const co = cv.obj(c);
+    const x = cv.at('x').num(co.x, { int: true, min: env.map.x0, max: env.map.x1 - 1 });
+    const z = cv.at('z').num(co.z, { int: true, min: env.map.z0, max: env.map.z1 - 1 });
+    if (at.get(`${x},${z}`)?.type !== QUEUE_PATH_RULES.defId) cv.fail(`(${x}, ${z}) 不是排隊道路`);
+    return { x, z };
+  });
+  const issue = queueLineIssue(line);
+  if (issue) qv.fail(issue);
+  return line;
+}
+
+function rideDispatch(e: V, o: Record<string, unknown>): DispatchSettings {
+  const dv = e.at('dispatch');
+  const d = dv.obj(o.dispatch);
+  return { minLoad: dv.at('minLoad').oneOfNum(d.minLoad, DISPATCH_RULES.minLoads), maxWait: dv.at('maxWait').oneOfNum(d.maxWait, DISPATCH_RULES.maxWaits) };
+}
+
 function rideCondition(e: V, o: Record<string, unknown>) {
   const durability = e.at('durability').num(o.durability, { min: 0, max: DURABILITY_RULES.max });
   const broken = e.at('broken').bool(o.broken);

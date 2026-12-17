@@ -57,7 +57,7 @@ export interface FacilityDef {
   /** 道路：可連續鋪設、參與連通判斷 */
   readonly isPath?: boolean;
   /** M07：園區設備（遊客不會把它當成目的地參觀）：垃圾桶、員工休息室 */
-  readonly role?: 'trash-bin' | 'staff-room';
+  readonly role?: 'trash-bin' | 'staff-room' | 'queue';
   /** M10：遊樂設施分組與解鎖所需的歷史最高園區等級（未設定為 Lv.1） */
   readonly group?: RideGroup;
   readonly minLevel?: number;
@@ -68,6 +68,8 @@ export const DEMOLISH_REFUND_RATE = 0.5;
 
 export const FACILITIES: readonly FacilityDef[] = [
   { id: 'stone-path', name: '石板道路', category: 'path', cost: 50, size: { w: 1, d: 1 }, model: 'path', access: [], isPath: true },
+  // M11：專用排隊道路（只由遊樂設施面板「建造排隊道」建造並指定所屬設施；不是公共道路，遊客與員工不能當作捷徑）
+  { id: 'queue-path', name: '排隊道路', category: 'path', cost: 75, size: { w: 1, d: 1 }, model: 'queue-path', access: [], role: 'queue' },
   {
     id: 'carousel', name: '旋轉木馬', category: 'ride', group: 'family', minLevel: 1, cost: 6000, size: { w: 4, d: 4 }, model: 'carousel',
     access: [{ kind: 'entrance', x: 1, z: 3, dir: DIR_S }, { kind: 'exit', x: 2, z: 3, dir: DIR_S }],

@@ -20,6 +20,7 @@ export class RoadNetwork {
   private disconnected: Placement[] = [];
   private looseRoads = 0;
   private rev = 0;
+  private entranceResolver: ((p: Placement) => TileCoord | null | undefined) | null = null;
 
   constructor(map: GridMap, entrance: EntranceArea, buildings: ParkBuildings) {
     this.map = map;
@@ -109,6 +110,16 @@ export class RoadNetwork {
         }
       }
     }
+    this.refreshFacilities();
+  }
+
+  /** M11：專用排隊道的設施以排隊入口判斷連接（由 GuestManager 設定） */
+  setEntranceResolver(fn: (p: Placement) => TileCoord | null | undefined): void {
+    this.entranceResolver = fn;
+  }
+
+  /** 重新計算未連接的設施與道路（不重算道路連通；排隊道改變後呼叫） */
+  refreshFacilities(): void {
     this.disconnected = [];
     this.looseRoads = 0;
     for (const p of this.buildings.all) {
@@ -123,6 +134,8 @@ export class RoadNetwork {
   /** 設施入口外側的相鄰格是否為連通道路（或入口鋪面） */
   isFacilityConnected(p: Placement): boolean {
     if (!needsPathAccess(p.def)) return true;
+    const alt = this.entranceResolver?.(p);
+    if (alt !== undefined) return !!alt && this.isConnected(alt.x, alt.z);
     return accessTiles(p.def, p.x, p.z, p.rot).some((a) => a.kind === 'entrance' && this.isConnected(a.tile.x, a.tile.z));
   }
 

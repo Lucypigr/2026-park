@@ -15,6 +15,13 @@ import { StaticBatcher, worldPlane } from './StaticBatcher';
 import { relinkInstancedProxies } from '../render/shadowProxy';
 
 const PATH_Y = 0.022;
+
+/** M11：排隊道的繪製資料（地格依建造順序；inDir＝第一格通往設施入口的方向，outDir＝末端通往排隊入口道路的方向，-1＝未連接） */
+export interface QueueLineView {
+  readonly tiles: readonly TileCoord[];
+  readonly inDir: number;
+  readonly outDir: number;
+}
 const COLOR_OK = new THREE.Color('#4caf6a');
 const COLOR_BAD = new THREE.Color('#d2493a');
 const COLOR_NEUTRAL = new THREE.Color('#9aa3a8');
@@ -142,6 +149,8 @@ export class BuildingsView {
   private readonly warnings = new Map<number, THREE.Sprite>();
   private readonly warningMat: THREE.SpriteMaterial;
   private pathMesh: THREE.Group | null = null;
+  private queueMesh: THREE.Group | null = null;
+  private queueSource: (() => readonly QueueLineView[]) | null = null;
   private syncedRevision = -1;
   // 預覽
   private readonly ghosts = new Map<string, THREE.Object3D>();
@@ -198,7 +207,7 @@ export class BuildingsView {
     this.syncedRevision = buildings.revision;
     const seen = new Set<number>();
     for (const p of buildings.all) {
-      if (p.def.isPath) continue;
+      if (p.def.isPath || p.def.role === 'queue') continue;
       seen.add(p.id);
       const key = `${p.x},${p.z},${p.rot}`;
       let entry = this.objects.get(p.id);
@@ -230,8 +239,28 @@ export class BuildingsView {
       }
     }
     this.rebuildPaths(buildings, network);
+    this.lastBuildings = buildings;
+    this.lastNetwork = network;
+    this.queueRev = -1;
     this.syncWarnings(buildings, network);
     if (this.hiddenId !== null) this.setHidden(this.hiddenId);
+  }
+
+  /** M11：設定排隊道資料來源（依設施的排隊道順序決定欄杆開口） */
+  setQueueSource(fn: () => readonly QueueLineView[]): void {
+    this.queueSource = fn;
+  }
+
+  private queueRev = -1;
+  private lastBuildings: ParkBuildings | null = null;
+  private lastNetwork: RoadNetwork | null = null;
+
+  /** M11：排隊道或其連接改變時（revision 不同）只重建排隊道網格 */
+  syncQueues(revision: number): void {
+    if (revision === this.queueRev || !this.lastBuildings) return;
+    this.queueRev = revision;
+    this.rebuildQueues(this.lastBuildings);
+    if (this.lastNetwork) this.syncWarnings(this.lastBuildings, this.lastNetwork);
   }
 
   /** M08-B：設定外觀來源（設施編號 → 目前外觀） */
@@ -339,6 +368,66 @@ export class BuildingsView {
     this.root.add(this.pathMesh);
   }
 
+  /**
+   * M11：重建排隊道網格：陶磚鋪面＋兩側欄杆（立柱與兩道橫桿），只在前後相連的一側開口。
+   * 全部排隊道合併為鋪面、欄杆各 1 個 Draw Call（欄杆投射陰影）；與道路相同，只在建造資料改變時重建。
+   */
+  private rebuildQueues(buildings: ParkBuildings): void {
+    if (this.queueMesh) {
+      this.root.remove(this.queueMesh);
+      this.queueMesh.traverse((o) => o instanceof THREE.Mesh && o.geometry.dispose());
+      this.queueMesh = null;
+    }
+    const tiles: Placement[] = [];
+    for (const p of buildings.all) if (p.def.role === 'queue') tiles.push(p);
+    if (!tiles.length) return;
+    // 每格開口的方向（排隊道順序；不屬於任何排隊道的地格四面都有欄杆）
+    const open = new Map<string, Set<number>>();
+    const key = (x: number, z: number) => `${x},${z}`;
+    const dirOf = (a: TileCoord, b: TileCoord) => DIR_VECTORS.findIndex((v) => a.x + v.x === b.x && a.z + v.z === b.z);
+    for (const line of this.queueSource?.() ?? []) {
+      line.tiles.forEach((t, i) => {
+        const s = new Set<number>();
+        if (i === 0) {
+          if (line.inDir >= 0) s.add(line.inDir);
+        } else s.add(dirOf(t, line.tiles[i - 1]!));
+        if (i < line.tiles.length - 1) s.add(dirOf(t, line.tiles[i + 1]!));
+        else if (line.outDir >= 0) s.add(line.outDir);
+        open.set(key(t.x, t.z), s);
+      });
+    }
+    const b = new StaticBatcher();
+    const rail = new THREE.BoxGeometry(1, 0.022, 0.022);
+    const post = new THREE.CylinderGeometry(0.018, 0.022, 0.4, 6);
+    post.translate(0, 0.2, 0);
+    const { map } = this;
+    const H = 0.4;
+    for (const p of tiles) {
+      const x0 = map.originX + p.x;
+      const z0 = map.originZ + p.z;
+      b.add(worldPlane(x0 + 0.03, z0 + 0.03, x0 + 0.97, z0 + 0.97, PATH_Y + 0.004), this.lib.queuePaving);
+      const gaps = open.get(key(p.x, p.z)) ?? new Set<number>();
+      DIR_VECTORS.forEach((v, dir) => {
+        if (gaps.has(dir)) return;
+        const cx = x0 + 0.5 + v.x * 0.44;
+        const cz = z0 + 0.5 + v.z * 0.44;
+        const rot = dir % 2 === 0 ? 0 : Math.PI / 2;
+        for (const y of [H * 0.48, H * 0.92]) b.addAt(rail, this.lib.ironPaint, cx, PATH_Y + y, cz, rot);
+        // 側邊兩端立柱（相鄰側共用位置的立柱重疊，外觀一致）
+        const tx = v.z !== 0 ? 0.44 : 0;
+        const tz = v.x !== 0 ? 0.44 : 0;
+        b.addAt(post, this.lib.ironPaint, cx + tx, PATH_Y, cz + tz, 0);
+        b.addAt(post, this.lib.ironPaint, cx - tx, PATH_Y, cz - tz, 0);
+      });
+    }
+    rail.dispose();
+    post.dispose();
+    this.queueMesh = b.build('queue-paths', { castShadow: true, receiveShadow: true });
+    // 鋪面只接收陰影（貼地平面投射陰影只會增加陰影 Draw Call）
+    for (const o of this.queueMesh.children) if (o instanceof THREE.Mesh && o.material === this.lib.queuePaving) o.castShadow = false;
+    this.root.add(this.queueMesh);
+  }
+
   /** 移動中隱藏原模型 */
   setHidden(id: number | null): void {
     if (this.hiddenId !== null && this.hiddenId !== id) {
@@ -439,6 +528,18 @@ export class BuildingsView {
           c,
           color: c.status === 'blocked' ? COLOR_BAD : c.status === 'existing' ? COLOR_NEUTRAL : pv.plan.affordable ? COLOR_OK : COLOR_BAD,
         })),
+      );
+      return;
+    }
+    if (pv.kind === 'queue') {
+      this.setGhost(null, true);
+      this.footprint.hide();
+      this.showAccess(null);
+      const bad = new Set(pv.plan.blocked.map((c) => `${c.x},${c.z}`));
+      this.setCells(
+        pv.plan.cells
+          .filter((c) => this.map.inBounds(c.x, c.z))
+          .map((c) => ({ c, color: bad.has(`${c.x},${c.z}`) || !pv.plan.ok ? COLOR_BAD : COLOR_OK })),
       );
       return;
     }

@@ -26,6 +26,7 @@ import { GameState } from '../state/GameState';
 import { Settings } from '../state/Settings';
 import { fmtMoney } from '../build/ParkBuildings';
 import { CONDITION_LABELS, conditionOf, DURABILITY_RULES, RIDE_STATUS_LABELS } from '../rides/rideConfig';
+import { QUEUE_PATH_RULES } from '../rides/queuePath';
 import { rideExperience } from '../rides/rideRatings';
 import { coasterInfo, trainStatus } from '../rides/coaster/coasterInfo';
 import { buildCoaster } from '../rides/coaster/coaster';
@@ -193,6 +194,7 @@ export class Game implements SaveHost {
     this.ridePoses = new RidePoses(map, this.guests.rides, this.guests.services);
     // M08-B：設施外觀由 RideSystem 資料決定（視圖只讀取並替換模型實例）
     this.world.buildings.setSkinSource((id) => this.guests.rides.get(id)?.skin ?? DEFAULT_SKIN);
+    this.world.buildings.setQueueSource(() => this.guests.rides.queueLines());
     this.thumbs = new SkinThumbnails(
       (model, skin) => this.world.buildings.prototype(model, skin),
       () => this.world.buildings.themesReady,
@@ -311,7 +313,22 @@ export class Game implements SaveHost {
       thumb: (model, skin) => this.thumbs.get(model, skin),
       testCoaster: (id) => void this.testCoaster(id),
       rideView: (id) => this.enterRideView(id),
+      // —— M11：專用排隊道與發車設定 ——
+      startQueue: (id) => this.build.startQueue(id),
+      clearQueue: (id) => {
+        const r = this.guests.clearQueue(id);
+        const name = this.buildings.get(id)?.def.name ?? '設施';
+        if (r.ok) this.build.announce(`已清除${name}的排隊道（${r.removed} 格，退回 ${fmtMoney(r.refund)}），改回簡易排隊`, 'ok');
+        else this.build.announce(`✗ ${r.reason ?? '無法清除排隊道'}`, 'error');
+        this.buildUi.refreshContext();
+      },
+      setDispatch: (id, d) => {
+        if (!this.guests.rides.setDispatch(id, d)) return;
+        this.saves.changed();
+        this.buildUi.refreshContext();
+      },
     });
+    this.build.setQueuePlanner({ plan: (id, to) => this.guests.planQueue(id, to), extend: (id, to) => this.guests.extendQueue(id, to) });
 
     this.buildings.subscribe((e) => {
       this.network.recompute();
@@ -455,7 +472,12 @@ export class Game implements SaveHost {
     this.raycaster.setFromCamera(ndc, this.rig.camera);
     const id = this.world.buildings.pick(this.raycaster) ?? (tile ? this.buildings.occupantAt(tile.x, tile.z)?.id : undefined);
     if (id !== undefined && id !== null) {
-      this.build.inspect(id);
+      // M11：排隊道屬於遊樂設施：開啟設施的「排隊」分頁
+      const q = this.buildings.get(id)?.def.role === 'queue' && tile ? this.guests.queueOwnerAt(tile.x, tile.z) : null;
+      if (q) {
+        this.build.inspect(q.placement.id);
+        this.buildUi.openQueueTab(q.placement.id);
+      } else this.build.inspect(id);
       this.select(tile);
       return;
     }
@@ -516,7 +538,7 @@ export class Game implements SaveHost {
       share: acceptShare(r.price, r.spec.price, ECONOMY.toleranceMin, ECONOMY.toleranceMax),
       today: this.ops.rideToday(id) ?? { riders: 0, runs: 0, revenue: 0, cost: 0, net: 0, load: null },
       queue: r.queue.length,
-      queueMax: r.spec.queueMax,
+      queueMax: rs.queueCapacity(r),
       riders: rs.riders(r),
       capacity: r.spec.capacity,
       remaining: rs.remaining(r),
@@ -551,6 +573,23 @@ export class Game implements SaveHost {
       experience: rideExperience({ defId: r.placement.def.id, measured: rs.ratings(r) })!,
       // M10
       coaster: coasterInfo(r),
+      // M11
+      queuePath: {
+        mode: rs.queueMode(r),
+        tiles: r.queueLine.length,
+        internal: r.queueLine.length ? rs.internalSlots(r) : r.spec.queueMax,
+        capacity: rs.queueCapacity(r),
+        raw: (r.queueLine.length ? rs.internalSlots(r) : r.spec.queueMax) + r.queueLine.length * QUEUE_PATH_RULES.perTile,
+        parkCap: this.ops.capacity,
+        issue: r.queueIssue,
+        onPath: rs.queuePathGuests(r),
+        refund: r.queueLine.reduce((sum, c) => {
+          const q = this.buildings.occupantAt(c.x, c.z);
+          return sum + (q && q.def.id === QUEUE_PATH_RULES.defId ? this.buildings.refundFor(q) : 0);
+        }, 0),
+        busy: r.queue.length || rs.queuePathGuests(r) ? '隊伍中有遊客，請先停止營運並等待隊伍清空' : null,
+      },
+      dispatch: { minLoad: (r.pendingDispatch ?? r.dispatch).minLoad, maxWait: (r.pendingDispatch ?? r.dispatch).maxWait, pending: !!r.pendingDispatch },
     };
   }
 
@@ -1388,6 +1427,7 @@ export class Game implements SaveHost {
     }
     // M08-C：土地擁有狀態改變（購買、讀檔、新遊戲）時只重建草皮／圍籬／樹木，並更新鏡頭與陰影範圍
     if (this.world.land.sync()) this.onLandChanged();
+    this.world.buildings.syncQueues(this.guests.rides.queueRevision);
     if (this.landMode) this.updateLandLabels();
     this.world.update(this.elapsed);
     // M08-B：外觀縮圖在主畫面前渲染（主畫面隨即整張覆蓋）

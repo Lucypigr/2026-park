@@ -62,12 +62,13 @@ function boot(): void {
     build: {
       state: () => {
         const t = game.build.state;
-        return { kind: t.kind, ...('def' in t ? { def: t.def.id } : {}), ...('id' in t ? { id: t.id } : {}), ...('rot' in t ? { rot: t.rot } : {}) };
+        return { kind: t.kind, ...('def' in t ? { def: t.def.id } : {}), ...('id' in t ? { id: t.id } : {}), ...('rideId' in t ? { rideId: t.rideId } : {}), ...('rot' in t ? { rot: t.rot } : {}) };
       },
       preview: () => {
         const pv = game.build.preview();
         if (!pv) return null;
         if (pv.kind === 'path') return { kind: 'path', newCount: pv.plan.newCount, cost: pv.plan.cost, cells: pv.plan.cells };
+        if (pv.kind === 'queue') return { kind: 'queue', rideId: pv.rideId, ok: pv.plan.ok, cost: pv.plan.cost, cells: pv.plan.cells, reason: pv.plan.reason };
         return { kind: 'facility', def: pv.def.id, x: pv.x, z: pv.z, rot: pv.rot, ok: pv.check.ok, reason: pv.check.reason };
       },
       placements: () => [...game.buildings.all].map((p) => ({ id: p.id, def: p.def.id, x: p.x, z: p.z, rot: p.rot, paid: p.paid })),
@@ -232,7 +233,39 @@ function boot(): void {
           skinSpent: r.skinSpent,
           // M09-A
           ratings: game.guests.rides.ratings(r),
+          // M11
+          queueMode: rs.queueMode(r),
+          queueCapacity: rs.queueCapacity(r),
+          queueIssue: r.queueIssue,
+          dispatch: { ...r.dispatch },
         }));
+      },
+      /** M11：專用排隊道（與介面相同的 GuestManager 路徑：規劃、逐格扣款、拆除限制） */
+      queue: (id: number) => {
+        const rs = game.guests.rides;
+        const r = rs.get(id);
+        if (!r) return null;
+        return {
+          mode: rs.queueMode(r),
+          line: r.queueLine.map((c) => ({ ...c })),
+          issue: r.queueIssue,
+          entry: r.queueEntry ? { ...r.queueEntry.tile, dir: r.queueEntry.dir } : null,
+          capacity: rs.queueCapacity(r),
+          onPath: rs.queuePathGuests(r),
+          extLength: r.extLength,
+          guests: r.queue.map((g) => ({ id: g.id, s: g.queueS, onPath: rs.onQueuePath(r, g), x: g.x, z: g.z })),
+          dispatch: { ...r.dispatch },
+          pendingDispatch: r.pendingDispatch ? { ...r.pendingDispatch } : null,
+        };
+      },
+      planQueue: (id: number, x: number, z: number) => game.guests.planQueue(id, { x, z }),
+      extendQueue: (id: number, x: number, z: number) => game.guests.extendQueue(id, { x, z }),
+      clearQueue: (id: number) => game.guests.clearQueue(id),
+      queueTool: (id: number) => game.build.startQueue(id),
+      setDispatch: (id: number, minLoad?: number, maxWait?: number) => {
+        const ok = game.guests.rides.setDispatch(id, { ...(minLoad !== undefined ? { minLoad: minLoad as never } : {}), ...(maxWait !== undefined ? { maxWait: maxWait as never } : {}) });
+        if (ok) game.saves.changed();
+        return ok;
       },
       /** M08-B：升級／外觀（與介面相同的 ParkOps 路徑，含全部條件檢查與扣款） */
       upgradeInfo: (id: number, track: UpgradeTrack) => game.ops.upgradeInfo(id, track),

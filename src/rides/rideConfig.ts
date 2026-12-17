@@ -155,3 +155,23 @@ export const RIDE_STATUS_LABELS: Record<RideStatus, string> = {
   testing: '測試運轉中',
   untested: '尚未通過測試',
 };
+
+/**
+ * M11 發車設定：最低登乘比例（提前發車門檻）與最長發車等待（模擬秒）。
+ * 預設 100％／5 秒＝原本行為（第一位登乘後最多等 5 秒、滿員提前）。
+ * 最低比例只作提前發車：達到比例且隊伍中沒有立即可登乘的遊客時提前出發；
+ * 最長等待到達且至少一位已付款乘客時一定發車（不會永久停擺）。
+ */
+export const DISPATCH_RULES = {
+  minLoads: [25, 50, 75, 100] as const,
+  maxWaits: [5, 10, 15] as const,
+  defaults: { minLoad: 100, maxWait: 5 } as const,
+};
+
+export type MinLoad = (typeof DISPATCH_RULES.minLoads)[number];
+export type MaxWait = (typeof DISPATCH_RULES.maxWaits)[number];
+
+export interface DispatchSettings {
+  readonly minLoad: MinLoad;
+  readonly maxWait: MaxWait;
+}

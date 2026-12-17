@@ -50,6 +50,9 @@ export function capturePark(t: SaveTarget): ParkSave {
       skinSpent: r.skinSpent,
       // M10：雲霄飛車只保存藍圖與測試狀態（軌道、列車、數據由藍圖重新計算）
       coaster: r.coaster ? { blueprint: r.coaster.bp.id, tested: r.coaster.tested } : null,
+      // M11：排隊道（地格）與發車設定（登乘中變更的設定以將套用的值保存）
+      queueLine: r.queueLine.map((c) => ({ x: c.x, z: c.z })),
+      dispatch: { ...(r.pendingDispatch ?? r.dispatch) },
     }))
     .sort((a, b) => a.id - b.id);
   const services = [...t.guests.services.all].map((s) => ({ id: s.id, open: s.open, price: s.price, uses: s.uses, revenue: s.revenue, cost: s.cost, clean: s.clean })).sort((a, b) => a.id - b.id);
@@ -108,7 +111,11 @@ export function applyPark(t: SaveTarget, park: ParkSave): void {
     t.guests.rides.restoreUpgrades(s.id, s);
     // M10：雲霄飛車測試狀態（通過者由藍圖重新計算評分與統計）
     if (s.coaster) t.guests.rides.restoreCoaster(s.id, { tested: s.coaster.tested });
+    // M11：發車設定與排隊道（排隊道是否可用由道路與設施位置重新判斷）
+    t.guests.rides.setDispatch(s.id, s.dispatch);
+    t.guests.rides.setQueueLine(s.id, s.queueLine);
   }
+  t.guests.rides.refreshConnectivity();
   for (const s of park.services) {
     const sv = t.guests.services.get(s.id);
     if (!sv) continue;

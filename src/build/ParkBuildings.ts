@@ -229,6 +229,7 @@ export class ParkBuildings {
   move(id: number, x: number, z: number, rot: Rotation): { ok: boolean; reason: string | null } {
     const p = this.placements.get(id);
     if (!p) return { ok: false, reason: '找不到設施' };
+    if (p.def.role === 'queue') return { ok: false, reason: '排隊道路不能移動（可由末端拆除後重新建造）' };
     const locked = this.lockReason(id);
     if (locked) return { ok: false, reason: locked };
     const c = this.check(p.def, x, z, rot, { ignoreId: id, checkFunds: false });

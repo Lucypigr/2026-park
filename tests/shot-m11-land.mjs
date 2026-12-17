@@ -35,5 +35,5 @@ await sleep(800);
 await page.screenshot({ path: `${SHOTS}/m11-land-full.png` });
 const perf = await T(page, () => window.__TPT__.save.sceneCounts?.() ?? null);
 console.log(JSON.stringify(perf));
-await finish();
+await finish(ctx);
 done();

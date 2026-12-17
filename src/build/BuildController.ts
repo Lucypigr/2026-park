@@ -20,11 +20,29 @@ export type ToolState =
   | { kind: 'place'; def: FacilityDef; rot: Rotation; pointer: TileCoord | null }
   | { kind: 'path'; def: FacilityDef; start: TileCoord | null; end: TileCoord | null; dragging: boolean }
   | { kind: 'move'; id: number; rot: Rotation; pointer: TileCoord | null }
-  | { kind: 'inspect'; id: number; confirmDemolish: boolean };
+  | { kind: 'inspect'; id: number; confirmDemolish: boolean }
+  /** M11：為遊樂設施延伸專用排隊道（由目前末端以 L 形連到指定地格） */
+  | { kind: 'queue'; rideId: number; end: TileCoord | null };
+
+/** M11：排隊道規劃結果（不扣款） */
+export interface QueuePlan {
+  readonly ok: boolean;
+  readonly cells: readonly TileCoord[];
+  readonly blocked: readonly TileCoord[];
+  readonly cost: number;
+  readonly reason: string | null;
+}
+
+/** M11：排隊道建造來源（由 GuestManager 提供，BuildController 不直接依賴設施系統） */
+export interface QueuePlanner {
+  plan(rideId: number, to: TileCoord): QueuePlan;
+  extend(rideId: number, to: TileCoord): { ok: boolean; built: number; cost: number; reason: string | null };
+}
 
 export type Preview =
   | { kind: 'facility'; def: FacilityDef; x: number; z: number; rot: Rotation; check: PlaceCheck; movingId: number | null }
-  | { kind: 'path'; def: FacilityDef; plan: PathLinePlan };
+  | { kind: 'path'; def: FacilityDef; plan: PathLinePlan }
+  | { kind: 'queue'; rideId: number; plan: QueuePlan };
 
 export interface Notice {
   readonly text: string;
@@ -37,12 +55,13 @@ export class BuildController {
   private readonly listeners = new Set<() => void>();
   private lastNotice: Notice | null = null;
   private noticeTimer: ReturnType<typeof setTimeout> | null = null;
+  private queuePlanner: QueuePlanner | null = null;
 
   constructor(buildings: ParkBuildings) {
     this.buildings = buildings;
     // 資料變更（例如資金變化）後重新驗證預覽
     buildings.subscribe(() => {
-      if (this.tool.kind === 'inspect' && !buildings.get(this.tool.id)) this.tool = { kind: 'none' };
+      if ((this.tool.kind === 'inspect' && !buildings.get(this.tool.id)) || (this.tool.kind === 'queue' && !buildings.get(this.tool.rideId))) this.tool = { kind: 'none' };
       this.emit();
     });
   }
@@ -57,7 +76,7 @@ export class BuildController {
 
   /** 是否處於會攔截地圖點擊的建造相關模式 */
   get isBuilding(): boolean {
-    return this.tool.kind === 'place' || this.tool.kind === 'path' || this.tool.kind === 'move';
+    return this.tool.kind === 'place' || this.tool.kind === 'path' || this.tool.kind === 'move' || this.tool.kind === 'queue';
   }
 
   subscribe(fn: () => void): () => void {
@@ -110,6 +129,18 @@ export class BuildController {
   }
 
   /** 讀檔／新遊戲：結束所有建造操作並清除提示 */
+  /** M11：設定排隊道規劃／建造來源 */
+  setQueuePlanner(planner: QueuePlanner): void {
+    this.queuePlanner = planner;
+  }
+
+  /** M11：開始為設施延伸排隊道（由設施面板） */
+  startQueue(rideId: number): void {
+    if (!this.buildings.get(rideId) || !this.queuePlanner) return;
+    this.tool = { kind: 'queue', rideId, end: null };
+    this.emit();
+  }
+
   reset(): void {
     this.tool = { kind: 'none' };
     this.lastNotice = null;
@@ -125,6 +156,8 @@ export class BuildController {
       this.tool = { ...t, confirmDemolish: false };
     } else if (t.kind === 'move') {
       this.tool = { kind: 'inspect', id: t.id, confirmDemolish: false };
+    } else if (t.kind === 'queue') {
+      this.tool = { kind: 'inspect', id: t.rideId, confirmDemolish: false };
       this.notify('已取消移動，設施保留在原位置', 'info');
     } else {
       this.tool = { kind: 'none' };
@@ -197,6 +230,10 @@ export class BuildController {
       if (sameTile(t.pointer, tile)) return;
       if (tile) t.pointer = tile;
       this.emit();
+    } else if (t.kind === 'queue') {
+      if (!tile || sameTile(t.end, tile)) return;
+      t.end = tile;
+      this.emit();
     } else if (t.kind === 'path' && !t.dragging) {
       // 游標移出地圖時保留最後的預覽格（與設施放置一致）
       if (!tile || sameTile(t.start, tile)) return;
@@ -213,6 +250,13 @@ export class BuildController {
     if (t.kind === 'place' || t.kind === 'move') {
       if (!tile) return true;
       t.pointer = tile;
+      if (pointer === 'mouse') this.confirm();
+      else this.emit();
+      return true;
+    }
+    if (t.kind === 'queue') {
+      if (!tile) return true;
+      t.end = tile;
       if (pointer === 'mouse') this.confirm();
       else this.emit();
       return true;
@@ -284,6 +328,9 @@ export class BuildController {
     if (t.kind === 'path' && t.start && t.end) {
       return { kind: 'path', def: t.def, plan: this.buildings.planPath(t.def, t.start, t.end) };
     }
+    if (t.kind === 'queue' && t.end && this.queuePlanner) {
+      return { kind: 'queue', rideId: t.rideId, plan: this.queuePlanner.plan(t.rideId, t.end) };
+    }
     return null;
   }
 
@@ -308,6 +355,20 @@ export class BuildController {
       const end = t.end;
       t.start = end;
       t.end = end;
+      this.emit();
+      return r.ok;
+    }
+    if (pv.kind === 'queue' && t.kind === 'queue' && this.queuePlanner) {
+      if (!pv.plan.ok) {
+        this.notify(pv.plan.reason ?? '無法建造排隊道', 'error');
+        this.emit();
+        return false;
+      }
+      const r = this.queuePlanner.extend(t.rideId, t.end!);
+      if (r.ok) this.notify(`已建造 ${r.built} 格排隊道路，花費 ${fmtMoney(r.cost)}`, 'ok');
+      else this.notify(r.reason ?? '無法建造排隊道', 'error');
+      // 繼續延伸：下一段由新的末端開始
+      if (this.tool.kind === 'queue') this.tool.end = null;
       this.emit();
       return r.ok;
     }
