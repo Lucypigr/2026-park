@@ -133,7 +133,11 @@ const GATE_OUTSIDE = 0.9;
  *  - 等待中的遊客只在道路網版本改變後才重試，並有明確的超時清理。
  */
 export class GuestManager {
-  readonly config: GuestConfig;
+  private cfg: GuestConfig;
+  /** 遊客模擬設定（M11：同時在園上限可由園區容量設定調整） */
+  get config(): GuestConfig {
+    return this.cfg;
+  }
   readonly pathfinder: Pathfinder;
   private readonly buildings: ParkBuildings;
   private readonly graph: WalkGraph;
@@ -201,7 +205,7 @@ export class GuestManager {
     this.buildings = buildings;
     this.graph = graph;
     this.entrance = entrance;
-    this.config = config;
+    this.cfg = config;
     this.needs = needs;
     this.rng = createRng(seed);
     this.pathfinder = new Pathfinder(graph);
@@ -256,6 +260,15 @@ export class GuestManager {
     this.rides.sync(buildings);
     this.services.sync(buildings);
     this.cleaning.sync(buildings);
+  }
+
+  /**
+   * M11 園區遊客容量：設定同時在園人數上限（不改變客源生成規則；只影響「因人數上限未入園」）。
+   * 容量檢查與設定時點由 ParkOps 負責；調低時不移除已在園內的遊客。
+   */
+  setMaxGuests(n: number): void {
+    if (!Number.isInteger(n) || n <= 0) return;
+    this.cfg = { ...this.cfg, maxGuests: n };
   }
 
   /** 可行走道路格數（依道路網版本快取） */

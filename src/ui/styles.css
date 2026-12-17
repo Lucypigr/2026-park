@@ -1333,6 +1333,51 @@ body {
   font-weight: 650;
   color: var(--ink);
 }
+.ops-capacity {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  margin-top: 8px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: rgba(31, 59, 51, 0.06);
+}
+.ops-capacity .cap-label {
+  font-size: 14px;
+  font-weight: 650;
+}
+.cap-seg {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.cap-btn {
+  min-height: 34px;
+  padding: 4px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: #fffdf8;
+  color: var(--ink);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+.cap-btn[aria-pressed='true'] {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
+}
+.cap-btn:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+.cap-hint {
+  flex-basis: 100%;
+}
+.cap-hint.cap-legacy {
+  color: #8a5a12;
+}
 .ops-hint,
 .ops-note {
   font-size: 12.5px;

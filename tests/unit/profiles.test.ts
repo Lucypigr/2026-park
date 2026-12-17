@@ -785,7 +785,7 @@ test('D：每日遊客類型統計與入園／搭乘／拒絕／提早離園一�
 
 test('D：存檔 v7：新存檔重新載入後報表（含遊客類型統計）、資金、設施完全保留；不保存個別遊客；統計不一致的存檔被拒絕', () => {
   // M09-C 起最新存檔格式為 v8（v7 的遊客類型統計檢查不變）
-  assert.equal(SAVE_VERSION, 9); // M10 起為 v9
+  assert.equal(SAVE_VERSION, 10); // M11 起為 v10
   const w = world({ seed: 67, benches: 2 });
   fullDay(w);
   w.ops.nextDay();

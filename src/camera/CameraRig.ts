@@ -60,6 +60,11 @@ export class CameraRig {
     return this.pose;
   }
 
+  /** M11 遠距離 LOD：目前每 1 世界單位（1 格）在畫面上的 CSS 像素數 */
+  get pixelsPerUnit(): number {
+    return Math.min(this.viewW / this.fitWidth, this.viewH / this.fitHeight) * this.pose.zoom;
+  }
+
   /** 每次姿態改變後為 true，讀取後重設 */
   consumeChanged(): boolean {
     const c = this.changed;

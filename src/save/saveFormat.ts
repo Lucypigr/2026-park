@@ -1,3 +1,4 @@
+import { CAPACITY_RULES, isCapacity } from '../guests/capacity';
 import { FACILITIES, type FacilityDef } from '../build/catalog';
 import { ParkBuildings, type Wallet } from '../build/ParkBuildings';
 import { RoadNetwork } from '../build/RoadNetwork';
@@ -33,7 +34,7 @@ import { GAME_VERSION } from '../version';
  *    v9：M10 遊樂設施的雲霄飛車資料（藍圖 id 與是否已通過測試；其他設施為 null）。不保存軌道網格、列車位置或測試數據（由藍圖重新計算）。
  */
 export const SAVE_FORMAT = 'tiny-park-tycoon-save';
-export const SAVE_VERSION = 9;
+export const SAVE_VERSION = 10;
 
 /** M08-C：地圖設定版本（最大範圍／地塊大小改變時遞增） */
 export const LAND_MAP_VERSION = 1;
@@ -135,6 +136,10 @@ export interface OpsSave {
   readonly reports: DayReport[];
   /** v4：聲望（0–100）、歷史最高解鎖等級、最後更新聲望的營業日（＝settledDay）與聲望歷史 */
   readonly reputation: ReputationSnapshot;
+  /** v10（M11）：園區遊客容量（50／100／150；壓力測試 200 不存檔） */
+  readonly capacity: number;
+  /** v10（M11）：由 v9 以前升級、仍維持舊上限 50（介面提示可以提升） */
+  readonly capacityLegacy: boolean;
 }
 
 /** v6：地圖設定與土地擁有狀態 */
@@ -238,7 +243,16 @@ export const MIGRATIONS: Readonly<Record<number, Migration>> = {
   7: migrateV7toV8,
   // v8（M09-C／v0.4.0）→ v9（M10）：舊版沒有雲霄飛車，每座遊樂設施補上 coaster＝null。其餘資料完全保留
   8: migrateV8toV9,
+  // v9（M10／v0.5.0）→ v10（M11）：園區容量維持當時的 50 人（顯示可提升提示）。其餘資料完全保留
+  9: migrateV9toV10,
 };
+
+function migrateV9toV10(raw: Record<string, unknown>): Record<string, unknown> {
+  if (!isObj(raw.park)) return raw;
+  const park: Record<string, unknown> = { ...raw.park };
+  if (isObj(park.ops)) park.ops = { capacity: CAPACITY_RULES.legacy, capacityLegacy: true, ...park.ops };
+  return { ...raw, park };
+}
 
 function migrateV8toV9(raw: Record<string, unknown>): Record<string, unknown> {
   if (!isObj(raw.park)) return raw;
@@ -875,7 +889,11 @@ function validateOps(v: V, raw: unknown): OpsSave {
   if (settledDay === 0 && reports.length) rv.fail('尚未結算卻有報表');
   if (settledDay > 0 && reports.length < Math.min(settledDay, ECONOMY.historyDays)) rv.fail('報表數量不足');
   const reputation = validateReputation(v.at('reputation'), o.reputation, settledDay);
-  return { day, phase, minute, speed, settledDay, wagesPaidDay, startMoney, ticketPrice, reports, reputation };
+  const capacity = v.at('capacity').num(o.capacity, { int: true });
+  if (!isCapacity(capacity)) v.at('capacity').fail('不是可用的園區容量（50、100 或 150 人）');
+  const capacityLegacy = v.at('capacityLegacy').bool(o.capacityLegacy);
+  if (capacityLegacy && capacity !== CAPACITY_RULES.legacy) v.at('capacityLegacy').fail('舊上限提示只能搭配 50 人');
+  return { day, phase, minute, speed, settledDay, wagesPaidDay, startMoney, ticketPrice, reports, reputation, capacity, capacityLegacy };
 }
 
 const repOpts = { min: REPUTATION_RULES.min, max: REPUTATION_RULES.max };
@@ -1259,7 +1277,7 @@ export function newPark(env: SaveEnv, seed: number): ParkSave {
     litter: { nextId: 1, items: [] },
     staff: { nextId: 1, members: [] },
     finance: { nextId: 1, lifetime: zero(), lifetimeCount: zero(), today: zero(), todayCount: zero(), recent: [] },
-    ops: { day: 1, phase: 'preparing', minute: ECONOMY.openMinute, speed: 1, settledDay: 0, wagesPaidDay: 0, startMoney: STARTING_MONEY, ticketPrice: ECONOMY.ticketPrice, reports: [], reputation: { value: REPUTATION_RULES.initial, maxLevel: 1, lastDay: 0, history: [] } },
+    ops: { day: 1, phase: 'preparing', minute: ECONOMY.openMinute, speed: 1, settledDay: 0, wagesPaidDay: 0, startMoney: STARTING_MONEY, ticketPrice: ECONOMY.ticketPrice, reports: [], reputation: { value: REPUTATION_RULES.initial, maxLevel: 1, lastDay: 0, history: [] }, capacity: CAPACITY_RULES.newGame, capacityLegacy: false },
     guests: { rngState: seed >>> 0, nextGuestId: 1, simTime: 0 },
   };
 }

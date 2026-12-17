@@ -12,6 +12,7 @@ import { SceneryView } from './Scenery';
 import { createSceneryLayout, type SceneryLayout, type WorldRect } from './sceneryLayout';
 import { buildTerrain } from './Terrain';
 import { TileHighlight } from './TileHighlight';
+import { bakeShadowProxies } from '../render/shadowProxy';
 
 /**
  * 組合所有視覺元素。遊戲邏輯只與 GridMap 互動；
@@ -50,7 +51,10 @@ export class ParkWorld {
     this.scenery = createSceneryLayout({ x0: map.minX, z0: map.minZ, x1: map.maxX, z1: map.maxZ }, initial);
     this.root.name = 'park-world';
     this.root.add(buildTerrain(this.materials, this.scenery));
-    this.root.add(buildEntrance(this.materials, map, entrance, this.scenery));
+    const gate = buildEntrance(this.materials, map, entrance, this.scenery);
+    // M11：入口的靜態網格以陰影代理投射陰影（主畫面不變）
+    bakeShadowProxies(gate);
+    this.root.add(gate);
     this.sceneryView = new SceneryView(this.materials, this.scenery, entranceBushSpots(map.maxZ));
     this.root.add(this.sceneryView.group);
     this.land = new LandView(this.materials, map, land, this.scenery, this.sceneryView);

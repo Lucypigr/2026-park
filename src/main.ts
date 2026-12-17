@@ -426,6 +426,14 @@ function boot(): void {
       setSpeed: (s: number) => game.ops.setSpeed(s),
       setTicket: (p: number) => game.ops.setTicketPrice(p),
       nextDay: () => game.ops.nextDay(),
+      /** M11：園區容量（實際上限、玩家選擇、舊存檔提示、壓力測試中） */
+      capacity: () => ({ value: game.ops.capacity, saved: game.ops.savedCapacity, legacy: game.ops.legacyCapacity, stress: game.ops.stressCapacity, block: game.ops.capacityBlock() }),
+      /** M11：設定容量（與介面相同的 ParkOps 路徑；stress＝true 允許 200 人壓力測試，不寫入存檔） */
+      setCapacity: (n: number, stress = false) => {
+        const r = game.ops.setCapacity(n, { stress });
+        if (r.ok && !stress) game.saves.changed();
+        return r;
+      },
       /** 營業中設定時鐘（測試用：跳到 18:00 或延長營業時間） */
       setClock: (minute: number) => game.ops.debugSetMinute(minute),
       /** 推進模擬秒數（忽略速度倍率） */

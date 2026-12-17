@@ -106,6 +106,9 @@ export class GuestsView {
   private readonly drawn = new Map<number, THREE.Vector3>();
   private readonly geometries: THREE.BufferGeometry[] = [];
   private visibleCount = 0;
+  /** M11：LOD 幾何（0＝一般、1＝遠距離）與目前等級 */
+  private readonly lods: (readonly THREE.BufferGeometry[])[];
+  private lod: 0 | 1 = 0;
   /** 入口通道附近（地格 z 大於此值）不做道路側偏移，避免撞到閘道欄杆 */
   private readonly gateZ: number;
 
@@ -129,15 +132,22 @@ export class GuestsView {
     this.root.name = style === 'guest' ? 'guests' : 'staff';
     this.material = new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.82, metalness: 0 });
 
-    const leg = new THREE.CapsuleGeometry(0.03, 0.2, 4, 8);
-    leg.translate(0, -0.13, 0); // 樞軸在髖部
-    const arm = new THREE.CapsuleGeometry(0.021, 0.15, 3, 7);
-    arm.translate(0, -0.095, 0); // 樞軸在肩膀
-    const torso = new THREE.CapsuleGeometry(0.066, 0.12, 4, 12);
-    torso.scale(1, 1, 0.72);
-    const head = new THREE.SphereGeometry(0.05, 16, 12);
-    const hair = new THREE.SphereGeometry(0.054, 16, 8, 0, Math.PI * 2, 0, Math.PI * 0.56);
-    this.geometries.push(leg, arm, torso, head, hair);
+    const body = (lod: 0 | 1) => {
+      const f = lod === 0 ? 1 : 0.5;
+      const leg = new THREE.CapsuleGeometry(0.03, 0.2, Math.max(2, Math.round(4 * f)), Math.max(5, Math.round(8 * f)));
+      leg.translate(0, -0.13, 0); // 樞軸在髖部
+      const arm = new THREE.CapsuleGeometry(0.021, 0.15, Math.max(2, Math.round(3 * f)), Math.max(4, Math.round(7 * f)));
+      arm.translate(0, -0.095, 0); // 樞軸在肩膀
+      const torso = new THREE.CapsuleGeometry(0.066, 0.12, Math.max(2, Math.round(4 * f)), Math.max(6, Math.round(12 * f)));
+      torso.scale(1, 1, 0.72);
+      const head = new THREE.SphereGeometry(0.05, Math.round(16 * f), Math.max(6, Math.round(12 * f)));
+      const hair = new THREE.SphereGeometry(0.054, Math.round(16 * f), Math.max(4, Math.round(8 * f)), 0, Math.PI * 2, 0, Math.PI * 0.56);
+      this.geometries.push(leg, arm, torso, head, hair);
+      return [leg, arm, torso, head, hair] as const;
+    };
+    // M11 遠距離 LOD：同一人偶的高／低面數兩組幾何，鏡頭拉遠時切換（位置、動作、顏色與實例完全相同）
+    const [leg, arm, torso, head, hair] = body(0);
+    this.lods = [[leg, arm, torso, head, hair], body(1)];
 
     const make = (g: THREE.BufferGeometry, count: number, name: string, shadow: boolean) => {
       const m = new THREE.InstancedMesh(g, this.material, count);
@@ -193,6 +203,21 @@ export class GuestsView {
 
   get count(): number {
     return this.visibleCount;
+  }
+
+  /** M11 遠距離 LOD：true＝低面數人偶（鏡頭拉遠、人偶在畫面上很小時） */
+  setLowDetail(on: boolean): void {
+    const lod = on ? 1 : 0;
+    if (lod === this.lod) return;
+    this.lod = lod;
+    const set = this.lods[lod];
+    [this.legs, this.arms, this.torso, this.head, this.hair].forEach((m, i) => {
+      m.geometry = set[i];
+    });
+  }
+
+  get lowDetail(): boolean {
+    return this.lod === 1;
   }
 
   /**

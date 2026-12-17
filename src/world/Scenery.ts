@@ -127,6 +127,9 @@ export class SceneryView {
   private readonly bushGeo: THREE.BufferGeometry;
   private readonly lib: MaterialLibrary;
   private visibleTrees = 0;
+  private readonly broadHigh: THREE.BufferGeometry[];
+  private readonly broadLow: THREE.BufferGeometry[];
+  private low = false;
 
   constructor(lib: MaterialLibrary, layout: SceneryLayout, extraBushes: { x: number; z: number; y: number; scale: number }[]) {
     this.lib = lib;
@@ -140,6 +143,9 @@ export class SceneryView {
     this.trunks = new THREE.InstancedMesh(trunkGeo, lib.bark, Math.max(n, 1));
     this.trunks.name = 'tree-trunks';
     const broadVariants = [broadleafCanopy(1, 2), broadleafCanopy(2, 2), broadleafCanopy(3, 2)];
+    // M11 遠距離 LOD：同一棵樹的低面數樹冠（同一種子與輪廓，只降低細分）
+    this.broadLow = [broadleafCanopy(1, 1), broadleafCanopy(2, 1), broadleafCanopy(3, 1)];
+    this.broadHigh = broadVariants;
     this.broadMeshes = broadVariants.map((g, i) => {
       const k = layout.trees.filter((t) => t.kind === 'broadleaf' && t.variant === i).length;
       const mesh = new THREE.InstancedMesh(g, lib.foliage, Math.max(k, 1));
@@ -164,6 +170,15 @@ export class SceneryView {
     }
     this.group.add(this.fixedBushes, this.fenceBushes);
     this.setTreeVisibility(() => true);
+  }
+
+  /** M11 遠距離 LOD：鏡頭拉遠時樹冠改用低面數幾何 */
+  setLowDetail(on: boolean): void {
+    if (on === this.low) return;
+    this.low = on;
+    this.broadMeshes.forEach((m, i) => {
+      m.geometry = (on ? this.broadLow : this.broadHigh)[i];
+    });
   }
 
   /** 目前顯示的樹木數量 */

@@ -12,6 +12,7 @@ import { FacilityModelLibrary } from './facilities/FacilityModels';
 import { applyRideAnim, findRideParts, type RideParts } from './facilities/RideAnimator';
 import { createFacilityMaterials, type FacilityMaterials } from './facilities/facilityMaterials';
 import { StaticBatcher, worldPlane } from './StaticBatcher';
+import { relinkInstancedProxies } from '../render/shadowProxy';
 
 const PATH_Y = 0.022;
 const COLOR_OK = new THREE.Color('#4caf6a');
@@ -210,6 +211,7 @@ export class BuildingsView {
       const skin = this.skinOf?.(p.id) ?? DEFAULT_SKIN;
       if (!entry) {
         const obj = this.models.get(p.def.model, skin).object.clone();
+        relinkInstancedProxies(obj);
         obj.userData.placementId = p.id;
         obj.name = `facility-${p.def.id}-${p.id}`;
         this.root.add(obj);
@@ -245,6 +247,7 @@ export class BuildingsView {
     const e = this.objects.get(id);
     if (!e || e.skin === skin) return;
     const obj = this.models.get(e.model, skin).object.clone();
+    relinkInstancedProxies(obj);
     obj.userData = { ...e.obj.userData };
     obj.name = e.obj.name;
     obj.position.copy(e.obj.position);
@@ -359,6 +362,12 @@ export class BuildingsView {
     if (!g) {
       g = this.models.get(model).object.clone();
       g.name = `ghost-${model}`;
+      // 預覽不投射陰影：移除陰影代理
+      const proxies: THREE.Object3D[] = [];
+      g.traverse((o) => {
+        if (o.userData.shadowProxy) proxies.push(o);
+      });
+      for (const o of proxies) o.removeFromParent();
       g.traverse((o) => {
         if (o instanceof THREE.Mesh) {
           o.material = this.ghostOk;

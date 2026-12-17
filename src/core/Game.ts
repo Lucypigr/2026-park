@@ -2,14 +2,17 @@ import * as THREE from 'three';
 import { CameraRig, deg } from '../camera/CameraRig';
 import { GUEST_STATE_LABELS, type Guest } from '../guests/Guest';
 import { DEFAULT_GUEST_CONFIG } from '../guests/guestConfig';
+import { CAPACITY_RULES } from '../guests/capacity';
 import { AGE_LABELS, GROUP_RULES, GROUP_STATE_LABELS, GROUP_TYPE_LABELS } from '../guests/groups';
 
 /**
- * M08-A 效能基準專用：只有以 VITE_BENCH_GUESTS 建置的獨立測試版（tests/bench-guests.mjs）會提高同時在園上限。
- * 正式建置沒有此變數，維持 DEFAULT_GUEST_CONFIG（50 人）。
+ * M08-A 效能基準專用：只有以 VITE_BENCH_GUESTS 建置的獨立測試版（tests/bench-*.mjs）會以壓力測試上限覆寫園區容量（不寫入存檔）。
+ * 正式建置沒有此變數：容量由存檔決定（M11：新遊戲 100、舊存檔 50，玩家可選 50／100／150）。
  */
 const BENCH_GUESTS = Number(import.meta.env.VITE_BENCH_GUESTS ?? 0);
 const GUEST_CONFIG = BENCH_GUESTS > 0 ? { ...DEFAULT_GUEST_CONFIG, maxGuests: BENCH_GUESTS } : DEFAULT_GUEST_CONFIG;
+/** 遊客模型的實例數：容量最大值（壓力測試 200 人），切換容量時不重建網格 */
+const GUEST_VIEW_CAPACITY = Math.max(CAPACITY_RULES.stress, BENCH_GUESTS);
 import { GuestManager } from '../guests/GuestManager';
 import { BuildController } from '../build/BuildController';
 import { ParkBuildings } from '../build/ParkBuildings';
@@ -50,6 +53,9 @@ import { applyPark } from '../save/parkSave';
 import type { ParkSave } from '../save/saveFormat';
 import { SaveFlow, type SaveHost } from './SaveFlow';
 
+/** M11 遠距離 LOD 門檻（每格畫面像素；低於 FAR 切換為低面數，高於 NEAR 恢復） */
+const LOD_FAR = 26;
+const LOD_NEAR = 30;
 /** 搭乘中遊客顯示的設施階段 */
 /** M09-B：遊樂設施體驗相關的想法（遊客面板「最近體驗」） */
 const EXPERIENCE_THOUGHT = /^(fit:|ride:|want-more|worth|not-worth|too-intense:)/;
@@ -129,7 +135,7 @@ export class Game implements SaveHost {
 
   constructor(private readonly container: HTMLElement) {
     this.park = createInitialPark();
-    this.world = new ParkWorld(this.park, GUEST_CONFIG.maxGuests, STAFF_RULES.maxStaff);
+    this.world = new ParkWorld(this.park, GUEST_VIEW_CAPACITY, STAFF_RULES.maxStaff);
     this.render = new RenderSystem(container, this.world.extent + 1);
     this.render.scene.add(this.world.root);
 
@@ -194,6 +200,7 @@ export class Game implements SaveHost {
     this.thumbs.subscribe(() => this.buildUi.refreshContext());
     this.ops = new ParkOps(this.clock, this.state, this.finance, this.guests);
     this.ops.attachLand(this.park.land);
+    if (BENCH_GUESTS > 0) this.ops.setStressOverride(BENCH_GUESTS);
     // M10：新建遊樂設施依歷史最高園區等級解鎖（聲望下降不收回；已建設施不受影響）
     this.buildings.setUnlockGate((def) => {
       const need = unlockLevel(def);
@@ -1134,6 +1141,12 @@ export class Game implements SaveHost {
         return ops().ticketPrice;
       },
       ticketReference: ECONOMY.ticketPrice,
+      capacity: () => ({ value: ops().capacity, saved: ops().savedCapacity, block: ops().capacityBlock(), legacy: ops().legacyCapacity, stress: ops().stressCapacity }),
+      setCapacity: (n) => {
+        const r = ops().setCapacity(n);
+        if (r.ok) this.saves.changed();
+        return r;
+      },
       priceMin: ECONOMY.priceMin,
       priceMax: ECONOMY.priceMax,
       maintenance: ECONOMY.dailyMaintenance,
@@ -1390,11 +1403,33 @@ export class Game implements SaveHost {
         }
       } else this.exitRideView('設施已移除，已離開搭乘視角');
     }
+    this.updateLod();
     this.render.render(cam);
     if (this.perf.sample(rawDt, this.render.renderer) && this.settings.value.showPerf) {
       this.hud.setPerf(this.perf.snapshot, this.settings.value.quality);
     }
   };
+
+  /**
+   * M11 遠距離 LOD：人偶與樹冠在畫面上很小時（每格少於 LOD_FAR 像素）改用低面數幾何，
+   * 拉近到 LOD_NEAR 以上恢復（兩個門檻避免在邊界反覆切換）。搭乘視角一律使用一般幾何。
+   * 只影響繪製，不影響模擬、選取或遊戲資料。
+   */
+  private lodLow = false;
+  private updateLod(): void {
+    const ppu = this.rig.pixelsPerUnit;
+    const low = this.rideView.active ? false : this.lodLow ? ppu < LOD_NEAR : ppu < LOD_FAR;
+    if (low === this.lodLow) return;
+    this.lodLow = low;
+    this.world.guests.setLowDetail(low);
+    this.world.staff.setLowDetail(low);
+    this.world.sceneryView.setLowDetail(low);
+  }
+
+  /** M11：目前是否使用遠距離 LOD（測試與效能統計） */
+  get lowDetail(): boolean {
+    return this.lodLow;
+  }
 
   private bindViewport(): void {
     const resize = () => {
@@ -1441,6 +1476,7 @@ export class Game implements SaveHost {
     this.loadingSave = true;
     try {
       applyPark(this, park);
+      if (BENCH_GUESTS > 0) this.ops.setStressOverride(BENCH_GUESTS);
     } finally {
       this.loadingSave = false;
     }

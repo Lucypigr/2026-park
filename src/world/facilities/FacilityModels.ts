@@ -13,6 +13,7 @@ import type { FacilityMaterials } from './facilityMaterials';
 import { RideThemeLibrary } from './rideThemes';
 import { rideDecor } from './rideDecor';
 import { DEFAULT_SKIN, type RideSkin } from '../../rides/rideUpgrades';
+import { bakeShadowProxies } from '../../render/shadowProxy';
 
 /**
  * 預製設施模型（程式生成）。
@@ -506,6 +507,8 @@ export class FacilityModelLibrary {
         o.updateMatrix();
       }
     });
+    // M11：陰影代理（同一剛體的靜態網格合併成一次陰影 Draw Call；主畫面不變）
+    bakeShadowProxies(group);
     const bbox = new THREE.Box3().setFromObject(group);
     proto = { object: group, height: bbox.max.y };
     this.cache.set(key, proto);

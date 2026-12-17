@@ -5,6 +5,7 @@ import { ECONOMY, minutesPerSecond, type EconomyConfig, type Speed } from './eco
 import { summarize, type Finance, type FinanceClock, type KindTotals } from './Finance';
 import { MOOD_REASON_LABELS, type MoodReason } from '../guests/needsConfig';
 import { NAUSEA_RULES, type ProfileKey } from '../guests/guestProfiles';
+import { CAPACITY_RULES, isCapacity } from '../guests/capacity';
 import { AGE_CLASSES, GROUP_TYPES, type AgeClass, type GroupLeaveReason, type GroupType } from '../guests/groups';
 import type { ServiceKind } from '../services/serviceConfig';
 import { levelDef, Reputation, type ReputationDay, type ReputationSnapshot } from './reputation';
@@ -360,6 +361,8 @@ export class ParkOps {
     this.state = state;
     this.finance = finance;
     this.guests = guests;
+    // 未經存檔還原時沿用 GuestManager 的設定（單元測試的獨立場景維持原本 50 人）
+    this.officialCap = isCapacity(guests.config.maxGuests) ? guests.config.maxGuests : CAPACITY_RULES.newGame;
     this.config = config;
     this.startMoney = state.money;
     guests.setAdmission({ ticketReference: config.ticketPrice, toleranceMin: config.toleranceMin, toleranceMax: config.toleranceMax }, config.ticketPrice);
@@ -758,6 +761,66 @@ export class ParkOps {
     return { ok: true, cost: info.owned ? 0 : info.cost, bought: !info.owned };
   }
 
+  // —— M11 園區遊客容量 ——
+
+  /** 玩家選擇的正式容量（50／100／150，寫入存檔） */
+  private officialCap: number = CAPACITY_RULES.newGame;
+  /** 壓力測試覆寫（200 人等；只供除錯介面與效能測試建置，不寫入存檔） */
+  private stressCap: number | null = null;
+  /** M11：舊存檔（v9 以前）讀入時維持 50 人；介面據此提示可以提升容量（玩家調整後清除） */
+  legacyCapacity = false;
+
+  /** 目前實際的同時在園上限 */
+  get capacity(): number {
+    return this.guests.config.maxGuests;
+  }
+
+  /** 玩家選擇的正式容量（存檔保存的值） */
+  get savedCapacity(): number {
+    return this.officialCap;
+  }
+
+  /** 是否正在使用壓力測試容量 */
+  get stressCapacity(): boolean {
+    return this.stressCap !== null;
+  }
+
+  private applyCapacity(): void {
+    this.guests.setMaxGuests(this.stressCap ?? this.officialCap);
+  }
+
+  /** 容量不能調整的原因（null＝可以）：只在準備中或結算（不受 FPS 或裝置影響） */
+  capacityBlock(): string | null {
+    if (this.phase !== 'preparing' && this.phase !== 'settlement') return '只能在準備中或每日結算時調整園區容量';
+    return null;
+  }
+
+  /**
+   * 設定園區遊客容量（50／100／150）。提高容量不增加客源，只減少因人數上限未入園的遊客；
+   * stress＝true 只供壓力測試（200 人，除錯介面），不在介面開放、不寫入存檔。
+   */
+  setCapacity(n: number, opts: { stress?: boolean } = {}): { ok: boolean; reason?: string } {
+    const stress = opts.stress === true && n === CAPACITY_RULES.stress;
+    if (!isCapacity(n) && !stress) return { ok: false, reason: '容量只能是 50、100 或 150 人' };
+    const why = this.capacityBlock();
+    if (why) return { ok: false, reason: why };
+    if (stress) this.stressCap = n;
+    else {
+      this.officialCap = n;
+      this.stressCap = null;
+      this.legacyCapacity = false;
+    }
+    this.applyCapacity();
+    this.emit();
+    return { ok: true };
+  }
+
+  /** 效能測試建置（VITE_BENCH_GUESTS）專用：固定的壓力測試上限，不受階段限制、不寫入存檔 */
+  setStressOverride(n: number | null): void {
+    this.stressCap = n !== null && Number.isInteger(n) && n > 0 ? n : null;
+    this.applyCapacity();
+  }
+
   // —— M08-C 土地 ——
 
   /** 連結土地擁有狀態（正式遊戲由 Game 在建立時呼叫；未連結時不能購買土地） */
@@ -888,6 +951,8 @@ export class ParkOps {
       ticketPrice: this.ticketPrice,
       reports: this.reports.map((r) => structuredCloneReport(r)),
       reputation: this.reputation.snapshot(),
+      capacity: this.officialCap,
+      capacityLegacy: this.legacyCapacity,
     };
   }
 
@@ -922,6 +987,9 @@ export class ParkOps {
     this.satisfactionSum = 0;
     this.lost = new Map();
     this.reputation.restore(s.reputation);
+    this.officialCap = s.capacity;
+    this.legacyCapacity = s.capacityLegacy;
+    this.applyCapacity();
     this.dayAttraction = this.reputation.attraction;
     this.reports.length = 0;
     this.reports.push(...s.reports.map((r) => structuredCloneReport(r)));
@@ -1268,6 +1336,10 @@ export interface OpsSnapshot {
   readonly reports: DayReport[];
   /** M08-A（v4）：聲望、歷史最高解鎖等級、最後更新聲望的營業日與聲望歷史 */
   readonly reputation: ReputationSnapshot;
+  /** M11（v10）：玩家選擇的園區遊客容量（50／100／150） */
+  readonly capacity: number;
+  /** M11（v10）：由 v9 以前存檔升級、仍維持舊上限 50（顯示可提升提示） */
+  readonly capacityLegacy: boolean;
 }
 
 /** 報表為純資料（數字、字串、陣列），以 JSON 深拷貝避免共用參照 */

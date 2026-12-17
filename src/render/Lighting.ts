@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
+import { enableShadowProxyLayer } from './shadowProxy';
 
 export interface LightingRig {
   sun: THREE.DirectionalLight;
@@ -30,6 +31,8 @@ export function createLighting(scene: THREE.Scene, renderer: THREE.WebGLRenderer
   sun.shadow.bias = -0.0004;
   sun.shadow.normalBias = 0.02;
   sun.shadow.radius = 2;
+  // M11：陰影相機同時看到一般圖層與陰影代理圖層（主相機只看圖層 0）
+  enableShadowProxyLayer(sun);
   scene.add(sun, sun.target);
 
   const pmrem = new THREE.PMREMGenerator(renderer);
