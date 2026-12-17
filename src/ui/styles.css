@@ -3823,6 +3823,7 @@ body {
 .ride-view .hud-bottom,
 .ride-view .help-card,
 .ride-view .land-card,
+.ride-view .heat-card,
 .ride-view .land-label {
   display: none !important;
 }
@@ -3924,5 +3925,133 @@ body {
   }
   .rv-btn {
     min-height: 32px;
+  }
+}
+
+/* —— M11 熱力圖面板（非對話框；桌面左上，手機在狀態列下方） —— */
+.heat-card {
+  position: absolute;
+  left: calc(var(--gap) + var(--safe-l));
+  top: calc(var(--safe-t) + 74px);
+  width: 280px;
+  padding: 6px 8px 8px 12px;
+  background: var(--paper-solid);
+  font-size: 12.5px;
+  line-height: 1.4;
+  z-index: 2;
+}
+.heat-card[hidden] {
+  display: none;
+}
+.heat-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.heat-head h2 {
+  margin: 0;
+  font-size: 15px;
+  white-space: nowrap;
+}
+.heat-select {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 32px;
+  font: inherit;
+  font-size: 13px;
+  color: var(--ink);
+  background: rgba(60, 52, 40, 0.06);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 0 6px;
+}
+.heat-select:focus-visible,
+.heat-close:focus-visible {
+  outline: 2px solid var(--brass);
+  outline-offset: 1px;
+}
+.heat-legend {
+  margin: 6px 4px 0 0;
+}
+.heat-bar {
+  height: 10px;
+  border-radius: 5px;
+  box-shadow: inset 0 0 0 1px rgba(40, 32, 20, 0.15);
+}
+.heat-ends {
+  display: flex;
+  justify-content: space-between;
+  font-size: 11.5px;
+  color: var(--ink-soft);
+  font-variant-numeric: tabular-nums;
+}
+.heat-desc,
+.heat-note {
+  margin: 4px 4px 0 0;
+}
+.heat-note {
+  font-size: 11.5px;
+  color: var(--ink-soft);
+}
+@media (max-width: 640px) {
+  .heat-card {
+    right: calc(var(--gap) + var(--safe-r));
+    width: auto;
+    top: calc(var(--safe-t) + 112px);
+  }
+  .heat-desc {
+    display: none;
+  }
+}
+@media (max-height: 500px) and (orientation: landscape) {
+  .heat-card {
+    top: calc(var(--safe-t) + 58px);
+    width: 250px;
+    padding: 4px 6px 6px 10px;
+  }
+  .heat-desc {
+    display: none;
+  }
+}
+
+/* —— M11 經營分析 —— */
+.ana-sug {
+  margin: 4px 0 8px;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 4px;
+}
+.ana-sug li {
+  padding: 6px 10px;
+  border-radius: 8px;
+  font-size: 13px;
+  line-height: 1.45;
+  background: rgba(60, 52, 40, 0.06);
+  border-left: 3px solid var(--accent-soft);
+}
+.ana-sug li.sug-warn {
+  background: rgba(196, 136, 40, 0.1);
+  border-left-color: #b8862c;
+}
+.ops-table caption {
+  text-align: left;
+  font-weight: 700;
+  font-size: 12.5px;
+  color: var(--ink-soft);
+  padding: 2px 0;
+}
+.ops-analysis .rep-grid {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+}
+.ops-analysis .ops-table td {
+  white-space: normal;
+}
+.ops-analysis .ana-rides td {
+  white-space: nowrap;
+}
+@media (max-width: 640px) {
+  .ops-analysis .rep-grid {
+    grid-template-columns: minmax(0, 1fr);
   }
 }

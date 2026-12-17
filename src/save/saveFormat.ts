@@ -260,6 +260,16 @@ function migrateV9toV10(raw: Record<string, unknown>): Record<string, unknown> {
   if (isObj(park.ops)) park.ops = { capacity: CAPACITY_RULES.legacy, capacityLegacy: true, ...park.ops };
   // 舊設施：簡易排隊、原本的發車行為
   if (Array.isArray(park.rides)) park.rides = park.rides.map((r) => (isObj(r) ? { queueLine: [], dispatch: { ...DISPATCH_RULES.defaults }, ...r } : r));
+  // 舊報表沒有發車／排隊與停留時間資料：null（介面顯示「無資料」，不以 0 代替）
+  if (isObj(park.ops) && Array.isArray(park.ops.reports)) {
+    const ops = park.ops as Record<string, unknown>;
+    park.ops = {
+      ...ops,
+      reports: (ops.reports as unknown[]).map((r) =>
+        isObj(r) ? { stay: null, ...r, rides: Array.isArray(r.rides) ? r.rides.map((x) => (isObj(x) ? { queue: null, ...x } : x)) : r.rides } : r,
+      ),
+    };
+  }
   // 地圖版本 1（64×64，地格 x −16..47、z −32..31）→ 版本 2（96×96，x −32..63、z −64..31）：
   // 原有 16 塊的編號、所有地格座標、建築、道路與入口完全不變，只擴大最大範圍。其他範圍保留原值，由驗證拒絕
   const l = park.land;
@@ -1119,6 +1129,7 @@ function validateReport(v: V, raw: unknown): DayReport {
       repairs: e.at('repairs').num(x.repairs, { int: true, min: 0 }),
       upkeep: e.at('upkeep').num(x.upkeep, { min: 0 }),
       downtime: e.at('downtime').num(x.downtime, { min: 0 }),
+      queue: x.queue === null ? null : validateRideQueue(e.at('queue'), x.queue, x.riders as number),
     };
   });
   const sv = v.at('services');
@@ -1225,7 +1236,32 @@ function validateReport(v: V, raw: unknown): DayReport {
     demand: o.demand === null ? null : validateDemand(v.at('demand'), o.demand, nums.admissions, nums.rejected),
     profiles: o.profiles === null ? null : validateProfiles(v.at('profiles'), o.profiles, nums, rejectReasons.intensity),
     groups: o.groups === null ? null : validateGroups(v.at('groups'), o.groups, nums),
+    stay: o.stay === null ? null : validateStay(v.at('stay'), o.stay, nums.guestsLeft),
   };
+}
+
+/** M11：設施發車與排隊統計（平均 ≤ 最長；沒有登乘者時平均為 null） */
+function validateRideQueue(v: V, raw: unknown, riders: number) {
+  const o = v.obj(raw);
+  const q = {
+    seats: v.at('seats').num(o.seats, { int: true, min: 0 }),
+    waitAvg: v.at('waitAvg').numOrNull(o.waitAvg),
+    waitMax: v.at('waitMax').num(o.waitMax, { min: 0 }),
+    abandons: v.at('abandons').num(o.abandons, { int: true, min: 0 }),
+  };
+  if (q.waitAvg !== null && (q.waitAvg < 0 || q.waitAvg > q.waitMax + 1e-6)) v.at('waitAvg').fail('平均排隊時間必須介於 0 與最長排隊時間之間');
+  if (q.waitAvg === null && riders > 0) v.at('waitAvg').fail('有搭乘者時必須有平均排隊時間');
+  return q;
+}
+
+/** M11：停留時間（人數＝正常離園人數；沒有離園者時平均為 null） */
+function validateStay(v: V, raw: unknown, guestsLeft: number) {
+  const o = v.obj(raw);
+  const n = v.at('n').num(o.n, { int: true, min: 0 });
+  const avg = v.at('avg').numOrNull(o.avg);
+  if (n !== guestsLeft) v.at('n').fail('與離園人數不一致');
+  if ((avg === null) !== (n === 0) || (avg !== null && avg < 0)) v.at('avg').fail('停留時間不正確');
+  return { n, avg };
 }
 
 /** M09-C：每日群組統計（各類型合計須與報表的入園、搭乘、各項收入、離園、提早離園一致） */

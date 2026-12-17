@@ -20,6 +20,7 @@ import { GUEST_PROFILES, PROFILE_KEYS, type ProfileKey } from '../guests/guestPr
 import { AGE_CLASSES, AGE_LABELS, GROUP_LEAVE_LABELS, GROUP_TYPE_LABELS, GROUP_TYPES, type GroupType } from '../guests/groups';
 import { CAPACITY_OPTIONS } from '../guests/capacity';
 import { el, fmtSigned } from './Hud';
+import { ANALYSIS_RULES, type Analysis } from '../analysis/businessAnalysis';
 import { PriceStepper } from './PriceStepper';
 
 /** 營運面板需要的資料與操作（由 Game 實作） */
@@ -58,6 +59,8 @@ export interface OpsSource {
   records(): readonly FinanceRecord[];
   facilityName(id: number): string;
   history(): readonly DayReport[];
+  /** M11：經營分析（最近的完成營業日；只讀 Finance 與營運紀錄） */
+  analysis(): Analysis;
   open(): void;
   setTicket(price: number): number;
   nextDay(): void;
@@ -119,7 +122,7 @@ export interface OpsGroups {
   readonly today: GroupReport;
 }
 
-export type OpsTab = 'ops' | 'records' | 'report';
+export type OpsTab = 'ops' | 'records' | 'report' | 'analysis';
 
 /** 拒絕入園與無法入園的原因（顯示順序） */
 const REJECT_LABELS: Record<RejectReason, string> = {
@@ -134,6 +137,7 @@ const TABS: [OpsTab, string][] = [
   ['ops', '營運'],
   ['records', '財務紀錄'],
   ['report', '每日報表'],
+  ['analysis', '經營分析'],
 ];
 
 const money = (n: number) => `${n < 0 ? '−' : ''}$${Math.abs(n).toLocaleString('en-US')}`;
@@ -161,6 +165,8 @@ export class OpsPanel {
   private readonly recordsList: HTMLElement;
   private readonly recordsFilter: HTMLSelectElement;
   private readonly reportView: HTMLElement;
+  private readonly analysisView: HTMLElement;
+  private analysisKey = '';
   private tab: OpsTab = 'ops';
   private reportDay: number | null = null;
   private reportKey = '';
@@ -254,8 +260,9 @@ export class OpsPanel {
     this.recordsList = el('div', 'rec-list');
     this.recordsView.append(filterRow, this.recordsList);
     this.reportView = el('div', 'ops-view ops-report');
+    this.analysisView = el('div', 'ops-view ops-analysis');
     this.body = el('div', 'ops-body');
-    this.body.append(this.opsView, this.recordsView, this.reportView);
+    this.body.append(this.opsView, this.recordsView, this.reportView, this.analysisView);
     this.root.append(head, this.body);
     // 報表內的按鈕（事件委派，報表內容會重建）
     this.reportView.addEventListener('click', (e) => {
@@ -289,6 +296,7 @@ export class OpsPanel {
     this.opsView.hidden = tab !== 'ops';
     this.recordsView.hidden = tab !== 'records';
     this.reportView.hidden = tab !== 'report';
+    this.analysisView.hidden = tab !== 'analysis';
     this.root.dataset.tab = tab;
     this.refresh(true);
   }
@@ -306,9 +314,11 @@ export class OpsPanel {
       this.dynKey = '';
       this.recKey = '';
       this.reportKey = '';
+      this.analysisKey = '';
     }
     if (this.tab === 'ops') this.renderOps();
     else if (this.tab === 'records') this.renderRecords();
+    else if (this.tab === 'analysis') this.renderAnalysis();
     else this.renderReport();
   }
 
@@ -404,6 +414,15 @@ export class OpsPanel {
       row('今日清潔', `清除垃圾 ${c.today.litterCleaned}・清空垃圾桶 ${c.today.binsEmptied}・清潔廁所 ${c.today.restroomsCleaned}`) +
       `</tbody></table>` +
       upkeepOps(u, s.phase);
+  }
+
+  /** M11：經營分析（內容不變時不重建） */
+  private renderAnalysis(): void {
+    const a = this.src.analysis();
+    const key = JSON.stringify([a.days, a.lastDay, a.investment, a.suggestions.length, a.operatingProfit]);
+    if (key === this.analysisKey) return;
+    this.analysisKey = key;
+    this.analysisView.innerHTML = analysisHtml(a);
   }
 
   private renderRecords(): void {
@@ -995,5 +1014,62 @@ function groupSection(r: DayReport): string {
     line('平均等待同伴', g.waitAvg === null ? '無資料' : `${Math.round(g.waitAvg)} 秒／人`) +
     `</tbody></table>` +
     `</div>`
+  );
+}
+
+/** M11：遊戲時間（停留時間以模擬秒保存；1 模擬秒＝營業時間 ÷ 每日秒數） */
+function stayText(sec: number | null): string {
+  if (sec === null) return '無資料';
+  const m = Math.round(sec * minutesPerSecond(ECONOMY));
+  return `${Math.floor(m / 60) ? `${Math.floor(m / 60)} 小時 ` : ''}${m % 60} 分（遊戲時間）`;
+}
+
+/** M11：經營分析頁 */
+function analysisHtml(a: Analysis): string {
+  const line = (k: string, v: string, cls = '') => `<tr class="${cls}"><th scope="row">${k}</th><td>${v}</td></tr>`;
+  if (a.days === 0)
+    return `<p class="ops-empty">尚無完成的營業日資料：完成第一天營業並結算後，這裡會依實際營運紀錄分析客源、設施與收益</p>`;
+  const nd = (v: number | null, f: (x: number) => string) => (v === null ? '無資料' : f(v));
+  const pb = a.payback;
+  const sug = a.suggestions.length
+    ? `<ul class="ana-sug">${a.suggestions.map((s) => `<li class="sug-${s.tone}">${esc(s.text)}</li>`).join('')}</ul>`
+    : `<p class="ops-note">目前沒有需要注意的項目（依固定門檻判斷：容量不足、家庭設施、排隊、使用率、餐飲廁所、持續虧損）</p>`;
+  const rides = a.rides.length
+    ? `<div class="table-scroll"><table class="ops-table ana-rides"><thead><tr><th>設施</th><th>人次</th><th>收入</th><th>成本</th><th>淨額</th><th>滿座率</th><th>平均排隊</th><th>放棄</th></tr></thead><tbody>` +
+      a.rides
+        .map(
+          (r) =>
+            `<tr class="${r.net < 0 ? 'neg' : ''}"><td class="who">${esc(r.name)} <small>#${r.id}</small></td><td>${r.riders}</td><td>${money(r.revenue)}</td><td>${money(-r.cost)}</td><td>${fmtSigned(r.net)}</td><td>${pct(r.load)}</td><td>${r.waitAvg === null ? '無資料' : `${Math.round(r.waitAvg)} 秒`}</td><td>${r.abandons}</td></tr>`,
+        )
+        .join('') +
+      `</tbody></table></div>`
+    : `<p class="ops-empty">期間內沒有遊樂設施營運紀錄</p>`;
+  return (
+    `<p class="ops-note">第 ${a.firstDay}–${a.lastDay} 日（最近 ${a.days} 個完成的營業日，最多 ${ANALYSIS_RULES.days} 日）；資料來自每日結算報表與財務紀錄</p>` +
+    `<h3>建議</h3>${sug}` +
+    `<div class="rep-grid">` +
+    `<table class="ops-table"><caption>客源</caption><tbody>` +
+    line('潛在遊客', nd(a.potential, (v) => `${v} 人`)) +
+    line('實際入園', `${a.admissions} 人`) +
+    line('容量不足未入園', nd(a.capacityTurned, (v) => `${v} 人`), a.capacityTurned ? 'neg' : '') +
+    line('價格因素未入園', `${a.priceRejected} 人`, a.priceRejected ? 'neg' : '') +
+    line('設施偏好未入園', `${a.preferenceRejected} 人`, a.preferenceRejected ? 'neg' : '') +
+    `</tbody></table>` +
+    `<table class="ops-table"><caption>遊客</caption><tbody>` +
+    line('平均停留', stayText(a.stayAvg)) +
+    line('人均搭乘', nd(a.ridesPerGuest, (v) => `${(Math.round(v * 10) / 10).toFixed(1)} 次`)) +
+    line('人均消費', nd(a.spendPerGuest, (v) => money(Math.round(v)))) +
+    `</tbody></table>` +
+    `<table class="ops-table"><caption>收益</caption><tbody>` +
+    line('營業收入', money(a.operatingRevenue), 'inc') +
+    line('營業成本', money(-a.operatingCost), 'exp') +
+    line('營業利潤', fmtSigned(a.operatingProfit), a.operatingProfit < 0 ? 'neg' : '') +
+    line('平均每日利潤', nd(a.avgDailyProfit, (v) => fmtSigned(Math.round(v)))) +
+    line('累計投資', money(a.investment)) +
+    line('投資回收期（估算）', pb.days === null ? `無法估算：${esc(pb.reason ?? '')}` : `約 ${Math.ceil(pb.days)} 個營業日（累計投資 ÷ 平均每日利潤，僅供參考）`, pb.days === null ? 'neg' : '') +
+    `</tbody></table>` +
+    `</div>` +
+    `<h3>遊樂設施</h3>${rides}` +
+    `<p class="ops-note">成本含每輪營運成本與保養／維修費；滿座率＝搭乘人數 ÷ 提供座位；放棄＝排隊逾時或自行離開的遊客。舊版本存檔的報表沒有排隊資料時顯示「無資料」</p>`
   );
 }

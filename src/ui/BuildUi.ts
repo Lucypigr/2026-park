@@ -230,6 +230,8 @@ export interface RideInfo {
   readonly queuePath: QueuePathInfo;
   /** M11：發車設定（pending＝本輪結束後才套用） */
   readonly dispatch: { readonly minLoad: MinLoad; readonly maxWait: MaxWait; readonly pending: boolean };
+  /** M11：今日發車與排隊統計（累計座位、平均／最長排隊秒數、放棄排隊人數） */
+  readonly queueToday: { readonly seats: number; readonly waitAvg: number | null; readonly waitMax: number; readonly abandons: number };
 }
 
 /** M11：專用排隊道資訊 */
@@ -1313,6 +1315,16 @@ export class BuildUi {
     ];
     const d = r.dispatch;
     rows.push(['發車', `${d.minLoad === 100 ? '坐滿或等待逾時' : `達 ${d.minLoad}% 即可發車`}・最長等待 ${d.maxWait} 秒${d.pending ? '（本輪結束後套用）' : ''}`]);
+    const t = r.today;
+    const qt = r.queueToday;
+    const sec = (v: number) => `${Math.round(v)} 秒`;
+    rows.push(
+      ['每輪', `運轉 ${Math.round(r.duration * 10) / 10} 秒・可用座位 ${r.capacity}`],
+      ['今日', `${t.riders} 人次・${t.runs} 輪・座位 ${qt.seats}`],
+      ['滿座率', t.load === null ? '無資料' : `${Math.round(t.load * 100)}%`],
+      ['排隊時間', qt.waitAvg === null ? '無資料' : `平均 ${sec(qt.waitAvg)}・最長 ${sec(qt.waitMax)}`, qt.waitAvg !== null && qt.waitAvg > 90 ? 'warn' : undefined],
+      ['放棄排隊', `${qt.abandons} 人`, qt.abandons > 0 ? 'warn' : undefined],
+    );
     this.detail(rows);
     const key = `queue|${p.id}|${d.minLoad}|${d.maxWait}`;
     this.pane(key, () => {

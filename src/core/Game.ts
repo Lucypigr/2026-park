@@ -68,6 +68,8 @@ import { accessTiles } from '../build/footprint';
 import { RidePoses } from '../world/RidePoses';
 import { SkinThumbnails } from '../world/SkinThumbnails';
 import { LandLabels, LandPanel } from '../ui/LandPanel';
+import { Heatmap, type HeatLayer } from '../analysis/heatmap';
+import { HeatmapPanel } from '../ui/HeatmapPanel';
 import type { ChunkDisplay } from '../world/LandView';
 import { comfortBonus, DEFAULT_SKIN, RIDE_UPGRADES, skinDef } from '../rides/rideUpgrades';
 
@@ -106,6 +108,14 @@ export class Game implements SaveHost {
   private readonly landLabels: LandLabels;
   private landModeOn = false;
   private landSel: number | null = null;
+  // —— M11：熱力圖（統計在 ParkOps 的固定步長中取樣；視圖只在資料版本改變時更新，最多每 0.5 秒一次） ——
+  readonly heat: Heatmap;
+  readonly heatPanel: HeatmapPanel;
+  private heatLayer: HeatLayer = 'density';
+  private heatRev = -1;
+  /** 上次更新熱力圖貼圖的現實時間（毫秒） */
+  private heatAt = -Infinity;
+  private heatScale = 1;
   private landHover = -1;
   /** 進入土地管理前的鏡頭（離開時恢復） */
   private landReturnPose: { targetX: number; targetZ: number; zoom: number } | null = null;
@@ -179,6 +189,7 @@ export class Game implements SaveHost {
       },
       openStaff: () => this.toggleStaffPanel(),
       toggleLand: () => this.setLandMode(!this.landMode),
+      toggleHeat: () => this.setHeatmap(!this.heatPanel.open),
     });
 
     // —— 建造系統（資料 → 道路網 → 互動 → 視圖／UI）；所有資金變動經由 Finance 記帳 ——
@@ -202,6 +213,8 @@ export class Game implements SaveHost {
     this.thumbs.subscribe(() => this.buildUi.refreshContext());
     this.ops = new ParkOps(this.clock, this.state, this.finance, this.guests);
     this.ops.attachLand(this.park.land);
+    this.heat = new Heatmap(map);
+    this.ops.attachHeatmap(this.heat);
     if (BENCH_GUESTS > 0) this.ops.setStressOverride(BENCH_GUESTS);
     // M10：新建遊樂設施依歷史最高園區等級解鎖（聲望下降不收回；已建設施不受影響）
     this.buildings.setUnlockGate((def) => {
@@ -343,6 +356,17 @@ export class Game implements SaveHost {
     });
     this.landLabels = new LandLabels(this.hud.root, this.park.land.count);
     this.hud.root.prepend(this.landLabels.root);
+    this.heatPanel = new HeatmapPanel(this.hud.root, {
+      layer: () => this.heatLayer,
+      setLayer: (l) => {
+        this.heatLayer = l;
+        this.heatRev = -1;
+        this.heatAt = -Infinity;
+        this.updateHeat();
+      },
+      legend: () => ({ scale: this.heatScale, samples: this.heat.sampleCount }),
+      close: () => this.setHeatmap(false),
+    });
     this.landPanel = new LandPanel(this.hud.root, {
       summary: () => this.ops.landSummary(),
       info: (id) => this.ops.landInfo(id),
@@ -589,6 +613,7 @@ export class Game implements SaveHost {
         }, 0),
         busy: r.queue.length || rs.queuePathGuests(r) ? '隊伍中有遊客，請先停止營運並等待隊伍清空' : null,
       },
+      queueToday: this.ops.rideToday(id)?.queue ?? { seats: 0, waitAvg: null, waitMax: 0, abandons: 0 },
       dispatch: { minLoad: (r.pendingDispatch ?? r.dispatch).minLoad, maxWait: (r.pendingDispatch ?? r.dispatch).maxWait, pending: !!r.pendingDispatch },
     };
   }
@@ -972,6 +997,38 @@ export class Game implements SaveHost {
   }
 
   /** 地塊標籤位置（每影格；只在土地管理模式） */
+  /** M11：開啟／關閉熱力圖（只切換顯示，不影響模擬） */
+  setHeatmap(on: boolean, layer?: HeatLayer): void {
+    if (layer) this.heatLayer = layer;
+    this.world.heatmap.visible = on;
+    this.hud.setHeat(on);
+    if (on) {
+      this.heatRev = -1;
+      this.heatAt = -Infinity;
+      this.heatPanel.show();
+      this.updateHeat();
+    } else this.heatPanel.hide();
+  }
+
+  get heatState(): { on: boolean; layer: HeatLayer; scale: number; updates: number; revision: number; samples: number } {
+    return { on: this.world.heatmap.visible, layer: this.heatLayer, scale: this.heatScale, updates: this.world.heatmap.updateCount, revision: this.heat.revision, samples: this.heat.sampleCount };
+  }
+
+  /** 熱力圖貼圖：資料版本改變且距上次更新 ≥ 0.5 現實秒時更新（不逐影格重建） */
+  private updateHeat(): void {
+    if (!this.world.heatmap.visible) return;
+    const now = performance.now();
+    if (this.heat.revision === this.heatRev || now - this.heatAt < 500) return;
+    this.heatRev = this.heat.revision;
+    this.heatAt = now;
+    const { data, max } = this.heat.values(this.heatLayer);
+    // 色階上限：排隊擁擠度固定 0–100%、垃圾固定 0–5 件；其餘依今日最大值（設最低值，避免少量資料被放大成全紅）
+    const floor: Record<HeatLayer, number> = { density: 1, traffic: 20, queue: 1, clean: 5, needs: 0.5 };
+    this.heatScale = this.heatLayer === 'queue' || this.heatLayer === 'clean' ? floor[this.heatLayer] : Math.max(floor[this.heatLayer], max);
+    this.world.heatmap.update(data, this.heatScale);
+    this.heatPanel.refresh();
+  }
+
   private updateLandLabels(): void {
     const land = this.park.land;
     const m = this.park.map;
@@ -1278,6 +1335,7 @@ export class Game implements SaveHost {
         return `${p?.def.name ?? '已拆除設施'} #${id}`;
       },
       history: () => ops().history,
+      analysis: () => ops().analysis(),
       open: () => this.startDay(),
       setTicket: (p) => {
         const v = ops().setTicketPrice(p);
@@ -1428,6 +1486,7 @@ export class Game implements SaveHost {
     // M08-C：土地擁有狀態改變（購買、讀檔、新遊戲）時只重建草皮／圍籬／樹木，並更新鏡頭與陰影範圍
     if (this.world.land.sync()) this.onLandChanged();
     this.world.buildings.syncQueues(this.guests.rides.queueRevision);
+    this.updateHeat();
     if (this.landMode) this.updateLandLabels();
     this.world.update(this.elapsed);
     // M08-B：外觀縮圖在主畫面前渲染（主畫面隨即整張覆蓋）

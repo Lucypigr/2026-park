@@ -1,3 +1,5 @@
+import { analyze, type Analysis } from '../analysis/businessAnalysis';
+import type { Heatmap } from '../analysis/heatmap';
 import type { EarlyLeaveReason, GuestEvent, GuestManager, RejectReason } from '../guests/GuestManager';
 import type { GameState } from '../state/GameState';
 import type { ChunkStatus, LandOwnership } from '../map/land';
@@ -5,7 +7,7 @@ import { ECONOMY, minutesPerSecond, type EconomyConfig, type Speed } from './eco
 import { summarize, type Finance, type FinanceClock, type KindTotals } from './Finance';
 import { MOOD_REASON_LABELS, type MoodReason } from '../guests/needsConfig';
 import { NAUSEA_RULES, type ProfileKey } from '../guests/guestProfiles';
-import { CAPACITY_RULES, isCapacity } from '../guests/capacity';
+import { CAPACITY_OPTIONS, CAPACITY_RULES, isCapacity } from '../guests/capacity';
 import { AGE_CLASSES, GROUP_TYPES, type AgeClass, type GroupLeaveReason, type GroupType } from '../guests/groups';
 import type { ServiceKind } from '../services/serviceConfig';
 import { levelDef, Reputation, type ReputationDay, type ReputationSnapshot } from './reputation';
@@ -68,6 +70,22 @@ export interface RideDayStats {
   repairs: number;
   upkeep: number;
   downtime: number;
+  /** M11：登乘者的排隊時間（模擬秒，加入隊伍到登乘付款）與放棄排隊（逾時或自行離開）人數 */
+  waitSum: number;
+  waitN: number;
+  waitMax: number;
+  abandons: number;
+}
+
+/** M11：遊樂設施的發車與排隊統計（v9 以前的舊報表為 null，介面顯示「無資料」） */
+export interface RideQueueReport {
+  /** 累計提供座位（運轉次數 × 可用座位） */
+  readonly seats: number;
+  /** 平均／最長排隊時間（模擬秒；沒有登乘者時 null／0） */
+  readonly waitAvg: number | null;
+  readonly waitMax: number;
+  /** 放棄排隊人數（排隊逾時或自行離開；設施停止營運、故障等由設施造成的離開不計） */
+  readonly abandons: number;
 }
 
 export interface RideReport {
@@ -87,6 +105,14 @@ export interface RideReport {
   readonly repairs: number;
   readonly upkeep: number;
   readonly downtime: number;
+  /** M11：發車與排隊統計（v9 以前的舊報表為 null） */
+  readonly queue: RideQueueReport | null;
+}
+
+/** M11：遊客平均停留時間（正常離園者，模擬秒；v9 以前的舊報表為 null） */
+export interface StayReport {
+  readonly n: number;
+  readonly avg: number | null;
 }
 
 /** M07-B：每日保養與維修統計 */
@@ -199,6 +225,8 @@ export interface DayReport {
   readonly profiles: ProfileReport | null;
   // —— M09-C：群組遊客（v7 以前的舊報表沒有資料，為 null，介面顯示「無資料」） ——
   readonly groups: GroupReport | null;
+  // —— M11：停留時間（v9 以前的舊報表為 null） ——
+  readonly stay: StayReport | null;
 }
 
 /** M09-C：一種群組類型的當日統計（人數、花費、搭乘皆以「人」計；groups 為組數，單人每人一組） */
@@ -333,6 +361,8 @@ export class ParkOps {
   private rideStats = new Map<number, RideDayStats>();
   private serviceStats = new Map<number, { id: number; defId: string; name: string; kind: ServiceKind; uses: number; revenue: number; cost: number }>();
   private guestsLeft = 0;
+  /** M11：正常離園遊客的停留時間合計（模擬秒） */
+  private staySum = 0;
   private earlyLeaves = 0;
   /** M09-B：今日遊客類型與暈眩統計 */
   private profileStats = zeroProfileStats();
@@ -451,6 +481,30 @@ export class ParkOps {
   }
 
   /** 最近的結算報表（舊 → 新，最多 historyDays 天） */
+  /**
+   * M11：經營分析（最近完成的營業日報表＋目前設施；建議依固定門檻，不使用亂數）。
+   * 累計投資＝建造＋升級＋外觀＋土地 − 拆除退款（Finance 全期累計）。
+   */
+  analysis(): Analysis {
+    const f = this.finance;
+    const investment = f.totalOf('build') + f.totalOf('ride-upgrade') + f.totalOf('ride-skin') + f.totalOf('land') - f.totalOf('refund');
+    const rs = this.guests.rides;
+    let foodShops = 0;
+    let restrooms = 0;
+    for (const s of this.guests.services.all) {
+      if (s.spec.kind === 'food') foodShops++;
+      else if (s.spec.kind === 'restroom') restrooms++;
+    }
+    return analyze(this.reports, {
+      investment,
+      capacity: this.officialCap,
+      maxCapacity: Math.max(...CAPACITY_OPTIONS.map((o) => o.guests)),
+      rides: [...rs.all].map((r) => ({ id: r.id, name: r.placement.def.name, intensity: rs.ratings(r).intensity })),
+      foodShops,
+      restrooms,
+    });
+  }
+
   get history(): readonly DayReport[] {
     return this.reports;
   }
@@ -615,6 +669,8 @@ export class ParkOps {
     if (this.phase !== 'preparing') return false;
     this.clock.phase = 'open';
     this.openTime = 0;
+    // M11：熱力圖每日開園歸零
+    this.heat?.reset();
     this.clock.minute = this.config.openMinute;
     if (this.clock.speed === 0) this.clock.speed = 1;
     // M07：薪資依開園時的員工名單計算；營業中不可聘僱或解僱；員工從休息室開始工作
@@ -824,6 +880,17 @@ export class ParkOps {
   // —— M08-C 土地 ——
 
   /** 連結土地擁有狀態（正式遊戲由 Game 在建立時呼叫；未連結時不能購買土地） */
+  /** M11：熱力圖統計（營業中每模擬秒取樣；只讀資料） */
+  private heat: Heatmap | null = null;
+
+  attachHeatmap(h: Heatmap): void {
+    this.heat = h;
+  }
+
+  get heatmap(): Heatmap | null {
+    return this.heat;
+  }
+
   attachLand(land: LandOwnership): void {
     this.land = land;
   }
@@ -986,6 +1053,7 @@ export class ParkOps {
     this.rideStats = new Map();
     this.serviceStats = new Map();
     this.guestsLeft = 0;
+    this.staySum = 0;
     this.earlyLeaves = 0;
     this.profileStats = zeroProfileStats();
     this.abnormalLeaves = 0;
@@ -1047,6 +1115,11 @@ export class ParkOps {
       if (this.openTime >= c.dayRealSeconds - 1e-6) this.startClosing();
     }
     this.guests.step(dt);
+    // M11：熱力圖取樣（固定模擬時間；只讀資料）
+    if (phase === 'open' && this.heat) {
+      const g = this.guests;
+      this.heat.step(dt, { guests: g.all, rides: g.rides.all, queueCapacity: (r) => g.rides.queueCapacity(r), litter: g.cleaning.litter });
+    }
     // M07-B：營業中故障或保養／維修中的設施累計停機時間
     if (phase === 'open') {
       for (const r of this.guests.rides.all) if (r.broken || r.service) this.statsFor(r.id, r.placement.def.id, r.placement.def.name).downtime += dt;
@@ -1149,6 +1222,7 @@ export class ParkOps {
       demand,
       profiles: this.profileReport(),
       groups: this.groupReport(),
+      stay: { n: this.guestsLeft, avg: this.guestsLeft ? this.staySum / this.guestsLeft : null },
     };
     this.reports.push(report);
     while (this.reports.length > this.config.historyDays) this.reports.shift();
@@ -1164,6 +1238,7 @@ export class ParkOps {
     this.rideStats = new Map();
     this.serviceStats = new Map();
     this.guestsLeft = 0;
+    this.staySum = 0;
     this.earlyLeaves = 0;
     this.profileStats = zeroProfileStats();
     this.groupStats = zeroGroupStats();
@@ -1225,6 +1300,10 @@ export class ParkOps {
         const s = this.statsFor(e.placement.id, e.placement.def.id, e.placement.def.name);
         s.riders++;
         s.revenue += e.amount;
+        // M11：排隊時間（加入隊伍到登乘付款）
+        s.waitSum += e.guest.queueTime;
+        s.waitN++;
+        s.waitMax = Math.max(s.waitMax, e.guest.queueTime);
         this.groupStats.byType[e.guest.groupType].ride += e.amount;
         break;
       }
@@ -1251,6 +1330,7 @@ export class ParkOps {
         if (g.peakNausea >= NAUSEA_RULES.strongAt) ps.highNausea++;
         if (e.reason === 'left') {
           this.guestsLeft++;
+          this.staySum += Math.max(0, this.guests.time - g.enteredAt);
           this.satisfactionSum += g.satisfaction;
           if (g.earlyLeave) this.earlyLeaves++;
           if (g.earlyLeave) this.groupStats.earlyLeave[g.earlyReason ?? 'mood']++;
@@ -1282,6 +1362,10 @@ export class ParkOps {
         if (e.task === 'litter') this.cleaningStats.litterCleaned++;
         else if (e.task === 'bin') this.cleaningStats.binsEmptied++;
         else this.cleaningStats.restroomsCleaned++;
+        break;
+      case 'leave-ride':
+        // M11：放棄排隊（逾時或遊客自行離開）；設施停止、故障、斷路造成的離開不計
+        if (e.reason === 'timeout' || e.reason === 'leave') this.statsFor(e.placement.id, e.placement.def.id, e.placement.def.name).abandons++;
         break;
       case 'ride-breakdown':
         this.statsFor(e.placement.id, e.placement.def.id, e.placement.def.name).breakdowns++;
@@ -1315,7 +1399,7 @@ export class ParkOps {
   }
 
   private emptyStats(id: number, defId: string, name: string): RideDayStats {
-    return { id, defId, name, riders: 0, runs: 0, seats: 0, revenue: 0, cost: 0, breakdowns: 0, maints: 0, repairs: 0, upkeep: 0, downtime: 0 };
+    return { id, defId, name, riders: 0, runs: 0, seats: 0, revenue: 0, cost: 0, breakdowns: 0, maints: 0, repairs: 0, upkeep: 0, downtime: 0, waitSum: 0, waitN: 0, waitMax: 0, abandons: 0 };
   }
 
   private emit(): void {
@@ -1368,6 +1452,7 @@ function toRideReport(s: RideDayStats): RideReport {
     repairs: s.repairs,
     upkeep: s.upkeep,
     downtime: s.downtime,
+    queue: { seats: s.seats, waitAvg: s.waitN ? s.waitSum / s.waitN : null, waitMax: s.waitMax, abandons: s.abandons },
   };
 }
 

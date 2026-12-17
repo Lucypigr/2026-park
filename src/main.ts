@@ -240,6 +240,14 @@ function boot(): void {
           dispatch: { ...r.dispatch },
         }));
       },
+      /** M11：熱力圖（只讀統計；layer 省略＝目前圖層） */
+      heat: (on?: boolean, layer?: string) => {
+        if (on !== undefined) game.setHeatmap(on, layer as never);
+        return game.heatState;
+      },
+      heatValue: (layer: string, x: number, z: number) => game.heat.valueAt(layer as never, x, z),
+      /** M11：經營分析（與營運面板相同來源） */
+      analysis: () => game.ops.analysis(),
       /** M11：專用排隊道（與介面相同的 GuestManager 路徑：規劃、逐格扣款、拆除限制） */
       queue: (id: number) => {
         const rs = game.guests.rides;

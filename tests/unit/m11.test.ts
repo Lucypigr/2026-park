@@ -274,7 +274,12 @@ test('M11 存檔 v10：九個舊版真實存檔（含 v0.5.0）遷移後容量�
     // 設施：簡易排隊（沒有排隊道）、發車 100％／5 秒（原本行為）；其餘欄位不變
     assert.deepEqual(p.rides.map(({ queueLine, dispatch, ...r }) => (assert.deepEqual([queueLine, dispatch], [[], { minLoad: 100, maxWait: 5 }]), r)), v9.park.rides, name);
     assert.equal(p.money, v9.park.money, name);
-    assert.deepEqual(p.ops.reports, v9.park.ops.reports, name);
+    // 舊報表：發車／排隊統計與停留時間為 null（無資料），其餘不變
+    const stripped = p.ops.reports.map(({ stay, rides, ...r }) => {
+      assert.equal(stay, null, name);
+      return { ...r, rides: rides.map(({ queue, ...x }) => (assert.equal(queue, null, name), x)) };
+    });
+    assert.deepEqual(stripped, v9.park.ops.reports, name);
     // 套用：容量 50、提示；地格擁有狀態與原本相同
     applyPark({ ...w, land: w.land } as never, p);
     assert.equal(w.ops.capacity, 50);

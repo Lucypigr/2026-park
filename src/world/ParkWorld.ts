@@ -1,3 +1,4 @@
+import { HeatmapView } from './HeatmapView';
 import * as THREE from 'three';
 import { createMaterialLibrary, type MaterialLibrary } from '../art/materials';
 import type { ParkLayout } from '../map/parkLayout';
@@ -35,6 +36,8 @@ export class ParkWorld {
   readonly alerts: RideAlertView;
   /** M08-C：已擁有土地的草皮、圍籬、樹木與土地管理疊加層 */
   readonly land: LandView;
+  /** M11：熱力圖覆蓋層（預設隱藏） */
+  readonly heatmap: HeatmapView;
   readonly sceneryView: SceneryView;
   private readonly materials: MaterialLibrary;
 
@@ -71,6 +74,8 @@ export class ParkWorld {
     this.root.add(this.litter.root);
     this.alerts = new RideAlertView(map);
     this.root.add(this.alerts.root);
+    this.heatmap = new HeatmapView(map);
+    this.root.add(this.heatmap.mesh);
 
     this.grid = createGridOverlay(map, this.land.mask);
     this.root.add(this.grid);
